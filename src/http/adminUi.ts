@@ -656,7 +656,6 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
           </div>
         </div>
 
-        <div class="nav-section-label">工作台视图</div>
         <nav class="nav" aria-label="主导航">
           <button type="button" class="nav-item active" data-view="overview">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
