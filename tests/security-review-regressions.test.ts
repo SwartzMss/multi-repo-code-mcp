@@ -22,12 +22,14 @@ import { mergeRepoConfigs } from "../src/sync/discover.js";
 import type { RepoConfig } from "../src/types.js";
 
 describe("Code review security & edge-case regressions", () => {
-  it("renders syntactically valid client-side JavaScript in Admin UI", () => {
+  it("renders syntactically valid client-side JavaScript in Admin UI without native alert/confirm", () => {
     const html = renderAdminUiHtml(true);
     const match = /<script>([\s\S]*?)<\/script>/.exec(html);
     expect(match).toBeTruthy();
     // Parse rendered JS with V8 Function constructor to catch any template-literal escaping bugs
     expect(() => new Function(match![1])).not.toThrow();
+    // Ensure no browser-native alert/confirm/prompt popups are used
+    expect(match![1]).not.toMatch(/\b(alert|confirm|prompt)\s*\(/);
   });
 
   it("prevents Zoekt query operator injection when isRegex is true", () => {

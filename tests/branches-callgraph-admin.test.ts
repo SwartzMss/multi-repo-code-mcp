@@ -224,7 +224,7 @@ describe("Multi-branch support, call-graph refresh pipeline, and Admin Web Conso
     const uiRes = await fetch(`${baseUrl}/admin`);
     expect(uiRes.status).toBe(200);
     const html = await uiRes.text();
-    expect(html).toContain("Multi-Repo Code MCP 管理台");
+    expect(html).toContain("Code MCP 管理台");
 
     // 4. Update scheduler interval live without restart
     const schedRes = await fetch(`${baseUrl}/admin/api/scheduler`, {
