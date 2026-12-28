@@ -12,7 +12,7 @@ import { encodeScipBinary, SCIP_ROLE_DEFINITION } from "../src/code/scipProto.js
 import { ScipIndexStore } from "../src/code/scipStore.js";
 import { assertSafeRepoId, loadAppConfig } from "../src/config.js";
 import { renderAdminUiHtml } from "../src/http/adminUi.js";
-import { createApp, inferRepoProvider } from "../src/http/createApp.js";
+import { createApp, inferRepoId, inferRepoProvider } from "../src/http/createApp.js";
 import { GitLabProvider } from "../src/providers/gitlabProvider.js";
 import { StaticAuthProvider } from "../src/providers/staticProvider.js";
 import { LocalSearchBackend } from "../src/search/localBackend.js";
@@ -30,23 +30,32 @@ describe("Code review security & edge-case regressions", () => {
     expect(() => new Function(match![1])).not.toThrow();
     // Ensure no browser-native alert/confirm/prompt popups are used
     expect(match![1]).not.toMatch(/\b(alert|confirm|prompt)\s*\(/);
-    // Ensure manual provider dropdown & filter have been removed (auto-detected on server)
+    // Ensure manual provider dropdown, filter, and manual ID input have been removed (auto-detected from URL)
     expect(html).not.toContain('id="fProvider"');
     expect(html).not.toContain('id="filterProvider"');
+    expect(html).not.toContain('id="fId"');
   });
 
-  it("auto-detects GitLab / GitHub / local provider from remoteUrl", () => {
+  it("auto-detects GitLab / GitHub / local provider and readable repo ID from remoteUrl", () => {
     const cfg = {
       gitlabUrl: "https://git.corp.internal",
       githubApiUrl: "https://api.github.com",
       authProviders: ["gitlab", "github"] as Array<"gitlab" | "github" | "static">,
     };
+    expect(inferRepoProvider("http://localhost:8929/root/test", cfg)).toBe("gitlab");
     expect(inferRepoProvider("https://github.com/acme/demo.git", cfg)).toBe("github");
     expect(inferRepoProvider("git@github.com:acme/demo.git", cfg)).toBe("github");
     expect(inferRepoProvider("https://gitlab.example.com/trade/order.git", cfg)).toBe("gitlab");
     expect(inferRepoProvider("git@git.corp.internal:trade/order.git", cfg)).toBe("gitlab");
     expect(inferRepoProvider("", cfg)).toBe("local");
     expect(inferRepoProvider(undefined, cfg)).toBe("local");
+
+    expect(inferRepoId("http://localhost:8929/root/test")).toBe("root/test");
+    expect(inferRepoId("http://localhost:8929/root/test.git")).toBe("root/test");
+    expect(inferRepoId("http://localhost:8929/root/test/-/tree/main")).toBe("root/test");
+    expect(inferRepoId("git@github.com:SwartzMss/multi-repo-code-mcp.git")).toBe("SwartzMss/multi-repo-code-mcp");
+    expect(inferRepoId("ssh://git@gitlab.corp:2222/team/sub/order.git")).toBe("team/sub/order");
+    expect(inferRepoId(undefined, "C:\\repos\\my-service")).toBe("my-service");
   });
 
   it("prevents Zoekt query operator injection when isRegex is true", () => {
@@ -239,6 +248,19 @@ describe("Code review security & edge-case regressions", () => {
       });
       expect(delRes.status).toBe(200);
       expect(scipStore.hasIndex("trade/order-service")).toBe(false);
+
+      // URL-only onboarding auto-derives readable repo ID & provider without requiring id/provider
+      const autoAddRes = await fetch(`${baseUrl}/admin/api/repos`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Admin-Token": "top-secret-admin" },
+        body: JSON.stringify({
+          remoteUrl: "http://localhost:8929/root/test",
+        }),
+      });
+      expect(autoAddRes.status).toBe(201);
+      const autoAddJson = (await autoAddRes.json()) as any;
+      expect(autoAddJson.repo.id).toBe("root/test");
+      expect(autoAddJson.repo.provider).toBe("gitlab");
     });
   });
 });

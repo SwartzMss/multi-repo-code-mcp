@@ -40,9 +40,10 @@ type AuthenticatedRequest = Request & { auth?: AuthInfo };
 const RepoUpsertSchema = z.object({
   id: z
     .string()
-    .min(1)
-    .transform((s) => s.trim().replace(/^\/+|\/+$/g, ""))
+    .optional()
+    .transform((s) => (s ? s.trim().replace(/^\/+|\/+$/g, "") : undefined))
     .refine((s) => {
+      if (!s) return true;
       try {
         assertSafeRepoId(s);
         return true;
@@ -171,6 +172,73 @@ export function inferRepoProvider(
   return "gitlab";
 }
 
+/**
+ * Cleans browser-pasted GitLab/GitHub web URLs (e.g. `/-/tree/main` or `/tree/main`)
+ * back to a cloneable Git URL without touching valid `.git` endpoints.
+ */
+export function normalizeRemoteUrl(rawUrl: string | undefined): string | undefined {
+  const trimmed = rawUrl?.trim();
+  if (!trimmed) return undefined;
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      let pathname = parsed.pathname.replace(/\/+$/, "");
+      pathname = pathname.replace(/\/-\/.*$/, "");
+      pathname = pathname.replace(/\/(tree|blob|commits?)\/.*$/, "");
+      parsed.pathname = pathname || "/";
+      parsed.search = "";
+      parsed.hash = "";
+      return parsed.toString().replace(/\/+$/, "");
+    } catch {
+      return trimmed;
+    }
+  }
+  return trimmed;
+}
+
+/**
+ * Automatically derives a readable, path-based repository ID (e.g. `root/test` or
+ * `team/sub/order-service`) from a Git Remote URL (HTTP/HTTPS/SSH/SCP) or local folder path.
+ */
+export function inferRepoId(remoteUrl?: string, localPath?: string): string | undefined {
+  const cleanRemote = normalizeRemoteUrl(remoteUrl);
+  if (cleanRemote) {
+    let rawPath = "";
+    const scpMatch = /^(?:[^@/\s]+@)?([^:/\s]+):(.+)$/.exec(cleanRemote);
+    if (scpMatch && !/^https?$/i.test(scpMatch[1]) && !/^ssh$/i.test(scpMatch[1]) && !/^git$/i.test(scpMatch[1])) {
+      rawPath = scpMatch[2];
+    } else {
+      try {
+        rawPath = new URL(cleanRemote).pathname;
+      } catch {
+        rawPath = cleanRemote;
+      }
+    }
+
+    const candidate = rawPath
+      .trim()
+      .replace(/^\/+|\/+$/g, "")
+      .replace(/\/-\/.*$/, "")
+      .replace(/\.git$/i, "")
+      .replace(/^\/+|\/+$/g, "");
+
+    if (candidate) {
+      return assertSafeRepoId(candidate);
+    }
+  }
+
+  const cleanLocal = localPath?.trim();
+  if (cleanLocal) {
+    const normalized = cleanLocal.replace(/\\/g, "/").replace(/\/+$/, "");
+    const base = normalized.split("/").filter(Boolean).pop();
+    if (base) {
+      return assertSafeRepoId(base);
+    }
+  }
+
+  return undefined;
+}
+
 function normalizeRepoInput(
   parsed: z.infer<typeof RepoUpsertSchema>,
   config?: Pick<AppConfig, "gitlabUrl" | "githubApiUrl" | "authProviders">
@@ -180,15 +248,21 @@ function normalizeRepoInput(
     parsed.trackedBranches && parsed.trackedBranches.length > 0
       ? [...new Set([defaultBranch, ...parsed.trackedBranches.map((s) => s.trim()).filter(Boolean)])]
       : [defaultBranch];
-  const remoteUrl = parsed.remoteUrl?.trim() || undefined;
+  const remoteUrl = normalizeRemoteUrl(parsed.remoteUrl);
+  const localPath = parsed.localPath?.trim() || undefined;
+  const resolvedId = parsed.id || inferRepoId(remoteUrl, localPath);
+  if (!resolvedId) {
+    throw new Error("无法自动识别仓库标识，请填写有效的 Git Remote URL 或本地路径");
+  }
+  const safeId = assertSafeRepoId(resolvedId);
   const provider = parsed.provider ?? inferRepoProvider(remoteUrl, config);
 
   return {
-    id: parsed.id,
+    id: safeId,
     provider,
-    providerPath: (parsed.providerPath ?? parsed.id).replace(/^\/+|\/+$/g, ""),
+    providerPath: (parsed.providerPath ?? safeId).replace(/^\/+|\/+$/g, ""),
     remoteUrl,
-    localPath: parsed.localPath?.trim() || undefined,
+    localPath,
     defaultBranch,
     trackedBranches: tracked,
     languages: parsed.languages ?? [],
@@ -367,7 +441,13 @@ export function createApp(deps: AppDependencies): Express {
       return;
     }
 
-    const repoCfg = normalizeRepoInput(parsed.data, deps.config);
+    let repoCfg: RepoConfig;
+    try {
+      repoCfg = normalizeRepoInput(parsed.data, deps.config);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Invalid repository payload" });
+      return;
+    }
     if (deps.registry.getConfig(repoCfg.id)) {
       res.status(409).json({ error: `Repository already exists: ${repoCfg.id}` });
       return;
@@ -400,7 +480,13 @@ export function createApp(deps: AppDependencies): Express {
       return;
     }
 
-    const repoCfg = normalizeRepoInput(parsed.data, deps.config);
+    let repoCfg: RepoConfig;
+    try {
+      repoCfg = normalizeRepoInput(parsed.data, deps.config);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "Invalid repository payload" });
+      return;
+    }
     if (!deps.registry.getConfig(repoCfg.id)) {
       res.status(404).json({ error: `Repository not found: ${repoCfg.id}` });
       return;

@@ -443,6 +443,15 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
       background: var(--error-bg); border: 1px solid var(--error-border);
       color: var(--error); font-size: 12px; font-weight: 500;
     }
+    .inferred-hint {
+      margin-top: 6px; font-size: 11px; color: var(--text-muted);
+      display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    }
+    .inferred-badge {
+      padding: 1px 7px; border-radius: var(--radius-xs);
+      background: var(--primary-soft); border: 1px solid var(--primary-border);
+      color: var(--primary); font-family: var(--font-mono); font-weight: 600;
+    }
 
     /* Custom Floating Toast Notification Cards */
     .toast-stack {
@@ -671,15 +680,15 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
       <div id="repoFormError" class="form-error hidden"></div>
       <div class="form-grid">
         <div class="field full">
-          <label for="fId">仓库唯一 ID（与 Wiki 层对齐，如 trade/order-service）*</label>
-          <input id="fId" class="input mono" placeholder="trade/order-service" />
+          <label for="fRemoteUrl">Git Remote URL（HTTPS / SSH，自动识别仓库路径与 GitLab / GitHub）</label>
+          <input id="fRemoteUrl" class="input mono" placeholder="例如 http://localhost:8929/root/test 或 git@gitlab.corp:team/repo.git" />
+          <div id="inferredPreview" class="inferred-hint hidden">
+            <span>自动识别：</span>
+            <span id="inferredIdBadge" class="inferred-badge"></span>
+          </div>
         </div>
         <div class="field full">
-          <label for="fRemoteUrl">Git Remote URL（HTTPS / SSH，自动识别 GitLab / GitHub；留空则为本地目录）</label>
-          <input id="fRemoteUrl" class="input mono" placeholder="https://gitlab.example.com/trade/order-service.git" />
-        </div>
-        <div class="field full">
-          <label for="fLocalPath">本地路径覆盖（仅本机目录或自定义路径时填写，留空自动管理）</label>
+          <label for="fLocalPath">本地路径覆盖（可选，仅本机目录导入或自定义路径时填写，留空自动克隆）</label>
           <input id="fLocalPath" class="input mono" placeholder="可选，例如 C:/repos/trade/order-service" />
         </div>
         <div class="field">
@@ -1059,13 +1068,47 @@ function toggleExpand(repoId) {
   renderRepos();
 }
 
+function previewRepoIdentity() {
+  const wrap = document.getElementById('inferredPreview');
+  const badge = document.getElementById('inferredIdBadge');
+  if (editingRepoId) {
+    wrap.classList.add('hidden');
+    return;
+  }
+  const rawUrl = document.getElementById('fRemoteUrl').value.trim();
+  const rawLocal = document.getElementById('fLocalPath').value.trim();
+  let inferredId = '';
+  if (rawUrl) {
+    let p = '';
+    const lower = rawUrl.toLowerCase();
+    if (lower.startsWith('http://') || lower.startsWith('https://') || lower.startsWith('ssh://') || lower.startsWith('git://')) {
+      try { p = new URL(rawUrl).pathname; } catch { p = ''; }
+    } else if (rawUrl.includes(':')) {
+      p = rawUrl.slice(rawUrl.indexOf(':') + 1);
+    }
+    const dashIdx = p.indexOf('/-/');
+    if (dashIdx >= 0) p = p.slice(0, dashIdx);
+    p = p.replace(/^\\/+|\\/+$/g, '');
+    if (p.toLowerCase().endsWith('.git')) p = p.slice(0, -4);
+    inferredId = p.replace(/^\\/+|\\/+$/g, '');
+  } else if (rawLocal) {
+    const segs = rawLocal.replace(/\\\\/g, '/').split('/').filter(Boolean);
+    inferredId = segs[segs.length - 1] || '';
+  }
+
+  if (inferredId) {
+    badge.textContent = inferredId;
+    wrap.classList.remove('hidden');
+  } else {
+    wrap.classList.add('hidden');
+  }
+}
+
 function openRepoModal(repoId = null) {
   editingRepoId = repoId;
   setFormError('');
   const repo = repoId ? (state.repos || []).find(r => r.id === repoId) : null;
   document.getElementById('modalTitle').textContent = repo ? ('编辑仓库 · ' + repo.id) : '手动录入仓库';
-  document.getElementById('fId').value = repo ? repo.id : '';
-  document.getElementById('fId').disabled = Boolean(repo);
   document.getElementById('fVisibility').value = repo ? (repo.visibility || 'private') : 'private';
   document.getElementById('fRemoteUrl').value = repo ? (repo.remoteUrl || '') : '';
   document.getElementById('fLocalPath').value = repo ? (repo.localPath || '') : '';
@@ -1073,6 +1116,7 @@ function openRepoModal(repoId = null) {
   document.getElementById('fTrackedBranches').value = repo ? (repo.trackedBranches || []).join(', ') : 'main';
   document.getElementById('fEnabled').checked = repo ? repo.enabled !== false : true;
   document.getElementById('refreshNowWrap').classList.toggle('hidden', Boolean(repo));
+  previewRepoIdentity();
   document.getElementById('repoModal').classList.add('open');
 }
 
@@ -1093,18 +1137,19 @@ function closeDeleteConfirm() {
 }
 
 async function submitRepoForm() {
-  const id = document.getElementById('fId').value.trim();
-  if (!id) {
-    setFormError('请填写仓库唯一 ID（例如 trade/order-service）');
-    document.getElementById('fId').focus();
+  const remoteUrl = document.getElementById('fRemoteUrl').value.trim();
+  const localPath = document.getElementById('fLocalPath').value.trim();
+  if (!editingRepoId && !remoteUrl && !localPath) {
+    setFormError('请填写 Git Remote URL（如 http://localhost:8929/root/test）或本地路径');
+    document.getElementById('fRemoteUrl').focus();
     return;
   }
   setFormError('');
   const payload = {
-    id,
+    id: editingRepoId || undefined,
     visibility: document.getElementById('fVisibility').value,
-    remoteUrl: document.getElementById('fRemoteUrl').value.trim() || undefined,
-    localPath: document.getElementById('fLocalPath').value.trim() || undefined,
+    remoteUrl: remoteUrl || undefined,
+    localPath: localPath || undefined,
     defaultBranch: document.getElementById('fDefaultBranch').value.trim() || 'main',
     trackedBranches: document.getElementById('fTrackedBranches').value.split(',').map(s => s.trim()).filter(Boolean),
     enabled: document.getElementById('fEnabled').checked,
@@ -1112,13 +1157,14 @@ async function submitRepoForm() {
   };
 
   try {
-    await api('/admin/api/repos', {
+    const res = await api('/admin/api/repos', {
       method: editingRepoId ? 'PUT' : 'POST',
       body: JSON.stringify(payload),
     });
+    const finalId = (res && res.repo && res.repo.id) ? res.repo.id : (editingRepoId || '');
     const label = editingRepoId ? '仓库配置已更新并热生效' : '仓库已录入并热生效';
     closeRepoModal();
-    showToast(label + '：' + id, 'success');
+    showToast(label + (finalId ? ('：' + finalId) : ''), 'success');
     await loadOverview();
   } catch (err) {
     setFormError(err.message);
@@ -1163,6 +1209,8 @@ document.getElementById('btnRefreshAll').addEventListener('click', () => trigger
 document.getElementById('btnCloseRepoModal').addEventListener('click', closeRepoModal);
 document.getElementById('btnCancelRepoModal').addEventListener('click', closeRepoModal);
 document.getElementById('btnSubmitRepo').addEventListener('click', submitRepoForm);
+document.getElementById('fRemoteUrl').addEventListener('input', previewRepoIdentity);
+document.getElementById('fLocalPath').addEventListener('input', previewRepoIdentity);
 document.getElementById('btnConfirmCancel').addEventListener('click', closeDeleteConfirm);
 document.getElementById('btnConfirmOk').addEventListener('click', executeDeleteRepo);
 document.getElementById('btnCloseLogModal').addEventListener('click', () => {
