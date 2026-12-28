@@ -205,13 +205,27 @@ describe("Multi-branch support, call-graph refresh pipeline, and Admin Web Conso
     expect(refreshJson.job.percent).toBe(100);
     expect(refreshJson.job.totalBranches).toBe(2);
     expect(refreshJson.job.completedBranches).toBe(2);
+    expect(refreshJson.job.noChanges).toBe(false);
 
-    // 2. Admin overview exposes exact branch counts, branch snapshots, and refresh progress
+    // 1b. Second incremental refresh on unchanged commits marks noChanges=true and keeps only 1 job row per repo
+    const secondRefreshRes = await fetch(`${baseUrl}/admin/api/refresh?wait=true`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Admin-Token": "admin-123" },
+      body: JSON.stringify({ repoId: "trade/order-service", force: false }),
+    });
+    expect(secondRefreshRes.status).toBe(200);
+    const secondRefreshJson = (await secondRefreshRes.json()) as any;
+    expect(secondRefreshJson.job.noChanges).toBe(true);
+    expect(secondRefreshJson.job.skippedBranches).toBe(2);
+
+    // 2. Admin overview exposes exact branch counts, branch snapshots, and deduplicated job list
     const overviewRes = await fetch(`${baseUrl}/admin/api/overview`, {
       headers: { "X-Admin-Token": "admin-123" },
     });
     expect(overviewRes.status).toBe(200);
     const overview = (await overviewRes.json()) as any;
+    expect(overview.jobs).toHaveLength(1);
+    expect(overview.jobs[0].noChanges).toBe(true);
     expect(overview.summary.totalRepos).toBe(1);
     expect(overview.summary.totalIndexedBranches).toBe(2);
     expect(overview.repos[0].branchCount).toBe(2);

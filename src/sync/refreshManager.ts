@@ -94,6 +94,8 @@ export class RefreshManager extends EventEmitter {
 
   removeRepo(repoId: string): void {
     this.lastJobByRepo.delete(repoId);
+    const idx = this.recentJobs.findIndex((j) => j.repoId === repoId);
+    if (idx >= 0) this.recentJobs.splice(idx, 1);
   }
 
   /**
@@ -128,6 +130,9 @@ export class RefreshManager extends EventEmitter {
       currentStep: "等待开始刷新...",
       completedBranches: 0,
       totalBranches: 0,
+      updatedBranches: 0,
+      skippedBranches: 0,
+      noChanges: false,
       processedFiles: 0,
       totalFiles: 0,
       percent: 0,
@@ -202,8 +207,10 @@ export class RefreshManager extends EventEmitter {
         job.completedBranches = idx + 1;
         job.percent = Math.min(95, 25 + Math.floor(((idx + 1) / Math.max(branches.length, 1)) * 70));
         if (res.skipped) {
+          job.skippedBranches = (job.skippedBranches ?? 0) + 1;
           this.logStep(job, `分支 ${br.name}@${br.sha} 无变更，增量跳过 (${res.summary.symbolCount} 符号 / ${res.summary.callEdgeCount} 调用边)`);
         } else {
+          job.updatedBranches = (job.updatedBranches ?? 0) + 1;
           this.logStep(
             job,
             `分支 ${br.name}@${br.sha} 刷新完成: ${res.summary.fileCount} 文件, ${res.summary.symbolCount} 符号, ${res.summary.callEdgeCount} 调用边`
@@ -214,9 +221,12 @@ export class RefreshManager extends EventEmitter {
       job.state = "completed";
       job.currentBranch = undefined;
       job.percent = 100;
-      job.currentStep = `全部 ${branches.length} 个分支刷新完成`;
+      job.noChanges = branches.length > 0 && (job.updatedBranches ?? 0) === 0;
+      job.currentStep = job.noChanges
+        ? `全部 ${branches.length} 个分支均无变更，已跳过重建`
+        : `全部 ${branches.length} 个分支刷新完成（更新 ${job.updatedBranches ?? 0}，跳过 ${job.skippedBranches ?? 0}）`;
       job.finishedAt = new Date().toISOString();
-      this.logStep(job, "刷新任务完成");
+      this.logStep(job, job.noChanges ? "无代码变更，增量跳过完成" : "刷新任务完成");
     } catch (err) {
       job.state = "failed";
       job.error = err instanceof Error ? err.message : String(err);
@@ -270,6 +280,11 @@ export class RefreshManager extends EventEmitter {
   }
 
   private pushRecentJob(job: RefreshJobProgress): void {
+    // Keep only the latest refresh record per repository (overwrite in-place, move to top)
+    const existingIdx = this.recentJobs.findIndex((j) => j.repoId === job.repoId);
+    if (existingIdx >= 0) {
+      this.recentJobs.splice(existingIdx, 1);
+    }
     this.recentJobs.unshift(job);
     if (this.recentJobs.length > 50) {
       this.recentJobs.pop();

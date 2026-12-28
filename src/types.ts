@@ -72,6 +72,9 @@ export interface RefreshJobProgress {
   currentBranch?: string;
   completedBranches: number;
   totalBranches: number;
+  updatedBranches?: number;
+  skippedBranches?: number;
+  noChanges?: boolean;
   processedFiles: number;
   totalFiles: number;
   percent: number;

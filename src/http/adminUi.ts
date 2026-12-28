@@ -912,12 +912,24 @@ function connectSse() {
     const job = JSON.parse(ev.data);
     const repo = (state.repos || []).find(r => r.id === job.repoId);
     if (repo) repo.latestJob = job;
-    const idx = (state.jobs || []).findIndex(j => j.jobId === job.jobId);
+    const idx = (state.jobs || []).findIndex(j => j.repoId === job.repoId);
     if (idx >= 0) state.jobs[idx] = job; else state.jobs.unshift(job);
     renderRepos();
     renderJobs();
   });
-  eventSource.addEventListener('job_finished', () => loadOverview());
+  eventSource.addEventListener('job_finished', (ev) => {
+    try {
+      const job = JSON.parse(ev.data);
+      if (job.state === 'failed') {
+        showToast(job.repoId + ' 刷新失败：' + (job.error || '请查看日志'), 'error');
+      } else if (job.noChanges) {
+        showToast(job.repoId + '：代码无变更，已是最新', 'info');
+      } else {
+        showToast(job.repoId + '：知识与调用关系已更新', 'success');
+      }
+    } catch {}
+    loadOverview();
+  });
   eventSource.addEventListener('repos_changed', () => loadOverview());
 }
 
@@ -1004,9 +1016,11 @@ function renderRepos() {
       ? ('进行中 · ' + pct + '%')
       : statusKind === 'failed'
         ? ('失败 · ' + pct + '%')
-        : statusKind === 'completed'
-          ? ('已完成 · ' + pct + '%')
-          : '未刷新 · 0%';
+        : (job && job.noChanges)
+          ? '无变更 · 已跳过'
+          : statusKind === 'completed'
+            ? ('已完成 · ' + pct + '%')
+            : '未刷新 · 0%';
     const statusClass = statusKind === 'active'
       ? 'status-active'
       : statusKind === 'failed'
@@ -1107,12 +1121,22 @@ function renderJobs() {
     return;
   }
   tbody.innerHTML = state.jobs.slice(0, 12).map((j, idx) => {
-    const cls = j.state === 'failed' ? 'status-err' : (j.state === 'completed' ? 'status-done' : 'status-active');
-    const stText = j.state === 'failed' ? '失败' : (j.state === 'completed' ? '已完成' : '进行中');
+    const isSkipped = j.state === 'completed' && j.noChanges;
+    const cls = j.state === 'failed'
+      ? 'status-err'
+      : isSkipped
+        ? 'status-idle'
+        : (j.state === 'completed' ? 'status-done' : 'status-active');
+    const stText = j.state === 'failed'
+      ? ('失败 ' + j.percent + '%')
+      : isSkipped
+        ? '无变更(已跳过)'
+        : (j.state === 'completed' ? '已更新 100%' : ('进行中 ' + j.percent + '%'));
+    const timeStr = j.finishedAt ? new Date(j.finishedAt).toLocaleTimeString() : new Date(j.startedAt).toLocaleTimeString();
     return '<tr>' +
-      '<td class="mono">#' + esc(j.jobId) + ' · ' + esc(j.repoId) + '</td>' +
+      '<td class="mono">' + esc(j.repoId) + ' <span style="color:var(--text-muted);font-size:11px;">' + esc(timeStr) + '</span></td>' +
       '<td class="mono" style="color:var(--text-muted);">' + esc(j.trigger) + (j.force ? ':force' : '') + '</td>' +
-      '<td class="' + cls + ' tabular">' + stText + ' ' + j.percent + '% (' + j.completedBranches + '/' + j.totalBranches + ')</td>' +
+      '<td class="' + cls + ' tabular">' + stText + ' (' + j.completedBranches + '/' + j.totalBranches + ')</td>' +
       '<td style="text-align:right;"><button type="button" class="btn-link" data-job-idx="' + idx + '">查看详细日志 (' + (j.logs?.length || 0) + ')</button></td>' +
     '</tr>';
   }).join('');
@@ -1241,7 +1265,6 @@ async function executeDeleteRepo() {
 async function triggerRefresh(repoId, force) {
   try {
     await api('/admin/api/refresh', { method: 'POST', body: JSON.stringify({ repoId, force }) });
-    showToast('已触发刷新：' + repoId, 'info');
     await loadOverview();
   } catch (err) {
     showToast('触发刷新失败：' + err.message, 'error');
@@ -1251,7 +1274,6 @@ async function triggerRefresh(repoId, force) {
 async function triggerRefreshAll(force) {
   try {
     await api('/admin/api/refresh', { method: 'POST', body: JSON.stringify({ all: true, force }) });
-    showToast('已触发全部启用仓库刷新', 'info');
     await loadOverview();
   } catch (err) {
     showToast('全量刷新失败：' + err.message, 'error');
