@@ -14,7 +14,7 @@ import { assertSafeRepoId, loadRepoConfigs, type AppConfig } from "../config.js"
 import { createCodeMcpServer } from "../mcp/createMcpServer.js";
 import type { SearchService } from "../search/searchService.js";
 import { writeReposConfigAtomic } from "../sync/discover.js";
-import { syncAllRepositories, syncRepository } from "../sync/gitSync.js";
+import { detectRemoteBranches, syncAllRepositories, syncRepository } from "../sync/gitSync.js";
 import type { RefreshManager } from "../sync/refreshManager.js";
 import type { RefreshJobProgress, RepoConfig } from "../types.js";
 import { renderAdminUiHtml } from "./adminUi.js";
@@ -498,6 +498,86 @@ export function createApp(deps: AppDependencies): Express {
       deps.refreshManager?.off("job_finished", onFinished);
       deps.refreshManager?.off("repos_changed", onReposChanged);
     });
+  });
+
+  // Auto-detect remote defaultBranch and branch list via `git ls-remote --symref --heads` (zero clone)
+  app.post("/admin/api/detect-branches", async (req: Request, res: Response) => {
+    if (!verifyAdminSecret(req, deps.config.adminToken)) {
+      res.status(401).json({ error: "Invalid admin token" });
+      return;
+    }
+
+    const body = req.body as { remoteUrl?: string; repoId?: string };
+    const normalizedUrl = normalizeRemoteUrl(body?.remoteUrl);
+    const repoId = typeof body?.repoId === "string" ? body.repoId.trim() : "";
+
+    if (normalizedUrl) {
+      const provider = inferRepoProvider(normalizedUrl, deps.config);
+      let inferredId: string | undefined;
+      try {
+        inferredId = inferRepoId(normalizedUrl);
+      } catch {
+        inferredId = undefined;
+      }
+
+      try {
+        const detected = await detectRemoteBranches(normalizedUrl, provider, deps.config);
+        res.json({
+          ok: true,
+          source: "remote",
+          repoId: inferredId,
+          provider,
+          defaultBranch: detected.defaultBranch,
+          branches: detected.branches,
+        });
+        return;
+      } catch (err) {
+        // If editing an existing cloned repo and remote is temporarily unreachable, fall back to local git refs
+        if (repoId && deps.registry.getConfig(repoId)) {
+          const localBranches = await deps.registry.getBranchesAsync(repoId);
+          if (localBranches.length > 0) {
+            const def =
+              localBranches.find((b) => b.isDefault)?.name ??
+              deps.registry.getConfig(repoId)?.defaultBranch ??
+              localBranches[0].name;
+            res.json({
+              ok: true,
+              source: "local_cache",
+              repoId,
+              provider,
+              defaultBranch: def,
+              branches: localBranches.map((b) => b.name),
+            });
+            return;
+          }
+        }
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "检测远端分支失败",
+        });
+        return;
+      }
+    }
+
+    if (repoId && deps.registry.getConfig(repoId)) {
+      const cfg = deps.registry.getConfig(repoId)!;
+      const localBranches = await deps.registry.getBranchesAsync(repoId);
+      const def =
+        localBranches.find((b) => b.isDefault)?.name ??
+        cfg.defaultBranch ??
+        localBranches[0]?.name ??
+        "main";
+      res.json({
+        ok: true,
+        source: "local",
+        repoId,
+        provider: cfg.provider,
+        defaultBranch: def,
+        branches: localBranches.length > 0 ? localBranches.map((b) => b.name) : [def],
+      });
+      return;
+    }
+
+    res.status(400).json({ error: "请先填写 Git Remote URL 再检测分支" });
   });
 
   // Manual repo onboarding (POST) — persists to repos.json & hot-reloads immediately

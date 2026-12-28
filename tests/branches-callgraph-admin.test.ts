@@ -273,6 +273,17 @@ describe("Multi-branch support, call-graph refresh pipeline, and Admin Web Conso
     expect(fileGraph.nodes.length).toBeGreaterThanOrEqual(2);
     expect(fileGraph.edges.length).toBeGreaterThanOrEqual(1);
 
+    // 3c. Branch auto-detection endpoint (/admin/api/detect-branches)
+    const detectRes = await fetch(`${baseUrl}/admin/api/detect-branches`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Admin-Token": "admin-123" },
+      body: JSON.stringify({ repoId: "trade/order-service" }),
+    });
+    expect(detectRes.status).toBe(200);
+    const detectJson = (await detectRes.json()) as any;
+    expect(detectJson.defaultBranch).toBe("main");
+    expect(detectJson.branches).toEqual(expect.arrayContaining(["main", "release/2.0"]));
+
     // 4. Update scheduler interval live without restart
     const schedRes = await fetch(`${baseUrl}/admin/api/scheduler`, {
       method: "PUT",

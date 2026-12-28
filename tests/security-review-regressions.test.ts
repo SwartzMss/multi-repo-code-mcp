@@ -19,7 +19,11 @@ import { LocalSearchBackend } from "../src/search/localBackend.js";
 import { SearchService } from "../src/search/searchService.js";
 import { buildZoektQuery, ZoektSearchBackend } from "../src/search/zoektBackend.js";
 import { mergeRepoConfigs } from "../src/sync/discover.js";
-import { fetchRemoteRepoVisibility } from "../src/sync/gitSync.js";
+import {
+  assertSafeRemoteUrl,
+  fetchRemoteRepoVisibility,
+  parseLsRemoteOutput,
+} from "../src/sync/gitSync.js";
 import type { RepoConfig } from "../src/types.js";
 
 describe("Code review security & edge-case regressions", () => {
@@ -82,6 +86,26 @@ describe("Code review security & edge-case regressions", () => {
     );
     expect(glVis).toBe("internal");
     expect(ghVis).toBe("public");
+  });
+
+  it("parses git ls-remote --symref output and blocks unsafe remote URLs", () => {
+    const sample = [
+      "ref: refs/heads/master\tHEAD",
+      "1111111111111111111111111111111111111111\tHEAD",
+      "2222222222222222222222222222222222222222\trefs/heads/feature/login",
+      "3333333333333333333333333333333333333333\trefs/heads/develop",
+      "1111111111111111111111111111111111111111\trefs/heads/master",
+      "4444444444444444444444444444444444444444\trefs/heads/release/2.0",
+    ].join("\n");
+    const parsed = parseLsRemoteOutput(sample);
+    expect(parsed.defaultBranch).toBe("master");
+    expect(parsed.branches).toEqual(["master", "develop", "release/2.0", "feature/login"]);
+
+    expect(() => assertSafeRemoteUrl("file:///etc/passwd")).toThrow();
+    expect(() => assertSafeRemoteUrl("--upload-pack=evil")).toThrow();
+    expect(() => assertSafeRemoteUrl("C:\\repos\\secret")).toThrow();
+    expect(assertSafeRemoteUrl("http://localhost:8929/root/test")).toBe("http://localhost:8929/root/test");
+    expect(assertSafeRemoteUrl("git@gitlab.corp:trade/order.git")).toBe("git@gitlab.corp:trade/order.git");
   });
 
   it("auto-detects GitLab / GitHub / local provider and readable repo ID from remoteUrl", () => {

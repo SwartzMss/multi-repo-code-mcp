@@ -562,6 +562,58 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
       background: var(--primary-soft); border: 1px solid var(--primary-border);
       color: var(--primary); font-family: var(--font-mono); font-weight: 600;
     }
+    .url-row { display: flex; gap: 8px; align-items: center; }
+    .url-row .input { flex: 1; min-width: 0; }
+    .detect-msg { font-size: 11px; color: var(--text-muted); }
+    .detect-msg.ok { color: var(--success); }
+    .detect-msg.err { color: var(--warning); }
+
+    /* Searchable Multi-Select Branch Dropdown */
+    .multi-select { position: relative; }
+    .multi-trigger {
+      min-height: 36px; width: 100%;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 5px 10px; border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong); background: var(--surface-card);
+      cursor: pointer; text-align: left;
+      transition: border-color var(--t-fast), box-shadow var(--t-fast);
+    }
+    .multi-trigger:hover { border-color: #9CA3AF; }
+    .multi-trigger.open { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12); }
+    .multi-chips { display: flex; flex-wrap: wrap; gap: 5px; flex: 1; min-width: 0; align-items: center; }
+    .branch-chip {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 2px 7px; border-radius: var(--radius-xs);
+      background: var(--primary-soft); border: 1px solid var(--primary-border);
+      color: var(--primary); font-family: var(--font-mono); font-size: 11px; font-weight: 600;
+    }
+    .branch-chip.default-chip {
+      background: var(--success-bg); border-color: var(--success-border); color: var(--success);
+    }
+    .chip-remove {
+      border: none; background: transparent; color: inherit; cursor: pointer;
+      padding: 0 2px; font-size: 13px; line-height: 1; opacity: 0.75;
+    }
+    .chip-remove:hover { opacity: 1; }
+    .multi-menu {
+      margin-top: 6px; border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm); background: var(--surface-card);
+      box-shadow: 0 12px 28px rgba(15, 23, 42, 0.12); overflow: hidden;
+    }
+    .multi-menu-head {
+      padding: 8px; border-bottom: 1px solid var(--border); background: var(--surface-low);
+      display: flex; flex-direction: column; gap: 7px;
+    }
+    .multi-quick-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+    .multi-list { max-height: 180px; overflow-y: auto; padding: 4px; }
+    .multi-opt {
+      display: flex; align-items: center; gap: 8px;
+      padding: 6px 8px; border-radius: var(--radius-xs);
+      cursor: pointer; font-size: 12px; color: var(--text);
+    }
+    .multi-opt:hover { background: var(--surface-subtle); }
+    .multi-opt-name { font-family: var(--font-mono); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .multi-empty { padding: 14px 10px; text-align: center; font-size: 12px; color: var(--text-muted); }
     .toast-stack {
       position: fixed; top: 18px; right: 20px; z-index: 90;
       display: flex; flex-direction: column; gap: 8px; max-width: 380px; pointer-events: none;
@@ -956,20 +1008,43 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
       <div id="repoFormError" class="form-error hidden"></div>
       <div class="form-grid">
         <div class="field full">
-          <label for="fRemoteUrl">Git Remote URL（HTTPS / SSH，自动识别仓库路径与 GitLab / GitHub）*</label>
-          <input id="fRemoteUrl" class="input mono" placeholder="例如 http://localhost:8929/root/test 或 git@gitlab.corp:team/repo.git" />
+          <label for="fRemoteUrl">Git Remote URL（HTTPS / SSH，自动识别仓库与分支）*</label>
+          <div class="url-row">
+            <input id="fRemoteUrl" class="input mono" placeholder="例如 http://localhost:8929/root/test 或 git@gitlab.corp:team/repo.git" />
+            <button type="button" class="btn" id="btnDetectBranches">检测分支</button>
+          </div>
           <div id="inferredPreview" class="inferred-hint hidden">
             <span>自动识别：</span>
             <span id="inferredIdBadge" class="inferred-badge"></span>
+            <span id="detectBranchStatus" class="detect-msg"></span>
           </div>
         </div>
-        <div class="field">
-          <label for="fDefaultBranch">默认分支</label>
-          <input id="fDefaultBranch" class="input mono" value="main" />
+        <div class="field full">
+          <label for="fDefaultBranch">默认分支（自动检测远端 HEAD，可下拉切换）</label>
+          <select id="fDefaultBranch" class="select mono"></select>
         </div>
-        <div class="field">
-          <label for="fTrackedBranches">追踪分支（逗号分隔，支持 release/*）</label>
-          <input id="fTrackedBranches" class="input mono" placeholder="main, develop, release/*" />
+        <div class="field full">
+          <label>追踪分支（下拉勾选并支持关键字过滤，支持添加通配规则如 release/*）</label>
+          <div class="multi-select" id="trackedPicker">
+            <button type="button" class="multi-trigger" id="trackedTrigger">
+              <div class="multi-chips" id="trackedChips"></div>
+              <span id="trackedSummary" class="mono" style="font-size:11px;color:var(--text-muted);white-space:nowrap;">展开选择 ▾</span>
+            </button>
+            <div class="multi-menu hidden" id="trackedMenu">
+              <div class="multi-menu-head">
+                <input id="trackedFilterInput" class="input mono" type="text" placeholder="输入关键字过滤分支，或输入 release/* 回车添加..." />
+                <div class="multi-quick-row">
+                  <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                    <button type="button" class="btn-xs subtle" id="btnTrackedSelectFiltered">全选筛选结果</button>
+                    <button type="button" class="btn-xs subtle" id="btnTrackedOnlyDefault">仅选默认分支</button>
+                    <button type="button" class="btn-xs accent hidden" id="btnTrackedAddPattern">添加通配规则</button>
+                  </div>
+                  <button type="button" class="btn-xs subtle" id="btnTrackedClose">完成</button>
+                </div>
+              </div>
+              <div class="multi-list" id="trackedOptionsList"></div>
+            </div>
+          </div>
         </div>
         <div class="full check-row">
           <label class="check-label"><input type="checkbox" id="fEnabled" checked /> 启用后台自动刷新</label>
@@ -1035,6 +1110,18 @@ let editingRepoId = null;
 let pendingDeleteRepoId = null;
 let scipOnlyFilter = false;
 let eventSource = null;
+
+// Branch Auto-Detect & Multi-Select Picker State inside Repo Modal
+let branchForm = {
+  available: ['main'],
+  defaultBranch: 'main',
+  selected: new Set(['main']),
+  menuOpen: false,
+  filter: '',
+  detecting: false,
+  lastDetectedUrl: '',
+  debounceTimer: null
+};
 
 // Knowledge Graph Interactive State
 let graphState = {
@@ -2009,10 +2096,117 @@ function toggleExpand(repoId) {
   renderRepos();
 }
 
+function setDetectStatus(text, kind = '') {
+  const el = document.getElementById('detectBranchStatus');
+  if (!el) return;
+  el.textContent = text || '';
+  el.className = 'detect-msg' + (kind ? (' ' + kind) : '');
+}
+
+function renderBranchFormControls() {
+  const defSel = document.getElementById('fDefaultBranch');
+  const allBranches = [...new Set([branchForm.defaultBranch, ...branchForm.available].filter(Boolean))];
+  if (allBranches.length === 0) allBranches.push('main');
+  defSel.innerHTML = allBranches.map(b =>
+    '<option value="' + esc(b) + '"' + (b === branchForm.defaultBranch ? ' selected' : '') + '>' +
+      esc(b) + (b === branchForm.defaultBranch ? '（默认分支）' : '') +
+    '</option>'
+  ).join('');
+
+  // Ensure default branch is always included in tracked selection
+  if (branchForm.defaultBranch) branchForm.selected.add(branchForm.defaultBranch);
+
+  // Render chips on trigger button
+  const selectedArr = [...branchForm.selected];
+  const chipsEl = document.getElementById('trackedChips');
+  chipsEl.innerHTML = selectedArr.map(b => {
+    const isDef = b === branchForm.defaultBranch;
+    return '<span class="branch-chip' + (isDef ? ' default-chip' : '') + '">' +
+      '<span>' + esc(b) + (isDef ? ' · 默认' : '') + '</span>' +
+      (isDef ? '' : '<button type="button" class="chip-remove" data-remove-branch="' + esc(b) + '" aria-label="移除">×</button>') +
+    '</span>';
+  }).join('');
+
+  document.getElementById('trackedSummary').textContent =
+    '已选 ' + selectedArr.length + ' / 共 ' + allBranches.length + ' 分支 ' + (branchForm.menuOpen ? '▴' : '▾');
+  document.getElementById('trackedTrigger').classList.toggle('open', branchForm.menuOpen);
+  document.getElementById('trackedMenu').classList.toggle('hidden', !branchForm.menuOpen);
+
+  // Render filtered options list
+  const q = (branchForm.filter || '').trim().toLowerCase();
+  const optionsPool = [...new Set([...allBranches, ...selectedArr])];
+  const filtered = optionsPool.filter(b => !q || b.toLowerCase().includes(q));
+
+  const addPatBtn = document.getElementById('btnTrackedAddPattern');
+  const rawFilter = (branchForm.filter || '').trim();
+  const showAddPat = Boolean(rawFilter && !optionsPool.includes(rawFilter));
+  addPatBtn.classList.toggle('hidden', !showAddPat);
+  if (showAddPat) addPatBtn.textContent = '+ 添加 "' + rawFilter + '"';
+
+  const listEl = document.getElementById('trackedOptionsList');
+  if (filtered.length === 0) {
+    listEl.innerHTML = '<div class="multi-empty">没有匹配的分支，可点击上方按钮添加为通配规则（如 release/*）</div>';
+  } else {
+    listEl.innerHTML = filtered.map(b => {
+      const checked = branchForm.selected.has(b);
+      const isDef = b === branchForm.defaultBranch;
+      return '<label class="multi-opt">' +
+        '<input type="checkbox" data-toggle-branch="' + esc(b) + '"' + (checked ? ' checked' : '') + (isDef ? ' disabled' : '') + ' />' +
+        '<span class="multi-opt-name">' + esc(b) + '</span>' +
+        (isDef ? '<span class="pill-default">default</span>' : (b.includes('*') ? '<span class="pill-tracked">通配</span>' : '')) +
+      '</label>';
+    }).join('');
+  }
+}
+
+async function detectBranches(silent = false) {
+  const remoteUrl = document.getElementById('fRemoteUrl').value.trim();
+  if (!remoteUrl && !editingRepoId) {
+    if (!silent) setDetectStatus('请先输入 Git Remote URL', 'err');
+    return;
+  }
+  if (branchForm.detecting) return;
+  branchForm.detecting = true;
+  const btn = document.getElementById('btnDetectBranches');
+  btn.textContent = '检测中...';
+  btn.disabled = true;
+  setDetectStatus('正在检测远端分支...');
+
+  try {
+    const res = await api('/admin/api/detect-branches', {
+      method: 'POST',
+      body: JSON.stringify({
+        remoteUrl: remoteUrl || undefined,
+        repoId: editingRepoId || undefined
+      })
+    });
+    branchForm.lastDetectedUrl = remoteUrl;
+    const detectedList = (res.branches && res.branches.length > 0) ? res.branches : [res.defaultBranch || 'main'];
+    branchForm.available = detectedList;
+
+    if (!editingRepoId) {
+      // New repo onboarding: automatically apply detected default branch
+      branchForm.defaultBranch = res.defaultBranch || detectedList[0] || 'main';
+      branchForm.selected = new Set([branchForm.defaultBranch]);
+    } else {
+      // Editing existing repo: keep user's current selection while exposing newly discovered remote branches
+      if (!branchForm.defaultBranch) branchForm.defaultBranch = res.defaultBranch || detectedList[0] || 'main';
+    }
+
+    setDetectStatus('已检测到 ' + detectedList.length + ' 个分支，默认 ' + (res.defaultBranch || detectedList[0]), 'ok');
+    renderBranchFormControls();
+  } catch (err) {
+    setDetectStatus(silent ? '暂未连上远端，可先按默认 main 保存' : err.message, 'err');
+  } finally {
+    branchForm.detecting = false;
+    btn.textContent = '检测分支';
+    btn.disabled = false;
+  }
+}
+
 function previewRepoIdentity() {
   const wrap = document.getElementById('inferredPreview');
   const badge = document.getElementById('inferredIdBadge');
-  if (editingRepoId) { wrap.classList.add('hidden'); return; }
   const rawUrl = document.getElementById('fRemoteUrl').value.trim();
   let inferredId = '';
   if (rawUrl) {
@@ -2029,8 +2223,18 @@ function previewRepoIdentity() {
     if (p.toLowerCase().endsWith('.git')) p = p.slice(0, -4);
     inferredId = p.replace(/^\\/+|\\/+$/g, '');
   }
-  if (inferredId) { badge.textContent = inferredId; wrap.classList.remove('hidden'); }
-  else { wrap.classList.add('hidden'); }
+  if (inferredId || editingRepoId) {
+    badge.textContent = editingRepoId || inferredId;
+    wrap.classList.remove('hidden');
+  } else {
+    wrap.classList.add('hidden');
+  }
+
+  // Debounced auto-detection when a complete remote URL with repo path is pasted/typed
+  if (branchForm.debounceTimer) clearTimeout(branchForm.debounceTimer);
+  if (inferredId && rawUrl && rawUrl !== branchForm.lastDetectedUrl) {
+    branchForm.debounceTimer = setTimeout(() => { detectBranches(true); }, 450);
+  }
 }
 
 function openRepoModal(repoId = null) {
@@ -2039,15 +2243,41 @@ function openRepoModal(repoId = null) {
   const repo = repoId ? (state.repos || []).find(r => r.id === repoId) : null;
   document.getElementById('modalTitle').textContent = repo ? ('编辑仓库 · ' + repo.id) : '手动录入仓库';
   document.getElementById('fRemoteUrl').value = repo ? (repo.remoteUrl || '') : '';
-  document.getElementById('fDefaultBranch').value = repo ? (repo.defaultBranch || 'main') : 'main';
-  document.getElementById('fTrackedBranches').value = repo ? (repo.trackedBranches || []).join(', ') : 'main';
   document.getElementById('fEnabled').checked = repo ? repo.enabled !== false : true;
   document.getElementById('refreshNowWrap').classList.toggle('hidden', Boolean(repo));
+
+  const initDef = repo ? (repo.defaultBranch || 'main') : 'main';
+  const initKnown = repo && repo.branches && repo.branches.length > 0
+    ? repo.branches.map(b => b.name)
+    : [initDef];
+  const initTracked = repo && repo.trackedBranches && repo.trackedBranches.length > 0
+    ? repo.trackedBranches
+    : [initDef];
+
+  branchForm.available = [...new Set([initDef, ...initKnown])];
+  branchForm.defaultBranch = initDef;
+  branchForm.selected = new Set([initDef, ...initTracked]);
+  branchForm.menuOpen = false;
+  branchForm.filter = '';
+  branchForm.lastDetectedUrl = '';
+  document.getElementById('trackedFilterInput').value = '';
+  setDetectStatus(repo ? ('当前已知 ' + branchForm.available.length + ' 个分支') : '');
+
   previewRepoIdentity();
+  renderBranchFormControls();
   document.getElementById('repoModal').classList.add('open');
+
+  if (repo && (repo.remoteUrl || repo.id)) {
+    detectBranches(true);
+  }
 }
 
-function closeRepoModal() { setFormError(''); document.getElementById('repoModal').classList.remove('open'); }
+function closeRepoModal() {
+  if (branchForm.debounceTimer) clearTimeout(branchForm.debounceTimer);
+  branchForm.menuOpen = false;
+  setFormError('');
+  document.getElementById('repoModal').classList.remove('open');
+}
 function openDeleteConfirm(repoId) { pendingDeleteRepoId = repoId; document.getElementById('confirmTarget').textContent = repoId; document.getElementById('confirmModal').classList.add('open'); }
 function closeDeleteConfirm() { pendingDeleteRepoId = null; document.getElementById('confirmModal').classList.remove('open'); }
 
@@ -2060,13 +2290,15 @@ async function submitRepoForm() {
   }
   setFormError('');
   const existing = editingRepoId ? (state.repos || []).find(r => r.id === editingRepoId) : null;
+  const chosenDefault = document.getElementById('fDefaultBranch').value.trim() || branchForm.defaultBranch || 'main';
+  const trackedArr = [...new Set([chosenDefault, ...branchForm.selected])];
   const payload = {
     id: editingRepoId || undefined,
     remoteUrl: remoteUrl || undefined,
     localPath: existing && existing.localPath ? existing.localPath : undefined,
     visibility: existing && existing.visibility ? existing.visibility : undefined,
-    defaultBranch: document.getElementById('fDefaultBranch').value.trim() || 'main',
-    trackedBranches: document.getElementById('fTrackedBranches').value.split(',').map(s => s.trim()).filter(Boolean),
+    defaultBranch: chosenDefault,
+    trackedBranches: trackedArr,
     enabled: document.getElementById('fEnabled').checked,
     refreshNow: !editingRepoId && document.getElementById('fRefreshNow').checked,
   };
@@ -2123,6 +2355,80 @@ document.getElementById('btnCloseRepoModal').addEventListener('click', closeRepo
 document.getElementById('btnCancelRepoModal').addEventListener('click', closeRepoModal);
 document.getElementById('btnSubmitRepo').addEventListener('click', submitRepoForm);
 document.getElementById('fRemoteUrl').addEventListener('input', previewRepoIdentity);
+document.getElementById('btnDetectBranches').addEventListener('click', () => detectBranches(false));
+document.getElementById('fDefaultBranch').addEventListener('change', (ev) => {
+  branchForm.defaultBranch = ev.target.value;
+  branchForm.selected.add(branchForm.defaultBranch);
+  renderBranchFormControls();
+});
+document.getElementById('trackedTrigger').addEventListener('click', (ev) => {
+  const rem = ev.target.closest('[data-remove-branch]');
+  if (rem) {
+    ev.stopPropagation();
+    const br = rem.dataset.removeBranch;
+    if (br && br !== branchForm.defaultBranch) {
+      branchForm.selected.delete(br);
+      renderBranchFormControls();
+    }
+    return;
+  }
+  branchForm.menuOpen = !branchForm.menuOpen;
+  renderBranchFormControls();
+  if (branchForm.menuOpen) document.getElementById('trackedFilterInput').focus();
+});
+document.getElementById('btnTrackedClose').addEventListener('click', () => {
+  branchForm.menuOpen = false;
+  renderBranchFormControls();
+});
+document.getElementById('trackedFilterInput').addEventListener('input', (ev) => {
+  branchForm.filter = ev.target.value;
+  renderBranchFormControls();
+});
+document.getElementById('trackedFilterInput').addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter') {
+    ev.preventDefault();
+    const raw = ev.target.value.trim();
+    if (raw) {
+      branchForm.selected.add(raw);
+      branchForm.filter = '';
+      ev.target.value = '';
+      renderBranchFormControls();
+    }
+  }
+});
+document.getElementById('btnTrackedAddPattern').addEventListener('click', () => {
+  const raw = (branchForm.filter || '').trim();
+  if (raw) {
+    branchForm.selected.add(raw);
+    branchForm.filter = '';
+    document.getElementById('trackedFilterInput').value = '';
+    renderBranchFormControls();
+  }
+});
+document.getElementById('btnTrackedSelectFiltered').addEventListener('click', () => {
+  const q = (branchForm.filter || '').trim().toLowerCase();
+  branchForm.available.filter(b => !q || b.toLowerCase().includes(q)).forEach(b => branchForm.selected.add(b));
+  renderBranchFormControls();
+});
+document.getElementById('btnTrackedOnlyDefault').addEventListener('click', () => {
+  branchForm.selected = new Set([branchForm.defaultBranch]);
+  renderBranchFormControls();
+});
+document.getElementById('trackedOptionsList').addEventListener('change', (ev) => {
+  const cb = ev.target.closest('input[data-toggle-branch]');
+  if (!cb) return;
+  const br = cb.dataset.toggleBranch;
+  if (!br || br === branchForm.defaultBranch) return;
+  if (cb.checked) branchForm.selected.add(br);
+  else branchForm.selected.delete(br);
+  renderBranchFormControls();
+});
+document.addEventListener('click', (ev) => {
+  if (branchForm.menuOpen && !ev.target.closest('#trackedPicker')) {
+    branchForm.menuOpen = false;
+    renderBranchFormControls();
+  }
+});
 document.getElementById('btnConfirmCancel').addEventListener('click', closeDeleteConfirm);
 document.getElementById('btnConfirmOk').addEventListener('click', executeDeleteRepo);
 document.getElementById('btnCloseLogModal').addEventListener('click', () => document.getElementById('logModal').classList.remove('open'));
