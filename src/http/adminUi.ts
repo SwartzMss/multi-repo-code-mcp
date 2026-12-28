@@ -522,7 +522,7 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
       <div class="engine-card">
         <div class="engine-row">
           <span style="color:var(--text-secondary);font-weight:500;">索引引擎</span>
-          <span class="engine-ver">v0.2.0</span>
+          <span class="engine-ver">v0.3.0</span>
         </div>
         <div id="railRepoCount" style="font-size:12px;color:var(--text);">0 个仓库在线托管</div>
         <div class="engine-links">
@@ -680,13 +680,17 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
           <label for="fId">仓库唯一 ID（与 Wiki 层对齐，如 trade/order-service）*</label>
           <input id="fId" class="input mono" placeholder="trade/order-service" />
         </div>
+        <div class="field full">
+          <label for="fRemoteUrl">Git Remote URL（HTTPS / SSH，自动识别 GitLab / GitHub；留空则为本地目录）</label>
+          <input id="fRemoteUrl" class="input mono" placeholder="https://gitlab.example.com/trade/order-service.git" />
+        </div>
+        <div class="field full">
+          <label for="fLocalPath">本地路径覆盖（仅本机目录或自定义路径时填写，留空自动管理）</label>
+          <input id="fLocalPath" class="input mono" placeholder="可选，例如 C:/repos/trade/order-service" />
+        </div>
         <div class="field">
-          <label for="fProvider">代码托管平台</label>
-          <select id="fProvider" class="select">
-            <option value="gitlab">gitlab</option>
-            <option value="github">github</option>
-            <option value="local">local（本机目录）</option>
-          </select>
+          <label for="fDefaultBranch">默认分支</label>
+          <input id="fDefaultBranch" class="input mono" value="main" />
         </div>
         <div class="field">
           <label for="fVisibility">可见性</label>
@@ -697,18 +701,6 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
           </select>
         </div>
         <div class="field full">
-          <label for="fRemoteUrl">Git Remote URL（HTTPS / SSH）</label>
-          <input id="fRemoteUrl" class="input mono" placeholder="https://gitlab.example.com/trade/order-service.git" />
-        </div>
-        <div class="field full">
-          <label for="fLocalPath">本地路径覆盖（仅 local 模式或自定义路径时填写，留空自动管理）</label>
-          <input id="fLocalPath" class="input mono" placeholder="可选，例如 C:/repos/trade/order-service" />
-        </div>
-        <div class="field">
-          <label for="fDefaultBranch">默认分支</label>
-          <input id="fDefaultBranch" class="input mono" value="main" />
-        </div>
-        <div class="field">
           <label for="fTrackedBranches">追踪分支（逗号分隔，支持 release/*）</label>
           <input id="fTrackedBranches" class="input mono" placeholder="main, develop, release/*" />
         </div>
@@ -1082,7 +1074,6 @@ function openRepoModal(repoId = null) {
   document.getElementById('modalTitle').textContent = repo ? ('编辑仓库 · ' + repo.id) : '手动录入仓库';
   document.getElementById('fId').value = repo ? repo.id : '';
   document.getElementById('fId').disabled = Boolean(repo);
-  document.getElementById('fProvider').value = repo ? repo.provider : 'gitlab';
   document.getElementById('fVisibility').value = repo ? (repo.visibility || 'private') : 'private';
   document.getElementById('fRemoteUrl').value = repo ? (repo.remoteUrl || '') : '';
   document.getElementById('fLocalPath').value = repo ? (repo.localPath || '') : '';
@@ -1119,7 +1110,6 @@ async function submitRepoForm() {
   setFormError('');
   const payload = {
     id,
-    provider: document.getElementById('fProvider').value,
     visibility: document.getElementById('fVisibility').value,
     remoteUrl: document.getElementById('fRemoteUrl').value.trim() || undefined,
     localPath: document.getElementById('fLocalPath').value.trim() || undefined,

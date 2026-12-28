@@ -50,7 +50,7 @@ const RepoUpsertSchema = z.object({
         return false;
       }
     }, "Invalid repository ID (only alphanumeric, '.', '_', '-', '/' allowed; no '..')"),
-  provider: z.enum(["gitlab", "github", "local"]).default("gitlab"),
+  provider: z.enum(["gitlab", "github", "local"]).optional(),
   providerPath: z.string().optional(),
   remoteUrl: z.string().optional(),
   localPath: z.string().optional(),
@@ -106,19 +106,89 @@ function verifyAdminSecret(
   return timingSafeMatch(provided, expected);
 }
 
-function normalizeRepoInput(parsed: z.infer<typeof RepoUpsertSchema>): RepoConfig {
+function extractGitHost(remoteUrl: string): string {
+  const trimmed = remoteUrl.trim();
+  // SCP-style SSH URL: git@github.com:org/repo.git
+  const scpMatch = /^(?:[^@/\s]+@)?([^:/\s]+):/.exec(trimmed);
+  if (scpMatch && !/^https?$/i.test(scpMatch[1]) && !/^ssh$/i.test(scpMatch[1])) {
+    return scpMatch[1].toLowerCase();
+  }
+  try {
+    return new URL(trimmed).hostname.toLowerCase();
+  } catch {
+    return trimmed.toLowerCase();
+  }
+}
+
+/**
+ * Automatically detects the Git hosting platform from the remote URL:
+ * - Empty remoteUrl -> "local"
+ * - github.com / *.github.com / configured GITHUB_API_URL host -> "github"
+ * - gitlab.com / *.gitlab.com / configured GITLAB_URL host / self-hosted Git default -> "gitlab"
+ */
+export function inferRepoProvider(
+  remoteUrl: string | undefined,
+  config?: Pick<AppConfig, "gitlabUrl" | "githubApiUrl" | "authProviders">
+): "gitlab" | "github" | "local" {
+  const trimmed = remoteUrl?.trim();
+  if (!trimmed) return "local";
+
+  const host = extractGitHost(trimmed);
+  let gitlabHost = "";
+  let githubHost = "";
+  try {
+    if (config?.gitlabUrl) gitlabHost = new URL(config.gitlabUrl).hostname.toLowerCase();
+  } catch {
+    // ignore invalid configured URL
+  }
+  try {
+    if (config?.githubApiUrl) {
+      githubHost = new URL(config.githubApiUrl).hostname.toLowerCase().replace(/^api\./, "");
+    }
+  } catch {
+    // ignore invalid configured URL
+  }
+
+  if (
+    host === "github.com" ||
+    host.endsWith(".github.com") ||
+    host.includes("github") ||
+    (githubHost && host === githubHost)
+  ) {
+    return "github";
+  }
+  if (
+    host === "gitlab.com" ||
+    host.endsWith(".gitlab.com") ||
+    host.includes("gitlab") ||
+    (gitlabHost && host === gitlabHost)
+  ) {
+    return "gitlab";
+  }
+  if (config?.authProviders?.includes("github") && !config.authProviders.includes("gitlab")) {
+    return "github";
+  }
+  return "gitlab";
+}
+
+function normalizeRepoInput(
+  parsed: z.infer<typeof RepoUpsertSchema>,
+  config?: Pick<AppConfig, "gitlabUrl" | "githubApiUrl" | "authProviders">
+): RepoConfig {
   const defaultBranch = parsed.defaultBranch.trim() || "main";
   const tracked =
     parsed.trackedBranches && parsed.trackedBranches.length > 0
       ? [...new Set([defaultBranch, ...parsed.trackedBranches.map((s) => s.trim()).filter(Boolean)])]
       : [defaultBranch];
+  const remoteUrl = parsed.remoteUrl?.trim() || undefined;
+  const provider = parsed.provider ?? inferRepoProvider(remoteUrl, config);
 
   return {
     id: parsed.id,
-    provider: parsed.provider,
+    provider,
     providerPath: (parsed.providerPath ?? parsed.id).replace(/^\/+|\/+$/g, ""),
-    remoteUrl: parsed.remoteUrl || undefined,
-    localPath: parsed.localPath || undefined,
+    remoteUrl,
+    localPath: parsed.localPath?.trim() || undefined,
     defaultBranch,
     trackedBranches: tracked,
     languages: parsed.languages ?? [],
@@ -297,7 +367,7 @@ export function createApp(deps: AppDependencies): Express {
       return;
     }
 
-    const repoCfg = normalizeRepoInput(parsed.data);
+    const repoCfg = normalizeRepoInput(parsed.data, deps.config);
     if (deps.registry.getConfig(repoCfg.id)) {
       res.status(409).json({ error: `Repository already exists: ${repoCfg.id}` });
       return;
@@ -330,7 +400,7 @@ export function createApp(deps: AppDependencies): Express {
       return;
     }
 
-    const repoCfg = normalizeRepoInput(parsed.data);
+    const repoCfg = normalizeRepoInput(parsed.data, deps.config);
     if (!deps.registry.getConfig(repoCfg.id)) {
       res.status(404).json({ error: `Repository not found: ${repoCfg.id}` });
       return;
