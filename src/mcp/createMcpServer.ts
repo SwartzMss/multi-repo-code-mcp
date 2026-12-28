@@ -3,31 +3,32 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { AuditLogger } from "../auth/audit.js";
 import { assertRepoAccess, resolveAuthorizedRepos } from "../auth/authService.js";
+import type { LruCache } from "../cache/lruCache.js";
 import type { CallGraphStore } from "../code/callGraph.js";
 import {
   buildCompactRepoTree,
   findCppPairedFile,
-  readFileSlice,
+  readSafeRepoFileTextAsync,
+  resolveSafeRepoPath,
   sliceTextLines,
 } from "../code/fsGuard.js";
 import {
-  buildCompactTreeFromGitRef,
-  findCppPairedFileAtRef,
+  buildCompactTreeFromGitRefAsync,
+  findCppPairedFileAtRefAsync,
   hasGitRepo,
-  listGitBranches,
-  readGitFileAtRef,
-  resolveGitRef,
-  resolveTrackedBranches,
+  readGitFileAtRefAsync,
+  resolveGitRefAsync,
+  resolveTrackedBranchesAsync,
   sanitizeGitRelPath,
 } from "../code/gitObjects.js";
 import { getGitLog } from "../code/gitTools.js";
 import type { RepoRegistry } from "../code/repoRegistry.js";
 import type { ScipIndexStore } from "../code/scipStore.js";
-import { extractSymbolsFromContent, getFileSymbols } from "../code/symbols.js";
+import { extractSymbolsFromContent } from "../code/symbols.js";
 import type { MetricsRegistry } from "../http/metrics.js";
 import type { SearchService } from "../search/searchService.js";
 import type { RefreshManager } from "../sync/refreshManager.js";
-import type { AuthContext } from "../types.js";
+import type { AuthContext, SymbolEntry } from "../types.js";
 
 export interface McpServerDeps {
   registry: RepoRegistry;
@@ -38,10 +39,15 @@ export interface McpServerDeps {
   callGraphStore?: CallGraphStore;
   refreshManager?: RefreshManager;
   metrics?: MetricsRegistry;
+  contentCache?: LruCache<unknown>;
 }
 
 function getAuthContext(authInfo?: AuthInfo): AuthContext | undefined {
   return authInfo?.extra?.authContext as AuthContext | undefined;
+}
+
+function isImmutableSha(sha: string | undefined): boolean {
+  return Boolean(sha && sha !== "local" && sha !== "unknown" && sha !== "not-synced");
 }
 
 function jsonContent(data: unknown) {
@@ -60,10 +66,10 @@ function errorContent(message: string) {
 export function createCodeMcpServer(deps: McpServerDeps): McpServer {
   const server = new McpServer({
     name: "multi-repo-code-mcp",
-    version: "0.2.0",
+    version: "0.3.0",
   });
 
-  // 1. list_repos (now includes defaultBranch, trackedBranches, branchCount, indexed branch summaries & refresh state)
+  // 1. list_repos (fully async, TTL-cached Git metadata & branch counts)
   server.registerTool(
     "list_repos",
     {
@@ -85,8 +91,9 @@ export function createCodeMcpServer(deps: McpServerDeps): McpServer {
         const allowedIds = resolveAuthorizedRepos(auth);
         const q = query?.trim().toLowerCase();
 
-        const repos = allowedIds
-          .map((id) => deps.registry.getMetadata(id))
+        const metas = (
+          await Promise.all(allowedIds.map((id) => deps.registry.getMetadataAsync(id)))
+        )
           .filter((m): m is NonNullable<typeof m> => Boolean(m))
           .filter((m) => {
             if (!q) return true;
@@ -95,10 +102,12 @@ export function createCodeMcpServer(deps: McpServerDeps): McpServer {
               (m.description ?? "").toLowerCase().includes(q) ||
               (m.languages ?? []).some((l) => l.toLowerCase().includes(q))
             );
-          })
-          .map((m) => {
+          });
+
+        const repos = await Promise.all(
+          metas.map(async (m) => {
             const indexedBranches = deps.callGraphStore?.getRepoBranchSummaries(m.id) ?? [];
-            const gitBranches = m.exists ? listGitBranches(m.absPath, m.defaultBranch) : [];
+            const gitBranches = m.exists ? await deps.registry.getBranchesAsync(m.id) : [];
             const latestJob = deps.refreshManager?.getLatestJob(m.id);
 
             return {
@@ -124,7 +133,8 @@ export function createCodeMcpServer(deps: McpServerDeps): McpServer {
               description: m.description ?? "",
               wikiUrl: m.wikiUrl,
             };
-          });
+          })
+        );
 
         deps.audit.log(auth, "list_repos", repos.map((r) => r.id), true, Date.now() - start, repos.length);
         deps.metrics?.recordToolCall("list_repos", true, Date.now() - start);
@@ -138,13 +148,13 @@ export function createCodeMcpServer(deps: McpServerDeps): McpServer {
     }
   );
 
-  // 2. list_branches (NEW: inspect all branches & knowledge index status of a repo)
+  // 2. list_branches (async, includes per-branch SCIP & call-graph index status)
   server.registerTool(
     "list_branches",
     {
       title: "List Repository Branches",
       description:
-        "List available Git branches and indexed code-knowledge/call-graph status for an authorized repository.",
+        "List available Git branches and indexed code-knowledge/SCIP/call-graph status for an authorized repository.",
       inputSchema: {
         repo: z.string().describe("Canonical repository ID, e.g. trade/order-service"),
       },
@@ -155,17 +165,16 @@ export function createCodeMcpServer(deps: McpServerDeps): McpServer {
       const auth = getAuthContext(extra.authInfo);
       try {
         assertRepoAccess(auth, repo);
-        const meta = deps.registry.getMetadata(repo);
+        const meta = await deps.registry.getMetadataAsync(repo);
         if (!meta || !meta.exists) {
           throw new Error("Repository not synced locally yet");
         }
 
-        const gitBranches = listGitBranches(meta.absPath, meta.defaultBranch);
-        const trackedSet = new Set(
-          resolveTrackedBranches(meta.absPath, meta.defaultBranch, meta.trackedBranches).map(
-            (b) => b.name
-          )
-        );
+        const [gitBranches, trackedList] = await Promise.all([
+          deps.registry.getBranchesAsync(meta.id),
+          resolveTrackedBranchesAsync(meta.absPath, meta.defaultBranch, meta.trackedBranches),
+        ]);
+        const trackedSet = new Set(trackedList.map((b) => b.name));
         const indexedByName = new Map(
           (deps.callGraphStore?.getRepoBranchSummaries(meta.id) ?? []).map((s) => [s.branch, s])
         );
@@ -180,6 +189,7 @@ export function createCodeMcpServer(deps: McpServerDeps): McpServer {
             isDefault: b.isDefault,
             isTracked: trackedSet.has(b.name),
             knowledgeIndexed: Boolean(idx),
+            scipIndexed: deps.scipStore?.hasIndex(meta.id, b.name) ?? false,
             fileCount: idx?.fileCount,
             symbolCount: idx?.symbolCount,
             callEdgeCount: idx?.callEdgeCount,
@@ -204,7 +214,7 @@ export function createCodeMcpServer(deps: McpServerDeps): McpServer {
     }
   );
 
-  // 3. get_repo_tree (branch-aware)
+  // 3. get_repo_tree (branch-aware + immutable SHA LRU cached)
   server.registerTool(
     "get_repo_tree",
     {
@@ -224,22 +234,42 @@ export function createCodeMcpServer(deps: McpServerDeps): McpServer {
       const auth = getAuthContext(extra.authInfo);
       try {
         assertRepoAccess(auth, repo);
-        const meta = deps.registry.getMetadata(repo);
+        const meta = await deps.registry.getMetadataAsync(repo);
         if (!meta || !meta.exists) {
           throw new Error("Repository not synced locally yet");
         }
 
-        let tree: string[];
+        const cleanSubdir = subdir ?? "";
+        const maxDepth = depth ?? 4;
         let resolvedBranch = meta.defaultBranch ?? "main";
         let resolvedSha = meta.headSha;
+        let gitRef: string | undefined;
 
         if (branch && hasGitRepo(meta.absPath)) {
-          const refInfo = resolveGitRef(meta.absPath, branch);
+          const refInfo = await resolveGitRefAsync(meta.absPath, branch);
           resolvedBranch = refInfo.branchName;
           resolvedSha = refInfo.sha;
-          tree = buildCompactTreeFromGitRef(meta.absPath, refInfo.ref, subdir ?? "", depth ?? 4);
-        } else {
-          tree = buildCompactRepoTree(meta.absPath, subdir ?? "", depth ?? 4);
+          gitRef = refInfo.ref;
+        }
+
+        // Validate path boundary before cache lookup
+        if (cleanSubdir) {
+          if (gitRef) sanitizeGitRelPath(cleanSubdir);
+          else resolveSafeRepoPath(meta.absPath, cleanSubdir);
+        }
+
+        const cacheKey = isImmutableSha(resolvedSha)
+          ? `tree:${meta.id}:${resolvedSha}:${cleanSubdir}:${maxDepth}`
+          : undefined;
+
+        let tree = cacheKey ? (deps.contentCache?.get(cacheKey) as string[] | undefined) : undefined;
+        if (!tree) {
+          tree = gitRef
+            ? await buildCompactTreeFromGitRefAsync(meta.absPath, gitRef, cleanSubdir, maxDepth)
+            : buildCompactRepoTree(meta.absPath, cleanSubdir, maxDepth);
+          if (cacheKey) {
+            deps.contentCache?.set(cacheKey, tree);
+          }
         }
 
         deps.audit.log(auth, "get_repo_tree", [repo], true, Date.now() - start, tree.length, {
@@ -266,7 +296,7 @@ export function createCodeMcpServer(deps: McpServerDeps): McpServer {
     }
   );
 
-  // 4. search_code (branch-aware Zoekt pushdown + local git grep)
+  // 4. search_code (branch-aware Zoekt pushdown + async local git grep / rg)
   server.registerTool(
     "search_code",
     {
@@ -332,7 +362,7 @@ export function createCodeMcpServer(deps: McpServerDeps): McpServer {
     }
   );
 
-  // 5. get_file_symbols (branch-aware)
+  // 5. get_file_symbols (branch-aware, async I/O + immutable SHA LRU cached)
   server.registerTool(
     "get_file_symbols",
     {
@@ -351,29 +381,69 @@ export function createCodeMcpServer(deps: McpServerDeps): McpServer {
       const auth = getAuthContext(extra.authInfo);
       try {
         assertRepoAccess(auth, repo);
-        const meta = deps.registry.getMetadata(repo);
+        const meta = await deps.registry.getMetadataAsync(repo);
         if (!meta || !meta.exists) {
           throw new Error("Repository not synced locally yet");
         }
 
         let resolvedBranch = meta.defaultBranch ?? "main";
         let resolvedSha = meta.headSha;
-        let result;
+        let gitRef: string | undefined;
 
         if (branch && hasGitRepo(meta.absPath)) {
-          const refInfo = resolveGitRef(meta.absPath, branch);
+          const refInfo = await resolveGitRefAsync(meta.absPath, branch);
           resolvedBranch = refInfo.branchName;
           resolvedSha = refInfo.sha;
-          const safePath = sanitizeGitRelPath(relPath);
-          const content = readGitFileAtRef(meta.absPath, refInfo.ref, safePath);
-          result = {
-            repo: meta.id,
-            path: safePath,
-            pairedCppFile: findCppPairedFileAtRef(meta.absPath, refInfo.ref, safePath),
-            symbols: extractSymbolsFromContent(safePath, content),
-          };
-        } else {
-          result = getFileSymbols(meta.id, meta.absPath, relPath);
+          gitRef = refInfo.ref;
+        }
+
+        // Enforce path security & sensitive file guard BEFORE cache lookup
+        const safePath = gitRef
+          ? sanitizeGitRelPath(relPath)
+          : resolveSafeRepoPath(meta.absPath, relPath).normalizedRelPath;
+
+        const cacheKey = isImmutableSha(resolvedSha)
+          ? `sym:${meta.id}:${resolvedSha}:${safePath}`
+          : undefined;
+
+        type CachedSymResult = {
+          repo: string;
+          path: string;
+          pairedCppFile?: string;
+          symbols: SymbolEntry[];
+        };
+
+        let result = cacheKey
+          ? (deps.contentCache?.get(cacheKey) as CachedSymResult | undefined)
+          : undefined;
+
+        if (!result) {
+          if (gitRef) {
+            const [content, pairedCppFile] = await Promise.all([
+              readGitFileAtRefAsync(meta.absPath, gitRef, safePath),
+              findCppPairedFileAtRefAsync(meta.absPath, gitRef, safePath),
+            ]);
+            result = {
+              repo: meta.id,
+              path: safePath,
+              pairedCppFile,
+              symbols: extractSymbolsFromContent(safePath, content),
+            };
+          } else {
+            const { normalizedRelPath, raw } = await readSafeRepoFileTextAsync(
+              meta.absPath,
+              relPath
+            );
+            result = {
+              repo: meta.id,
+              path: normalizedRelPath,
+              pairedCppFile: findCppPairedFile(meta.absPath, normalizedRelPath),
+              symbols: extractSymbolsFromContent(normalizedRelPath, raw),
+            };
+          }
+          if (cacheKey) {
+            deps.contentCache?.set(cacheKey, result);
+          }
         }
 
         deps.audit.log(auth, "get_file_symbols", [repo], true, Date.now() - start, result.symbols.length, {
@@ -399,13 +469,13 @@ export function createCodeMcpServer(deps: McpServerDeps): McpServer {
     }
   );
 
-  // 6. find_symbol (SCIP L2 + branch-aware L1 fallback)
+  // 6. find_symbol (SQLite WAL multi-branch SCIP L2 + cross-repo symbol linkage + L1 fallback)
   server.registerTool(
     "find_symbol",
     {
       title: "Find Symbol Definitions or References",
       description:
-        "Locate symbol definitions or usages across one or more authorized repositories (uses L2 SCIP index when available, falls back to branch-aware search).",
+        "Locate symbol definitions or usages across one or more authorized repositories (uses multi-branch L2 SCIP index with cross-repo symbol linkage when available, falls back to branch-aware search).",
       inputSchema: {
         symbol: z.string().min(1).describe("Symbol name, e.g. OrderService or EdgeProxy::handle"),
         repos: z
@@ -429,11 +499,13 @@ export function createCodeMcpServer(deps: McpServerDeps): McpServer {
         const lookupMode = mode ?? "all";
         const limit = maxResults ?? 30;
 
-        // L2 SCIP applies when querying default branch (or unspecified branch)
-        const scipResult =
-          deps.scipStore && !branch
-            ? deps.scipStore.querySymbol(targetRepos, symbol, lookupMode, limit)
-            : { hits: [], coveredRepos: [], missingRepos: targetRepos };
+        // Multi-branch L2 SCIP query with cross-repo exact symbol_id linkage (ACL-scoped)
+        const scipResult = deps.scipStore
+          ? deps.scipStore.querySymbol(targetRepos, symbol, lookupMode, limit, {
+              branch,
+              defaultBranches: deps.registry.getDefaultBranchMap(),
+            })
+          : { hits: [], coveredRepos: [], missingRepos: targetRepos, crossRepoSymbols: [] };
 
         let fallbackBackend: string | undefined;
         let fallbackHits: Array<Record<string, unknown>> = [];
@@ -462,6 +534,7 @@ export function createCodeMcpServer(deps: McpServerDeps): McpServer {
           branch,
           mode: lookupMode,
           scipRepos: scipResult.coveredRepos.length,
+          crossRepoLinks: scipResult.crossRepoSymbols.length,
           fallbackBackend,
         });
         deps.metrics?.recordToolCall("find_symbol", true, Date.now() - start);
@@ -471,6 +544,7 @@ export function createCodeMcpServer(deps: McpServerDeps): McpServer {
           mode: lookupMode,
           scipRepos: scipResult.coveredRepos,
           fallbackRepos: scipResult.missingRepos,
+          crossRepoSymbols: scipResult.crossRepoSymbols,
           fallbackBackend,
           count: combinedHits.length,
           hits: combinedHits,
@@ -488,7 +562,7 @@ export function createCodeMcpServer(deps: McpServerDeps): McpServer {
     }
   );
 
-  // 7. get_call_graph (NEW: branch-level callers / callees / dependencies from refreshed knowledge graph)
+  // 7. get_call_graph (SQLite WAL backed, async on-demand indexing)
   server.registerTool(
     "get_call_graph",
     {
@@ -512,7 +586,7 @@ export function createCodeMcpServer(deps: McpServerDeps): McpServer {
       const auth = getAuthContext(extra.authInfo);
       try {
         assertRepoAccess(auth, repo);
-        const meta = deps.registry.getMetadata(repo);
+        const meta = await deps.registry.getMetadataAsync(repo);
         if (!meta || !meta.exists) {
           throw new Error("Repository not synced locally yet");
         }
@@ -521,10 +595,12 @@ export function createCodeMcpServer(deps: McpServerDeps): McpServer {
         }
 
         const targetBranch = branch ?? meta.defaultBranch ?? "main";
-        // Auto-index on first query if this branch has never been indexed yet
-        if (!deps.callGraphStore.getSnapshot(meta.id, targetBranch)) {
-          const refInfo = resolveGitRef(meta.absPath, branch);
-          deps.callGraphStore.indexBranch(meta.id, meta.absPath, {
+        // Auto-index asynchronously on first query if this branch has never been indexed yet
+        if (!deps.callGraphStore.hasSnapshot(meta.id, targetBranch)) {
+          const refInfo = hasGitRepo(meta.absPath)
+            ? await resolveGitRefAsync(meta.absPath, branch)
+            : { ref: "HEAD", branchName: targetBranch, sha: meta.headSha };
+          await deps.callGraphStore.indexBranchAsync(meta.id, meta.absPath, {
             name: targetBranch,
             sha: refInfo.sha,
             date: new Date().toISOString(),
@@ -568,7 +644,7 @@ export function createCodeMcpServer(deps: McpServerDeps): McpServer {
     }
   );
 
-  // 8. read_file (branch-aware, zero extra disk checkout)
+  // 8. read_file (branch-aware, async I/O + immutable (repo, sha, path) LRU cache)
   server.registerTool(
     "read_file",
     {
@@ -594,38 +670,54 @@ export function createCodeMcpServer(deps: McpServerDeps): McpServer {
       const auth = getAuthContext(extra.authInfo);
       try {
         assertRepoAccess(auth, repo);
-        const meta = deps.registry.getMetadata(repo);
+        const meta = await deps.registry.getMetadataAsync(repo);
         if (!meta || !meta.exists) {
           throw new Error("Repository not synced locally yet");
         }
 
-        let slice;
+        let resolvedBranch = meta.defaultBranch ?? "main";
+        let resolvedSha = meta.headSha;
+        let gitRef: string | undefined;
+
         if (branch && hasGitRepo(meta.absPath)) {
-          const refInfo = resolveGitRef(meta.absPath, branch);
-          const safePath = sanitizeGitRelPath(relPath);
-          const raw = readGitFileAtRef(meta.absPath, refInfo.ref, safePath);
-          slice = sliceTextLines(
-            meta.id,
-            refInfo.sha,
-            safePath,
-            raw,
-            startLine ?? 1,
-            endLine,
-            deps.maxReadLines,
-            refInfo.branchName
-          );
-        } else {
-          slice = readFileSlice(
-            meta.id,
-            meta.absPath,
-            meta.headSha,
-            relPath,
-            startLine ?? 1,
-            endLine,
-            deps.maxReadLines,
-            meta.defaultBranch ?? "main"
-          );
+          const refInfo = await resolveGitRefAsync(meta.absPath, branch);
+          resolvedBranch = refInfo.branchName;
+          resolvedSha = refInfo.sha;
+          gitRef = refInfo.ref;
         }
+
+        // Enforce path traversal, symlink, and sensitive file guard BEFORE cache lookup
+        const safePath = gitRef
+          ? sanitizeGitRelPath(relPath)
+          : resolveSafeRepoPath(meta.absPath, relPath).normalizedRelPath;
+
+        const cacheKey = isImmutableSha(resolvedSha)
+          ? `file:${meta.id}:${resolvedSha}:${safePath}`
+          : undefined;
+
+        let raw = cacheKey ? (deps.contentCache?.get(cacheKey) as string | undefined) : undefined;
+        if (raw === undefined) {
+          if (gitRef) {
+            raw = await readGitFileAtRefAsync(meta.absPath, gitRef, safePath);
+          } else {
+            const loaded = await readSafeRepoFileTextAsync(meta.absPath, relPath);
+            raw = loaded.raw;
+          }
+          if (cacheKey) {
+            deps.contentCache?.set(cacheKey, raw, raw.length * 2);
+          }
+        }
+
+        const slice = sliceTextLines(
+          meta.id,
+          resolvedSha,
+          safePath,
+          raw,
+          startLine ?? 1,
+          endLine,
+          deps.maxReadLines,
+          resolvedBranch
+        );
 
         deps.audit.log(auth, "read_file", [repo], true, Date.now() - start, slice.endLine - slice.startLine + 1, {
           branch: slice.branch,
@@ -648,7 +740,7 @@ export function createCodeMcpServer(deps: McpServerDeps): McpServer {
     }
   );
 
-  // 9. git_log (branch-aware)
+  // 9. git_log (branch-aware, fully async)
   server.registerTool(
     "git_log",
     {
@@ -667,11 +759,14 @@ export function createCodeMcpServer(deps: McpServerDeps): McpServer {
       const auth = getAuthContext(extra.authInfo);
       try {
         assertRepoAccess(auth, repo);
-        const meta = deps.registry.getMetadata(repo);
+        const meta = await deps.registry.getMetadataAsync(repo);
         if (!meta || !meta.exists) {
           throw new Error("Repository not synced locally yet");
         }
-        const refInfo = branch && hasGitRepo(meta.absPath) ? resolveGitRef(meta.absPath, branch) : undefined;
+        const refInfo =
+          branch && hasGitRepo(meta.absPath)
+            ? await resolveGitRefAsync(meta.absPath, branch)
+            : undefined;
         const commits = await getGitLog(meta.absPath, relPath, limit ?? 15, refInfo?.ref);
         deps.audit.log(auth, "git_log", [repo], true, Date.now() - start, commits.length, {
           branch: refInfo?.branchName ?? meta.defaultBranch,

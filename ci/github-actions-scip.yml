@@ -1,10 +1,10 @@
-# GitHub Actions 模板：在默认分支推送时自动生成 Java（scip-java）或 C++（scip-clang）
-# 的 L2 SCIP 符号索引并上传至 multi-repo-code-mcp。
+# GitHub Actions 模板：在默认分支及 develop / release/* 推送时自动生成 Java（scip-java）或 C++（scip-clang）
+# 的 L2 多分支 SCIP 符号索引并上传至 multi-repo-code-mcp（SQLite WAL 落盘 + 跨库精确 Symbol 关联）。
 name: 上传 SCIP 符号索引至 Code MCP
 
 on:
   push:
-    branches: [main]
+    branches: [main, develop, "release/*"]
 
 jobs:
   scip-java:
@@ -26,11 +26,12 @@ jobs:
           CODE_MCP_URL: ${{ secrets.CODE_MCP_URL }}
           CODE_MCP_ADMIN_TOKEN: ${{ secrets.CODE_MCP_ADMIN_TOKEN }}
         run: |
+          BRANCH_ENC=$(printf '%s' "${GITHUB_REF_NAME}" | sed 's|/|%2F|g')
           curl -fsS -X POST \
             -H "Content-Type: application/octet-stream" \
             -H "X-Admin-Token: ${CODE_MCP_ADMIN_TOKEN}" \
             --data-binary "@index.scip" \
-            "${CODE_MCP_URL}/admin/scip/upload?repo=${GITHUB_REPOSITORY}&sha=${GITHUB_SHA::8}"
+            "${CODE_MCP_URL}/admin/scip/upload?repo=${GITHUB_REPOSITORY}&branch=${BRANCH_ENC}&sha=${GITHUB_SHA::8}"
 
   scip-cpp:
     if: hashFiles('CMakeLists.txt') != ''
@@ -46,8 +47,9 @@ jobs:
           CODE_MCP_URL: ${{ secrets.CODE_MCP_URL }}
           CODE_MCP_ADMIN_TOKEN: ${{ secrets.CODE_MCP_ADMIN_TOKEN }}
         run: |
+          BRANCH_ENC=$(printf '%s' "${GITHUB_REF_NAME}" | sed 's|/|%2F|g')
           curl -fsS -X POST \
             -H "Content-Type: application/octet-stream" \
             -H "X-Admin-Token: ${CODE_MCP_ADMIN_TOKEN}" \
             --data-binary "@index.scip" \
-            "${CODE_MCP_URL}/admin/scip/upload?repo=${GITHUB_REPOSITORY}&sha=${GITHUB_SHA::8}"
+            "${CODE_MCP_URL}/admin/scip/upload?repo=${GITHUB_REPOSITORY}&branch=${BRANCH_ENC}&sha=${GITHUB_SHA::8}"

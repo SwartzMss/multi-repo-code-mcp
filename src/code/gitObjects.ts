@@ -11,6 +11,193 @@ import {
 } from "./fsGuard.js";
 
 const execFileAsync = promisify(execFile);
+const GIT_CMD_TIMEOUT_MS = 15_000;
+
+async function safeGitAsync(repoRoot: string, args: string[]): Promise<string | undefined> {
+  try {
+    const { stdout } = await execFileAsync("git", ["-C", repoRoot, ...args], {
+      maxBuffer: 16 * 1024 * 1024,
+      timeout: GIT_CMD_TIMEOUT_MS,
+    });
+    return stdout.trim();
+  } catch {
+    return undefined;
+  }
+}
+
+export async function resolveGitRefAsync(
+  repoRoot: string,
+  branch?: string
+): Promise<{ ref: string; sha: string; branchName: string }> {
+  if (!hasGitRepo(repoRoot)) {
+    return { ref: "HEAD", sha: "local", branchName: branch || "local" };
+  }
+
+  if (!branch) {
+    const [sha, headBranch] = await Promise.all([
+      safeGitAsync(repoRoot, ["rev-parse", "--short", "HEAD"]),
+      safeGitAsync(repoRoot, ["rev-parse", "--abbrev-ref", "HEAD"]),
+    ]);
+    return { ref: "HEAD", sha: sha || "unknown", branchName: headBranch || "HEAD" };
+  }
+
+  const clean = assertValidRefName(branch);
+  const candidates = [`refs/remotes/origin/${clean}`, `refs/heads/${clean}`, clean];
+  for (const candidate of candidates) {
+    const sha = await safeGitAsync(repoRoot, ["rev-parse", "--short", `${candidate}^{commit}`]);
+    if (sha) {
+      return { ref: candidate, sha, branchName: clean };
+    }
+  }
+
+  throw new Error(`Branch or ref not found: ${clean}`);
+}
+
+export async function listGitBranchesAsync(
+  repoRoot: string,
+  defaultBranch = "main"
+): Promise<GitBranchInfo[]> {
+  if (!hasGitRepo(repoRoot)) {
+    return [
+      {
+        name: defaultBranch,
+        sha: "local",
+        date: new Date().toISOString(),
+        subject: "Local directory (non-git)",
+        isDefault: true,
+      },
+    ];
+  }
+
+  const raw = await safeGitAsync(repoRoot, [
+    "for-each-ref",
+    "--sort=-committerdate",
+    "--format=%(refname)%09%(objectname:short)%09%(committerdate:iso-strict)%09%(subject)",
+    "refs/heads",
+    "refs/remotes/origin",
+  ]);
+  if (!raw) return [];
+  return parseGitBranchRows(raw, defaultBranch);
+}
+
+export async function resolveTrackedBranchesAsync(
+  repoRoot: string,
+  defaultBranch = "main",
+  trackedPatterns?: string[]
+): Promise<GitBranchInfo[]> {
+  const allBranches = await listGitBranchesAsync(repoRoot, defaultBranch);
+  return filterTrackedBranchInfos(allBranches, defaultBranch, trackedPatterns);
+}
+
+export async function readGitFileAtRefAsync(
+  repoRoot: string,
+  ref: string,
+  relPath: string
+): Promise<string> {
+  const safePath = sanitizeGitRelPath(relPath);
+  if (!safePath) throw new Error("File path is required");
+
+  try {
+    const { stdout } = await execFileAsync("git", ["-C", repoRoot, "show", `${ref}:${safePath}`], {
+      maxBuffer: 8 * 1024 * 1024,
+      timeout: GIT_CMD_TIMEOUT_MS,
+    });
+    return stdout;
+  } catch {
+    throw new Error(`File not found at ${ref}: ${safePath}`);
+  }
+}
+
+export async function listGitFilesAtRefAsync(
+  repoRoot: string,
+  ref: string,
+  subdir = ""
+): Promise<string[]> {
+  const safeSubdir = subdir ? sanitizeGitRelPath(subdir) : "";
+  const args = ["-C", repoRoot, "ls-tree", "-r", "--name-only", ref];
+  if (safeSubdir) args.push("--", safeSubdir);
+
+  const { stdout } = await execFileAsync("git", args, {
+    maxBuffer: 16 * 1024 * 1024,
+    timeout: GIT_CMD_TIMEOUT_MS,
+  });
+
+  return stdout
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter((file) => {
+      if (!file) return false;
+      const segments = file.split("/");
+      if (segments.some((seg) => NOISE_DIRS.has(seg))) return false;
+      if (isSensitivePath(file)) return false;
+      return true;
+    });
+}
+
+export async function gitFileExistsAtRefAsync(
+  repoRoot: string,
+  ref: string,
+  relPath: string
+): Promise<boolean> {
+  try {
+    const safePath = sanitizeGitRelPath(relPath);
+    if (!safePath) return false;
+    await execFileAsync("git", ["-C", repoRoot, "cat-file", "-e", `${ref}:${safePath}`], {
+      timeout: 5_000,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function findCppPairedFileAtRefAsync(
+  repoRoot: string,
+  ref: string,
+  relPath: string
+): Promise<string | undefined> {
+  const ext = path.extname(relPath).toLowerCase();
+  const headerExts = new Set([".h", ".hpp", ".hh", ".hxx"]);
+  const sourceExts = new Set([".cpp", ".cc", ".cxx", ".c"]);
+  const targetExts = headerExts.has(ext)
+    ? [...sourceExts]
+    : sourceExts.has(ext)
+      ? [...headerExts]
+      : [];
+  if (targetExts.length === 0) return undefined;
+
+  const baseName = path.basename(relPath, ext);
+  const dirName = path.posix.dirname(relPath.replace(/\\/g, "/"));
+  const candidateDirs = new Set<string>([dirName]);
+  if (dirName.startsWith("include/") || dirName === "include") {
+    candidateDirs.add(dirName.replace(/^include\b/, "src"));
+  }
+  if (dirName.startsWith("src/") || dirName === "src") {
+    candidateDirs.add(dirName.replace(/^src\b/, "include"));
+  }
+
+  for (const dir of candidateDirs) {
+    for (const targetExt of targetExts) {
+      const candidate = dir === "." ? `${baseName}${targetExt}` : `${dir}/${baseName}${targetExt}`;
+      if (await gitFileExistsAtRefAsync(repoRoot, ref, candidate)) {
+        return candidate;
+      }
+    }
+  }
+  return undefined;
+}
+
+export async function buildCompactTreeFromGitRefAsync(
+  repoRoot: string,
+  ref: string,
+  subdir = "",
+  maxDepth = 4,
+  maxEntries = 200
+): Promise<string[]> {
+  const safeSubdir = subdir ? sanitizeGitRelPath(subdir) : "";
+  const files = await listGitFilesAtRefAsync(repoRoot, ref, safeSubdir);
+  return formatCompactTreeFromFileList(files, safeSubdir, maxDepth, maxEntries);
+}
 
 export function hasGitRepo(repoRoot: string): boolean {
   return fs.existsSync(path.join(repoRoot, ".git"));
@@ -68,6 +255,67 @@ function safeGitSync(repoRoot: string, args: string[]): string | undefined {
   }
 }
 
+function parseGitBranchRows(raw: string, defaultBranch: string): GitBranchInfo[] {
+  const byName = new Map<string, GitBranchInfo>();
+  for (const line of raw.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const [refname, sha, date, subject] = line.split("\t");
+    if (!refname || refname.endsWith("/HEAD")) continue;
+
+    const isRemote = refname.startsWith("refs/remotes/origin/");
+    const name = isRemote
+      ? refname.slice("refs/remotes/origin/".length)
+      : refname.slice("refs/heads/".length);
+    if (!name || name === "HEAD") continue;
+
+    if (!byName.has(name)) {
+      byName.set(name, {
+        name,
+        sha: sha || "unknown",
+        date: date || "",
+        subject: subject || "",
+        isDefault: name === defaultBranch,
+        isRemoteOnly: isRemote,
+      });
+    } else if (!isRemote) {
+      const existing = byName.get(name)!;
+      existing.isRemoteOnly = false;
+    }
+  }
+
+  return [...byName.values()].sort((a, b) => {
+    if (a.isDefault !== b.isDefault) return a.isDefault ? -1 : 1;
+    return b.date.localeCompare(a.date);
+  });
+}
+
+function filterTrackedBranchInfos(
+  allBranches: GitBranchInfo[],
+  defaultBranch = "main",
+  trackedPatterns?: string[]
+): GitBranchInfo[] {
+  if (allBranches.length === 0) return [];
+
+  const patterns =
+    trackedPatterns && trackedPatterns.length > 0
+      ? [...new Set([defaultBranch, ...trackedPatterns])]
+      : [defaultBranch];
+
+  const regexes = patterns.map((pat) => {
+    const escaped = pat
+      .trim()
+      .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+      .replace(/\*/g, ".*");
+    return new RegExp(`^${escaped}$`);
+  });
+
+  const matched = allBranches.filter((b) => regexes.some((re) => re.test(b.name)));
+  if (matched.length === 0) {
+    return [allBranches[0]];
+  }
+  return matched;
+}
+
 /**
  * Lists all local and origin/* branches in a git repository (deduplicated by branch name).
  */
@@ -92,39 +340,7 @@ export function listGitBranches(repoRoot: string, defaultBranch = "main"): GitBr
     "refs/remotes/origin",
   ]);
   if (!raw) return [];
-
-  const byName = new Map<string, GitBranchInfo>();
-  for (const line of raw.split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    const [refname, sha, date, subject] = line.split("\t");
-    if (!refname || refname.endsWith("/HEAD")) continue;
-
-    const isRemote = refname.startsWith("refs/remotes/origin/");
-    const name = isRemote
-      ? refname.slice("refs/remotes/origin/".length)
-      : refname.slice("refs/heads/".length);
-    if (!name || name === "HEAD") continue;
-
-    // Prefer remote origin/<branch> freshness when both exist, unless local is newer
-    if (!byName.has(name)) {
-      byName.set(name, {
-        name,
-        sha: sha || "unknown",
-        date: date || "",
-        subject: subject || "",
-        isDefault: name === defaultBranch,
-        isRemoteOnly: isRemote,
-      });
-    } else if (!isRemote) {
-      const existing = byName.get(name)!;
-      existing.isRemoteOnly = false;
-    }
-  }
-
-  return [...byName.values()].sort((a, b) => {
-    if (a.isDefault !== b.isDefault) return a.isDefault ? -1 : 1;
-    return b.date.localeCompare(a.date);
-  });
+  return parseGitBranchRows(raw, defaultBranch);
 }
 
 /**
@@ -137,27 +353,7 @@ export function resolveTrackedBranches(
   trackedPatterns?: string[]
 ): GitBranchInfo[] {
   const allBranches = listGitBranches(repoRoot, defaultBranch);
-  if (allBranches.length === 0) return [];
-
-  const patterns =
-    trackedPatterns && trackedPatterns.length > 0
-      ? [...new Set([defaultBranch, ...trackedPatterns])]
-      : [defaultBranch];
-
-  const regexes = patterns.map((pat) => {
-    const escaped = pat
-      .trim()
-      .replace(/[.+^${}()|[\]\\]/g, "\\$&")
-      .replace(/\*/g, ".*");
-    return new RegExp(`^${escaped}$`);
-  });
-
-  const matched = allBranches.filter((b) => regexes.some((re) => re.test(b.name)));
-  // If configured defaultBranch doesn't exist (e.g. repo uses "master" instead of "main"), fall back to first branch
-  if (matched.length === 0) {
-    return [allBranches[0]];
-  }
-  return matched;
+  return filterTrackedBranchInfos(allBranches, defaultBranch, trackedPatterns);
 }
 
 /**
@@ -263,19 +459,12 @@ export function listGitFilesAtRef(repoRoot: string, ref: string, subdir = ""): s
     });
 }
 
-/**
- * Builds a compact directory tree directly from a git ref (same Java package compaction as fs tree).
- */
-export function buildCompactTreeFromGitRef(
-  repoRoot: string,
-  ref: string,
-  subdir = "",
-  maxDepth = 4,
-  maxEntries = 200
+function formatCompactTreeFromFileList(
+  files: string[],
+  safeSubdir: string,
+  maxDepth: number,
+  maxEntries: number
 ): string[] {
-  const safeSubdir = subdir ? sanitizeGitRelPath(subdir) : "";
-  const files = listGitFilesAtRef(repoRoot, ref, safeSubdir);
-
   interface Node {
     dirs: Map<string, Node>;
     files: string[];
@@ -342,6 +531,21 @@ export function buildCompactTreeFromGitRef(
 }
 
 /**
+ * Builds a compact directory tree directly from a git ref (same Java package compaction as fs tree).
+ */
+export function buildCompactTreeFromGitRef(
+  repoRoot: string,
+  ref: string,
+  subdir = "",
+  maxDepth = 4,
+  maxEntries = 200
+): string[] {
+  const safeSubdir = subdir ? sanitizeGitRelPath(subdir) : "";
+  const files = listGitFilesAtRef(repoRoot, ref, safeSubdir);
+  return formatCompactTreeFromFileList(files, safeSubdir, maxDepth, maxEntries);
+}
+
+/**
  * Searches code directly on a specific git branch using `git grep` without modifying the working tree.
  */
 export async function searchGitRefWithGrep(
@@ -361,7 +565,7 @@ export async function searchGitRefWithGrep(
     citation: string;
   }>
 > {
-  const resolved = resolveGitRef(repoRoot, branch);
+  const resolved = await resolveGitRefAsync(repoRoot, branch);
   const limit = Math.min(Math.max(options.maxResults ?? 30, 1), 100);
   const args = ["-C", repoRoot, "grep", "-n", "--no-color", options.isRegex ? "-E" : "-F", "-e", query, resolved.ref];
   if (options.fileGlob) {

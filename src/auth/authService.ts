@@ -9,10 +9,19 @@ export class AccessDeniedError extends Error {
   }
 }
 
+/**
+ * Multi-provider authentication service with TTL caching AND Singleflight request coalescing.
+ *
+ * Under high concurrency (e.g. 50 parallel Agent calls sharing the same user token on a cache miss),
+ * Singleflight guarantees only ONE upstream GitLab/GitHub API round-trip is executed while the
+ * other 49 callers await the same Promise, preventing Cache Stampede and upstream rate-limiting.
+ */
 export class AuthService {
   private readonly providers: GitAuthProvider[];
   private readonly cache: PermissionCache;
   private readonly getRepos: () => RepoConfig[];
+  private readonly inFlight = new Map<string, Promise<AuthContext | null>>();
+  private coalescedCount = 0;
 
   constructor(
     providers: GitAuthProvider[],
@@ -24,6 +33,10 @@ export class AuthService {
     this.cache = cache;
   }
 
+  getCoalescedCount(): number {
+    return this.coalescedCount;
+  }
+
   async authenticate(token: string, providerHint?: string): Promise<AuthContext | null> {
     if (!token) return null;
 
@@ -32,6 +45,27 @@ export class AuthService {
     const cached = this.cache.get(cacheKey);
     if (cached) return cached;
 
+    // Singleflight: coalesce concurrent upstream auth lookups for the same token
+    const existingFlight = this.inFlight.get(cacheKey);
+    if (existingFlight) {
+      this.coalescedCount += 1;
+      return existingFlight;
+    }
+
+    const flight = this.resolveUpstream(token, normalizedHint, cacheKey);
+    this.inFlight.set(cacheKey, flight);
+    try {
+      return await flight;
+    } finally {
+      this.inFlight.delete(cacheKey);
+    }
+  }
+
+  private async resolveUpstream(
+    token: string,
+    normalizedHint: string | undefined,
+    cacheKey: string
+  ): Promise<AuthContext | null> {
     const orderedProviders = normalizedHint
       ? this.providers.filter((p) => p.name === normalizedHint)
       : this.providers;

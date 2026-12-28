@@ -190,6 +190,27 @@ export function readFileSlice(
   return sliceTextLines(repoId, commitSha, normalizedRelPath, raw, startLine, endLine, maxLines, branch);
 }
 
+export async function readSafeRepoFileTextAsync(
+  repoRoot: string,
+  relPath: string
+): Promise<{ normalizedRelPath: string; raw: string }> {
+  const { absPath, normalizedRelPath } = resolveSafeRepoPath(repoRoot, relPath);
+  let stat: fs.Stats;
+  try {
+    stat = await fs.promises.stat(absPath);
+  } catch {
+    throw new Error(`File not found: ${normalizedRelPath}`);
+  }
+  if (!stat.isFile()) {
+    throw new Error(`File not found: ${normalizedRelPath}`);
+  }
+  if (stat.size > MAX_READ_FILE_BYTES) {
+    throw new Error(`File exceeds ${MAX_READ_FILE_BYTES} bytes safety limit: ${normalizedRelPath}`);
+  }
+  const raw = await fs.promises.readFile(absPath, "utf8");
+  return { normalizedRelPath, raw };
+}
+
 export interface TreeNode {
   name: string;
   type: "dir" | "file";

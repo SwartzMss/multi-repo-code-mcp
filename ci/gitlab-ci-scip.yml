@@ -1,5 +1,6 @@
 # 可复用的 GitLab CI 模板：在各仓库原有编译环境中生成 L2 编译器级 SCIP 索引
-# 并推送至 multi-repo-code-mcp，避免在 MCP 服务端常驻大量重型 LSP 进程。
+# 并按分支推送至 multi-repo-code-mcp（SQLite WAL 多分支存储 + 跨库精确 Symbol 关联），
+# 避免在 MCP 服务端常驻大量重型 LSP 进程。
 #
 # 需要在 GitLab Group / 项目 CI/CD 变量中配置：
 #   CODE_MCP_URL          例如 https://code-mcp.internal.example.com
@@ -8,19 +9,21 @@
 .scip_upload_snippet: &scip_upload
   - |
     if [ -f index.scip ]; then
+      BRANCH_ENC=$(printf '%s' "${CI_COMMIT_BRANCH:-main}" | sed 's|/|%2F|g')
       curl -fsS -X POST \
         -H "Content-Type: application/octet-stream" \
         -H "X-Admin-Token: ${CODE_MCP_ADMIN_TOKEN}" \
         --data-binary "@index.scip" \
-        "${CODE_MCP_URL}/admin/scip/upload?repo=${CI_PROJECT_PATH}&sha=${CI_COMMIT_SHORT_SHA}"
+        "${CODE_MCP_URL}/admin/scip/upload?repo=${CI_PROJECT_PATH}&branch=${BRANCH_ENC}&sha=${CI_COMMIT_SHORT_SHA}"
     fi
 
-# 1. Java（Maven / Gradle）—— 复用项目现有的 JDK 编译镜像
+# 1. Java（Maven / Gradle）—— 复用项目现有的 JDK 编译镜像（支持默认分支与 release/* 分支）
 scip_index_java:
   stage: test
   image: maven:3.9-eclipse-temurin-17
   rules:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+    - if: '$CI_COMMIT_BRANCH =~ /^(develop|release\/.*)$/'
   script:
     - curl -fL https://github.com/coursier/launchers/raw/master/cs-x86_64-pc-linux.gz | gzip -d > /usr/local/bin/cs && chmod +x /usr/local/bin/cs
     - cs launch com.sourcegraph:scip-java_2.13:latest.release -- index --output index.scip
@@ -32,6 +35,7 @@ scip_index_cpp:
   image: ubuntu:24.04
   rules:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+    - if: '$CI_COMMIT_BRANCH =~ /^(develop|release\/.*)$/'
   script:
     # 第一步：按项目常规 CMake 参数生成 compile_commands.json
     - cmake -S . -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON

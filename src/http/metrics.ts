@@ -25,6 +25,10 @@ export class MetricsRegistry {
     scipIndexedRepos: number;
     indexedBranches?: number;
     callGraphEdges?: number;
+    authSingleflightCoalesced?: number;
+    lruCacheEntries?: number;
+    lruCacheHits?: number;
+    lruCacheMisses?: number;
   }): string {
     const lines: string[] = [
       "# HELP code_mcp_repos_configured Total configured repositories",
@@ -39,6 +43,18 @@ export class MetricsRegistry {
       "# HELP code_mcp_call_graph_edges Total call-graph edges across all indexed branches",
       "# TYPE code_mcp_call_graph_edges gauge",
       `code_mcp_call_graph_edges ${gauges.callGraphEdges ?? 0}`,
+      "# HELP code_mcp_auth_singleflight_coalesced_total Concurrent auth lookups coalesced via Singleflight",
+      "# TYPE code_mcp_auth_singleflight_coalesced_total counter",
+      `code_mcp_auth_singleflight_coalesced_total ${gauges.authSingleflightCoalesced ?? 0}`,
+      "# HELP code_mcp_lru_cache_entries Current entries in immutable content LRU cache",
+      "# TYPE code_mcp_lru_cache_entries gauge",
+      `code_mcp_lru_cache_entries ${gauges.lruCacheEntries ?? 0}`,
+      "# HELP code_mcp_lru_cache_hits_total Immutable content LRU cache hits",
+      "# TYPE code_mcp_lru_cache_hits_total counter",
+      `code_mcp_lru_cache_hits_total ${gauges.lruCacheHits ?? 0}`,
+      "# HELP code_mcp_lru_cache_misses_total Immutable content LRU cache misses",
+      "# TYPE code_mcp_lru_cache_misses_total counter",
+      `code_mcp_lru_cache_misses_total ${gauges.lruCacheMisses ?? 0}`,
       "# HELP code_mcp_auth_total Authentication and rate-limit outcomes",
       "# TYPE code_mcp_auth_total counter",
     ];

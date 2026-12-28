@@ -1,11 +1,16 @@
 import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import path from "node:path";
+import { Worker } from "node:worker_threads";
+import type { LruCache } from "../cache/lruCache.js";
 import type { CallGraphStore } from "../code/callGraph.js";
-import { resolveTrackedBranches } from "../code/gitObjects.js";
+import { resolveTrackedBranchesAsync } from "../code/gitObjects.js";
 import type { RepoRegistry } from "../code/repoRegistry.js";
 import type { AppConfig } from "../config.js";
-import type { RefreshJobProgress } from "../types.js";
+import type { GitBranchInfo, RefreshJobProgress } from "../types.js";
 import { syncRepository } from "./gitSync.js";
+import type { RefreshWorkerInput, RefreshWorkerMessage } from "./refreshWorker.js";
 
 export interface RefreshManagerEvents {
   progress: (job: RefreshJobProgress) => void;
@@ -13,26 +18,42 @@ export interface RefreshManagerEvents {
   repos_changed: () => void;
 }
 
+export interface RefreshManagerOptions {
+  contentCache?: LruCache<unknown>;
+  workerScriptPath?: string;
+}
+
 /**
  * Orchestrates per-repo multi-branch Git sync + code knowledge/call-graph refresh
- * with live progress tracking, deduplication, history, and runtime-configurable scheduling.
+ * using isolated Node worker_threads (when running compiled JS) so `/mcp` and `/admin`
+ * event loops stay completely unblocked even under heavy 50-repo multi-branch indexing.
  */
 export class RefreshManager extends EventEmitter {
   private readonly registry: RepoRegistry;
   private readonly callGraphStore: CallGraphStore;
   private readonly config: AppConfig;
+  private readonly contentCache?: LruCache<unknown>;
+  private readonly workerScriptPath?: string;
   private readonly activeJobs = new Map<string, RefreshJobProgress>();
+  private readonly activeWorkers = new Set<Worker>();
   private readonly lastJobByRepo = new Map<string, RefreshJobProgress>();
   private readonly recentJobs: RefreshJobProgress[] = [];
   private scheduleMinutes = 0;
   private scheduleTimer: NodeJS.Timeout | undefined;
   private nextScheduledAt: string | undefined;
 
-  constructor(registry: RepoRegistry, callGraphStore: CallGraphStore, config: AppConfig) {
+  constructor(
+    registry: RepoRegistry,
+    callGraphStore: CallGraphStore,
+    config: AppConfig,
+    options: RefreshManagerOptions = {}
+  ) {
     super();
     this.registry = registry;
     this.callGraphStore = callGraphStore;
     this.config = config;
+    this.contentCache = options.contentCache;
+    this.workerScriptPath = options.workerScriptPath;
     if (config.refreshIntervalMinutes > 0) {
       this.setScheduleMinutes(config.refreshIntervalMinutes);
     }
@@ -70,6 +91,10 @@ export class RefreshManager extends EventEmitter {
       clearInterval(this.scheduleTimer);
       this.scheduleTimer = undefined;
     }
+    for (const worker of this.activeWorkers) {
+      void worker.terminate();
+    }
+    this.activeWorkers.clear();
   }
 
   getActiveJob(repoId: string): RefreshJobProgress | undefined {
@@ -98,11 +123,113 @@ export class RefreshManager extends EventEmitter {
     if (idx >= 0) this.recentJobs.splice(idx, 1);
   }
 
+  private resolveWorkerScript(): string | URL | undefined {
+    if (this.workerScriptPath) {
+      const resolved = path.resolve(this.workerScriptPath);
+      return fs.existsSync(resolved) ? resolved : undefined;
+    }
+    // In compiled `dist/sync/refreshManager.js`, sibling `refreshWorker.js` exists and runs in Worker thread.
+    // When running raw TypeScript (Vitest/tsx), sibling `.js` does not exist so we fall back to async indexing.
+    try {
+      const sibling = new URL("./refreshWorker.js", import.meta.url);
+      if (fs.existsSync(sibling)) {
+        return sibling;
+      }
+    } catch {
+      // ignore
+    }
+    return undefined;
+  }
+
+  private runBranchesInWorker(
+    workerScript: string | URL,
+    job: RefreshJobProgress,
+    repoId: string,
+    repoRoot: string,
+    branches: GitBranchInfo[]
+  ): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const workerData: RefreshWorkerInput = {
+        dbPath: this.callGraphStore.dbPath,
+        repoId,
+        repoRoot,
+        branches,
+        force: job.force,
+      };
+
+      const worker = new Worker(workerScript, { workerData });
+      this.activeWorkers.add(worker);
+      let settled = false;
+
+      const finish = (err?: Error) => {
+        if (settled) return;
+        settled = true;
+        this.activeWorkers.delete(worker);
+        if (err) reject(err);
+        else resolve();
+      };
+
+      worker.on("message", (msg: RefreshWorkerMessage) => {
+        if (msg.type === "branch_start") {
+          job.currentBranch = msg.branch.name;
+          job.processedFiles = 0;
+          job.totalFiles = 0;
+          job.currentStep = `正在解析分支 ${msg.branch.name} (${msg.idx + 1}/${msg.totalBranches}) 的符号与调用关系...`;
+          this.emitProgress(job);
+        } else if (msg.type === "progress") {
+          const basePercent = 25 + Math.floor((msg.idx / Math.max(msg.totalBranches, 1)) * 70);
+          const branchSpan = Math.floor(70 / Math.max(msg.totalBranches, 1));
+          job.processedFiles = msg.processed;
+          job.totalFiles = msg.total;
+          job.percent = Math.min(
+            95,
+            basePercent + Math.floor((msg.processed / Math.max(msg.total, 1)) * branchSpan)
+          );
+          job.currentStep = `解析分支 ${msg.branch.name}: ${msg.processed}/${msg.total} 文件`;
+          this.emitProgress(job);
+        } else if (msg.type === "branch_done") {
+          job.completedBranches = msg.idx + 1;
+          job.percent = Math.min(
+            95,
+            25 + Math.floor(((msg.idx + 1) / Math.max(msg.totalBranches, 1)) * 70)
+          );
+          if (msg.skipped) {
+            job.skippedBranches = (job.skippedBranches ?? 0) + 1;
+            this.logStep(
+              job,
+              `分支 ${msg.branch.name}@${msg.branch.sha} 无变更，增量跳过 (${msg.summary.symbolCount} 符号 / ${msg.summary.callEdgeCount} 调用边)`
+            );
+          } else {
+            job.updatedBranches = (job.updatedBranches ?? 0) + 1;
+            this.logStep(
+              job,
+              `分支 ${msg.branch.name}@${msg.branch.sha} 刷新完成: ${msg.summary.fileCount} 文件, ${msg.summary.symbolCount} 符号, ${msg.summary.callEdgeCount} 调用边`
+            );
+          }
+        } else if (msg.type === "done") {
+          finish();
+        } else if (msg.type === "error") {
+          finish(new Error(msg.message));
+        }
+      });
+
+      worker.on("error", (err) => {
+        finish(err instanceof Error ? err : new Error(String(err)));
+      });
+
+      worker.on("exit", (code) => {
+        if (!settled) {
+          finish(code === 0 ? undefined : new Error(`Refresh worker exited with code ${code}`));
+        }
+      });
+    });
+  }
+
   /**
    * Starts (or awaits) a multi-branch refresh pipeline for a single repository:
    * 1. Git multi-branch fetch/sync (if remoteUrl is configured)
-   * 2. Resolve tracked branches (defaultBranch + trackedBranches globs)
-   * 3. Incrementally build/refresh per-branch code knowledge & call graph
+   * 2. Resolve tracked branches asynchronously (zero sync git forks)
+   * 3. Incrementally build/refresh per-branch code knowledge & call graph in a Worker thread
    */
   async refreshRepo(
     repoId: string,
@@ -161,13 +288,15 @@ export class RefreshManager extends EventEmitter {
         this.logStep(job, "本地目录仓库，跳过远端 Git 同步");
       }
 
-      const meta = this.registry.getMetadata(repoId);
+      // Invalidate cached HEAD/branch snapshot before querying fresh Git refs
+      this.registry.invalidateCache(repoId);
+      const meta = await this.registry.getMetadataAsync(repoId);
       if (!meta || !meta.exists) {
         throw new Error(`Repository directory does not exist: ${meta?.absPath ?? repoId}`);
       }
 
-      // Step 2: Discover tracked branches
-      const branches = resolveTrackedBranches(
+      // Step 2: Discover tracked branches asynchronously
+      const branches = await resolveTrackedBranchesAsync(
         meta.absPath,
         meta.defaultBranch ?? "main",
         meta.trackedBranches
@@ -178,44 +307,57 @@ export class RefreshManager extends EventEmitter {
       job.currentStep = `发现 ${branches.length} 个追踪分支，准备解析代码知识与调用关系...`;
       this.logStep(job, `追踪分支 (${branches.length}): ${branches.map((b) => `${b.name}@${b.sha}`).join(", ")}`);
 
-      // Step 3: Build/update call graph per tracked branch
-      for (let idx = 0; idx < branches.length; idx++) {
-        const br = branches[idx];
-        job.currentBranch = br.name;
-        job.processedFiles = 0;
-        job.totalFiles = 0;
-        job.currentStep = `正在解析分支 ${br.name} (${idx + 1}/${branches.length}) 的符号与调用关系...`;
-        this.emitProgress(job);
+      // Step 3: Build/update call graph per tracked branch (in Worker thread when compiled)
+      const workerScript = this.resolveWorkerScript();
+      if (workerScript && branches.length > 0) {
+        this.logStep(job, "已调度至独立 Worker 线程执行（不阻塞主事件循环）");
+        await this.runBranchesInWorker(workerScript, job, repoId, meta.absPath, branches);
+      } else {
+        for (let idx = 0; idx < branches.length; idx++) {
+          const br = branches[idx];
+          job.currentBranch = br.name;
+          job.processedFiles = 0;
+          job.totalFiles = 0;
+          job.currentStep = `正在解析分支 ${br.name} (${idx + 1}/${branches.length}) 的符号与调用关系...`;
+          this.emitProgress(job);
 
-        const basePercent = 25 + Math.floor((idx / Math.max(branches.length, 1)) * 70);
-        const branchSpan = Math.floor(70 / Math.max(branches.length, 1));
+          const basePercent = 25 + Math.floor((idx / Math.max(branches.length, 1)) * 70);
+          const branchSpan = Math.floor(70 / Math.max(branches.length, 1));
 
-        const res = this.callGraphStore.indexBranch(repoId, meta.absPath, br, {
-          force: job.force,
-          onProgress: (processed, total) => {
-            job.processedFiles = processed;
-            job.totalFiles = total;
-            job.percent = Math.min(
-              95,
-              basePercent + Math.floor((processed / Math.max(total, 1)) * branchSpan)
+          const res = await this.callGraphStore.indexBranchAsync(repoId, meta.absPath, br, {
+            force: job.force,
+            onProgress: (processed, total) => {
+              job.processedFiles = processed;
+              job.totalFiles = total;
+              job.percent = Math.min(
+                95,
+                basePercent + Math.floor((processed / Math.max(total, 1)) * branchSpan)
+              );
+              job.currentStep = `解析分支 ${br.name}: ${processed}/${total} 文件`;
+              this.emitProgress(job);
+            },
+          });
+
+          job.completedBranches = idx + 1;
+          job.percent = Math.min(95, 25 + Math.floor(((idx + 1) / Math.max(branches.length, 1)) * 70));
+          if (res.skipped) {
+            job.skippedBranches = (job.skippedBranches ?? 0) + 1;
+            this.logStep(job, `分支 ${br.name}@${br.sha} 无变更，增量跳过 (${res.summary.symbolCount} 符号 / ${res.summary.callEdgeCount} 调用边)`);
+          } else {
+            job.updatedBranches = (job.updatedBranches ?? 0) + 1;
+            this.logStep(
+              job,
+              `分支 ${br.name}@${br.sha} 刷新完成: ${res.summary.fileCount} 文件, ${res.summary.symbolCount} 符号, ${res.summary.callEdgeCount} 调用边`
             );
-            job.currentStep = `解析分支 ${br.name}: ${processed}/${total} 文件`;
-            this.emitProgress(job);
-          },
-        });
-
-        job.completedBranches = idx + 1;
-        job.percent = Math.min(95, 25 + Math.floor(((idx + 1) / Math.max(branches.length, 1)) * 70));
-        if (res.skipped) {
-          job.skippedBranches = (job.skippedBranches ?? 0) + 1;
-          this.logStep(job, `分支 ${br.name}@${br.sha} 无变更，增量跳过 (${res.summary.symbolCount} 符号 / ${res.summary.callEdgeCount} 调用边)`);
-        } else {
-          job.updatedBranches = (job.updatedBranches ?? 0) + 1;
-          this.logStep(
-            job,
-            `分支 ${br.name}@${br.sha} 刷新完成: ${res.summary.fileCount} 文件, ${res.summary.symbolCount} 符号, ${res.summary.callEdgeCount} 调用边`
-          );
+          }
         }
+      }
+
+      this.registry.invalidateCache(repoId);
+      if ((job.updatedBranches ?? 0) > 0) {
+        this.contentCache?.deleteByPrefix(`file:${repoId}:local:`);
+        this.contentCache?.deleteByPrefix(`tree:${repoId}:local:`);
+        this.contentCache?.deleteByPrefix(`sym:${repoId}:local:`);
       }
 
       job.state = "completed";

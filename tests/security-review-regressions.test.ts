@@ -171,6 +171,7 @@ describe("Code review security & edge-case regressions", () => {
 
     afterAll(async () => {
       await new Promise<void>((resolve) => serverHandle.close(() => resolve()));
+      scipStore.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     });
 

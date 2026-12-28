@@ -1,6 +1,7 @@
-import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import type { DatabaseSync } from "node:sqlite";
+import { openWalSqlite, runInTransaction } from "../storage/sqliteDb.js";
 import type {
   BranchKnowledgeSummary,
   CallGraphEdge,
@@ -11,8 +12,11 @@ import { formatCitation, isSensitivePath, NOISE_DIRS } from "./fsGuard.js";
 import {
   hasGitRepo,
   listGitFilesAtRef,
+  listGitFilesAtRefAsync,
   readGitFileAtRef,
+  readGitFileAtRefAsync,
   resolveGitRef,
+  resolveGitRefAsync,
 } from "./gitObjects.js";
 import { extractSymbolsFromContent } from "./symbols.js";
 
@@ -62,18 +66,6 @@ const CALL_EXPR_RE = /(?:\b[A-Za-z_]\w*(?:\.|->|::))?([A-Za-z_]\w*)\s*\(/g;
 const JAVA_IMPORT_RE = /^\s*import\s+(?:static\s+)?([\w.*]+)\s*;/;
 const CPP_INCLUDE_RE = /^\s*#\s*include\s*[<"]([^>"]+)[>"]/;
 
-export interface PersistedBranchGraph {
-  repoId: string;
-  branch: string;
-  headSha: string;
-  lastCommitDate?: string;
-  lastCommitSubject?: string;
-  fileCount: number;
-  indexedAt: string;
-  nodes: CallGraphNode[];
-  edges: CallGraphEdge[];
-}
-
 export interface CallGraphQueryResult {
   repo: string;
   branch: string;
@@ -97,17 +89,6 @@ export interface CallGraphQueryResult {
     resolved: boolean;
     citation: string;
   }>;
-}
-
-function graphFileName(repoId: string, branch: string): string {
-  const hash = crypto
-    .createHash("sha256")
-    .update(`${repoId}\0${branch}`)
-    .digest("hex")
-    .slice(0, 8);
-  const safeRepo = repoId.replace(/[^A-Za-z0-9._-]/g, "__");
-  const safeBranch = branch.replace(/[^A-Za-z0-9._-]/g, "__");
-  return `${safeRepo}___${safeBranch}__${hash}.graph.json`;
 }
 
 function walkLocalSourceFiles(repoRoot: string): string[] {
@@ -151,7 +132,10 @@ function extractFileDependencies(relPath: string, lines: string[]): string[] {
 export function extractFileCallGraph(
   relPath: string,
   content: string
-): { nodes: CallGraphNode[]; rawEdges: Array<Omit<CallGraphEdge, "calleeId" | "calleePath" | "calleeLine">> } {
+): {
+  nodes: CallGraphNode[];
+  rawEdges: Array<Omit<CallGraphEdge, "calleeId" | "calleePath" | "calleeLine">>;
+} {
   const symbols = extractSymbolsFromContent(relPath, content);
   const lines = content.split(/\r?\n/);
   const deps = extractFileDependencies(relPath, lines);
@@ -173,7 +157,6 @@ export function extractFileCallGraph(
       };
     });
 
-  // Identify callable symbol spans (method / function) using simple line-to-next-symbol / brace depth tracking
   const callables = nodes
     .filter((n) => n.kind === "method" || n.kind === "function")
     .sort((a, b) => a.line - b.line);
@@ -185,7 +168,6 @@ export function extractFileCallGraph(
     const startIdx = fn.line - 1;
     const nextStartIdx = idx + 1 < callables.length ? callables[idx + 1].line - 1 : lines.length;
 
-    // Skip pure declarations (e.g., C++ header prototypes ending with `;` and no `{`)
     const sigLine = lines[startIdx] ?? "";
     if (sigLine.trim().endsWith(";") && !sigLine.includes("{")) {
       continue;
@@ -199,7 +181,6 @@ export function extractFileCallGraph(
       const rawLine = lines[li];
       const stripped = rawLine.replace(/\/\/.*$/, "").replace(/"(?:\\.|[^"\\])*"/g, '""');
 
-      // On the signature line, only scan body text after the method's opening `{`
       let scanText = stripped;
       if (li === startIdx) {
         const fnNameIdx = stripped.indexOf(fn.name);
@@ -208,7 +189,13 @@ export function extractFileCallGraph(
         scanText = bodyBraceIdx >= 0 ? afterName.slice(bodyBraceIdx + 1) : "";
       }
 
-      for (const ch of li === startIdx ? (stripped.includes("{") ? stripped.slice(stripped.indexOf(fn.name) >= 0 ? stripped.indexOf(fn.name) : 0) : "") : stripped) {
+      const braceScan =
+        li === startIdx
+          ? stripped.includes("{")
+            ? stripped.slice(stripped.indexOf(fn.name) >= 0 ? stripped.indexOf(fn.name) : 0)
+            : ""
+          : stripped;
+      for (const ch of braceScan) {
         if (ch === "{") {
           braceDepth += 1;
           sawOpenBrace = true;
@@ -246,21 +233,212 @@ export function extractFileCallGraph(
   return { nodes, rawEdges };
 }
 
+function linkEdges(
+  allNodes: CallGraphNode[],
+  rawEdges: Array<Omit<CallGraphEdge, "calleeId" | "calleePath" | "calleeLine">>
+): CallGraphEdge[] {
+  const byShortName = new Map<string, CallGraphNode[]>();
+  for (const node of allNodes) {
+    const bucket = byShortName.get(node.name) ?? [];
+    bucket.push(node);
+    byShortName.set(node.name, bucket);
+  }
+  return rawEdges.map((edge) => {
+    const candidates = byShortName.get(edge.calleeName) ?? [];
+    const target =
+      candidates.find((c) => c.kind === "method" || c.kind === "function") ?? candidates[0];
+    return {
+      ...edge,
+      calleeId: target?.id,
+      calleePath: target?.path,
+      calleeLine: target?.line,
+    };
+  });
+}
+
 /**
- * Persistent multi-branch Code Knowledge & Call Graph store.
- * Maintains one lightweight graph snapshot per (repoId, branch).
+ * Production SQLite (WAL) multi-branch Code Knowledge & Call Graph store.
+ *
+ * - Zero in-memory JSON bloat across 50+ repos x multiple branches.
+ * - Safe concurrent reads from the main MCP server while background Worker threads write snapshots.
  */
 export class CallGraphStore {
-  private readonly graphsDir: string;
-  private readonly snapshots = new Map<string, Map<string, PersistedBranchGraph>>();
+  readonly dbPath: string;
+  private readonly db: DatabaseSync;
 
-  constructor(graphsDir: string) {
-    this.graphsDir = path.resolve(graphsDir);
-    this.loadFromDisk();
+  constructor(graphsDirOrFile: string) {
+    this.dbPath = graphsDirOrFile.endsWith(".sqlite")
+      ? path.resolve(graphsDirOrFile)
+      : path.resolve(graphsDirOrFile, "callgraph.sqlite");
+    this.db = openWalSqlite(this.dbPath);
+    this.initSchema();
+  }
+
+  private initSchema(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS cg_branch_snapshots (
+        repo_id TEXT NOT NULL,
+        branch TEXT NOT NULL,
+        head_sha TEXT NOT NULL,
+        last_commit_date TEXT,
+        last_commit_subject TEXT,
+        file_count INTEGER NOT NULL,
+        symbol_count INTEGER NOT NULL,
+        call_edge_count INTEGER NOT NULL,
+        indexed_at TEXT NOT NULL,
+        PRIMARY KEY (repo_id, branch)
+      );
+
+      CREATE TABLE IF NOT EXISTS cg_nodes (
+        repo_id TEXT NOT NULL,
+        branch TEXT NOT NULL,
+        node_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        name_lower TEXT NOT NULL,
+        qualified_name TEXT NOT NULL,
+        qualified_lower TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        path TEXT NOT NULL,
+        line INTEGER NOT NULL,
+        container TEXT,
+        signature TEXT NOT NULL,
+        dependencies_json TEXT NOT NULL,
+        PRIMARY KEY (repo_id, branch, node_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS cg_edges (
+        repo_id TEXT NOT NULL,
+        branch TEXT NOT NULL,
+        caller_id TEXT NOT NULL,
+        caller_name TEXT NOT NULL,
+        caller_name_lower TEXT NOT NULL,
+        caller_path TEXT NOT NULL,
+        caller_line INTEGER NOT NULL,
+        callee_name TEXT NOT NULL,
+        callee_name_lower TEXT NOT NULL,
+        callee_id TEXT,
+        callee_path TEXT,
+        callee_line INTEGER,
+        call_line INTEGER NOT NULL,
+        kind TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_cg_nodes_name ON cg_nodes (repo_id, branch, name_lower);
+      CREATE INDEX IF NOT EXISTS idx_cg_nodes_qual ON cg_nodes (repo_id, branch, qualified_lower);
+      CREATE INDEX IF NOT EXISTS idx_cg_edges_callee ON cg_edges (repo_id, branch, callee_name_lower);
+      CREATE INDEX IF NOT EXISTS idx_cg_edges_callee_id ON cg_edges (repo_id, branch, callee_id);
+      CREATE INDEX IF NOT EXISTS idx_cg_edges_caller_id ON cg_edges (repo_id, branch, caller_id);
+      CREATE INDEX IF NOT EXISTS idx_cg_edges_caller_name ON cg_edges (repo_id, branch, caller_name_lower);
+    `);
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  getSnapshotSummary(repoId: string, branch: string): BranchKnowledgeSummary | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT branch, head_sha, last_commit_date, last_commit_subject,
+                file_count, symbol_count, call_edge_count, indexed_at
+         FROM cg_branch_snapshots
+         WHERE repo_id = ? AND branch = ?`
+      )
+      .get(repoId, branch) as
+      | {
+          branch: string;
+          head_sha: string;
+          last_commit_date: string | null;
+          last_commit_subject: string | null;
+          file_count: number;
+          symbol_count: number;
+          call_edge_count: number;
+          indexed_at: string;
+        }
+      | undefined;
+
+    if (!row) return undefined;
+    return {
+      branch: row.branch,
+      headSha: row.head_sha,
+      lastCommitDate: row.last_commit_date ?? undefined,
+      lastCommitSubject: row.last_commit_subject ?? undefined,
+      fileCount: row.file_count,
+      symbolCount: row.symbol_count,
+      callEdgeCount: row.call_edge_count,
+      indexedAt: row.indexed_at,
+      status: "ready",
+    };
+  }
+
+  hasSnapshot(repoId: string, branch: string): boolean {
+    return Boolean(this.getSnapshotSummary(repoId, branch));
   }
 
   /**
-   * Builds or incrementally refreshes the code knowledge & call graph for one (repo, branch).
+   * Async, non-blocking branch indexer (safe to run either in a Worker thread or cooperatively on main loop).
+   */
+  async indexBranchAsync(
+    repoId: string,
+    repoRoot: string,
+    branchInfo: GitBranchInfo,
+    options: {
+      force?: boolean;
+      onProgress?: (processed: number, total: number) => void;
+    } = {}
+  ): Promise<{ summary: BranchKnowledgeSummary; skipped: boolean }> {
+    const existing = this.getSnapshotSummary(repoId, branchInfo.name);
+    if (
+      !options.force &&
+      existing &&
+      existing.headSha === branchInfo.sha &&
+      branchInfo.sha !== "local" &&
+      branchInfo.sha !== "unknown"
+    ) {
+      return { skipped: true, summary: existing };
+    }
+
+    const isGit = hasGitRepo(repoRoot);
+    const gitRef = isGit ? (await resolveGitRefAsync(repoRoot, branchInfo.name)).ref : "HEAD";
+    const files = (
+      isGit ? await listGitFilesAtRefAsync(repoRoot, gitRef) : walkLocalSourceFiles(repoRoot)
+    ).filter((f) => INDEXABLE_EXTS.has(path.extname(f).toLowerCase()));
+
+    const allNodes: CallGraphNode[] = [];
+    const rawEdges: Array<Omit<CallGraphEdge, "calleeId" | "calleePath" | "calleeLine">> = [];
+
+    for (let i = 0; i < files.length; i++) {
+      const relPath = files[i];
+      let content = "";
+      try {
+        content = isGit
+          ? await readGitFileAtRefAsync(repoRoot, gitRef, relPath)
+          : await fs.promises.readFile(path.join(repoRoot, ...relPath.split("/")), "utf8");
+      } catch {
+        continue;
+      }
+
+      if (content.length > 512 * 1024 || content.includes("\0")) continue;
+      const extracted = extractFileCallGraph(relPath, content);
+      allNodes.push(...extracted.nodes);
+      rawEdges.push(...extracted.rawEdges);
+
+      if (options.onProgress && (i % 10 === 0 || i === files.length - 1)) {
+        options.onProgress(i + 1, files.length);
+      }
+      // Yield cooperatively every 8 files so event loop stays snappy even when not in a Worker
+      if (i % 8 === 7) {
+        await new Promise<void>((r) => setImmediate(r));
+      }
+    }
+
+    const edges = linkEdges(allNodes, rawEdges);
+    const summary = this.writeBranchSnapshot(repoId, branchInfo, files.length, allNodes, edges);
+    return { skipped: false, summary };
+  }
+
+  /**
+   * Synchronous wrapper preserved for direct unit/CLI callers.
    */
   indexBranch(
     repoId: string,
@@ -271,7 +449,7 @@ export class CallGraphStore {
       onProgress?: (processed: number, total: number) => void;
     } = {}
   ): { summary: BranchKnowledgeSummary; skipped: boolean } {
-    const existing = this.snapshots.get(repoId)?.get(branchInfo.name);
+    const existing = this.getSnapshotSummary(repoId, branchInfo.name);
     if (
       !options.force &&
       existing &&
@@ -279,10 +457,7 @@ export class CallGraphStore {
       branchInfo.sha !== "local" &&
       branchInfo.sha !== "unknown"
     ) {
-      return {
-        skipped: true,
-        summary: this.toSummary(existing),
-      };
+      return { skipped: true, summary: existing };
     }
 
     const isGit = hasGitRepo(repoRoot);
@@ -314,77 +489,157 @@ export class CallGraphStore {
       }
     }
 
-    // Build quick name -> node lookup to resolve intra-repo call edges
-    const byShortName = new Map<string, CallGraphNode[]>();
-    for (const node of allNodes) {
-      const bucket = byShortName.get(node.name) ?? [];
-      bucket.push(node);
-      byShortName.set(node.name, bucket);
-    }
+    const edges = linkEdges(allNodes, rawEdges);
+    const summary = this.writeBranchSnapshot(repoId, branchInfo, files.length, allNodes, edges);
+    return { skipped: false, summary };
+  }
 
-    const edges: CallGraphEdge[] = rawEdges.map((edge) => {
-      const candidates = byShortName.get(edge.calleeName) ?? [];
-      const target =
-        candidates.find((c) => c.kind === "method" || c.kind === "function") ?? candidates[0];
-      return {
-        ...edge,
-        calleeId: target?.id,
-        calleePath: target?.path,
-        calleeLine: target?.line,
-      };
+  private writeBranchSnapshot(
+    repoId: string,
+    branchInfo: GitBranchInfo,
+    fileCount: number,
+    nodes: CallGraphNode[],
+    edges: CallGraphEdge[]
+  ): BranchKnowledgeSummary {
+    const indexedAt = new Date().toISOString();
+    runInTransaction(this.db, () => {
+      this.db.prepare("DELETE FROM cg_edges WHERE repo_id = ? AND branch = ?").run(repoId, branchInfo.name);
+      this.db.prepare("DELETE FROM cg_nodes WHERE repo_id = ? AND branch = ?").run(repoId, branchInfo.name);
+
+      const insNode = this.db.prepare(
+        `INSERT INTO cg_nodes
+         (repo_id, branch, node_id, name, name_lower, qualified_name, qualified_lower, kind, path, line, container, signature, dependencies_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const n of nodes) {
+        insNode.run(
+          repoId,
+          branchInfo.name,
+          n.id,
+          n.name,
+          n.name.toLowerCase(),
+          n.qualifiedName,
+          n.qualifiedName.toLowerCase(),
+          n.kind,
+          n.path,
+          n.line,
+          n.container ?? null,
+          n.signature,
+          JSON.stringify(n.dependencies)
+        );
+      }
+
+      const insEdge = this.db.prepare(
+        `INSERT INTO cg_edges
+         (repo_id, branch, caller_id, caller_name, caller_name_lower, caller_path, caller_line, callee_name, callee_name_lower, callee_id, callee_path, callee_line, call_line, kind)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const e of edges) {
+        insEdge.run(
+          repoId,
+          branchInfo.name,
+          e.callerId,
+          e.callerName,
+          e.callerName.toLowerCase(),
+          e.callerPath,
+          e.callerLine,
+          e.calleeName,
+          e.calleeName.toLowerCase(),
+          e.calleeId ?? null,
+          e.calleePath ?? null,
+          e.calleeLine ?? null,
+          e.callLine,
+          e.kind
+        );
+      }
+
+      this.db
+        .prepare(
+          `INSERT OR REPLACE INTO cg_branch_snapshots
+           (repo_id, branch, head_sha, last_commit_date, last_commit_subject, file_count, symbol_count, call_edge_count, indexed_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          repoId,
+          branchInfo.name,
+          branchInfo.sha,
+          branchInfo.date || null,
+          branchInfo.subject || null,
+          fileCount,
+          nodes.length,
+          edges.length,
+          indexedAt
+        );
     });
 
-    const snapshot: PersistedBranchGraph = {
-      repoId,
+    return {
       branch: branchInfo.name,
       headSha: branchInfo.sha,
       lastCommitDate: branchInfo.date,
       lastCommitSubject: branchInfo.subject,
-      fileCount: files.length,
-      indexedAt: new Date().toISOString(),
-      nodes: allNodes,
-      edges,
+      fileCount,
+      symbolCount: nodes.length,
+      callEdgeCount: edges.length,
+      indexedAt,
+      status: "ready",
     };
-
-    this.saveSnapshot(snapshot);
-    return { skipped: false, summary: this.toSummary(snapshot) };
   }
 
   getRepoBranchSummaries(repoId: string): BranchKnowledgeSummary[] {
-    const repoMap = this.snapshots.get(repoId);
-    if (!repoMap) return [];
-    return [...repoMap.values()]
-      .map((s) => this.toSummary(s))
-      .sort((a, b) => a.branch.localeCompare(b.branch));
-  }
+    const rows = this.db
+      .prepare(
+        `SELECT branch, head_sha, last_commit_date, last_commit_subject,
+                file_count, symbol_count, call_edge_count, indexed_at
+         FROM cg_branch_snapshots
+         WHERE repo_id = ?
+         ORDER BY branch ASC`
+      )
+      .all(repoId) as Array<{
+      branch: string;
+      head_sha: string;
+      last_commit_date: string | null;
+      last_commit_subject: string | null;
+      file_count: number;
+      symbol_count: number;
+      call_edge_count: number;
+      indexed_at: string;
+    }>;
 
-  getSnapshot(repoId: string, branch: string): PersistedBranchGraph | undefined {
-    return this.snapshots.get(repoId)?.get(branch);
+    return rows.map((row) => ({
+      branch: row.branch,
+      headSha: row.head_sha,
+      lastCommitDate: row.last_commit_date ?? undefined,
+      lastCommitSubject: row.last_commit_subject ?? undefined,
+      fileCount: row.file_count,
+      symbolCount: row.symbol_count,
+      callEdgeCount: row.call_edge_count,
+      indexedAt: row.indexed_at,
+      status: "ready",
+    }));
   }
 
   getTotals(): { totalBranches: number; totalSymbols: number; totalCallEdges: number } {
-    let totalBranches = 0;
-    let totalSymbols = 0;
-    let totalCallEdges = 0;
-    for (const repoMap of this.snapshots.values()) {
-      for (const snap of repoMap.values()) {
-        totalBranches += 1;
-        totalSymbols += snap.nodes.length;
-        totalCallEdges += snap.edges.length;
-      }
-    }
-    return { totalBranches, totalSymbols, totalCallEdges };
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS totalBranches,
+                COALESCE(SUM(symbol_count), 0) AS totalSymbols,
+                COALESCE(SUM(call_edge_count), 0) AS totalCallEdges
+         FROM cg_branch_snapshots`
+      )
+      .get() as { totalBranches: number; totalSymbols: number; totalCallEdges: number };
+    return {
+      totalBranches: row?.totalBranches ?? 0,
+      totalSymbols: row?.totalSymbols ?? 0,
+      totalCallEdges: row?.totalCallEdges ?? 0,
+    };
   }
 
   removeRepo(repoId: string): void {
-    const repoMap = this.snapshots.get(repoId);
-    if (repoMap) {
-      for (const branch of repoMap.keys()) {
-        const file = path.join(this.graphsDir, graphFileName(repoId, branch));
-        if (fs.existsSync(file)) fs.rmSync(file, { force: true });
-      }
-      this.snapshots.delete(repoId);
-    }
+    runInTransaction(this.db, () => {
+      this.db.prepare("DELETE FROM cg_edges WHERE repo_id = ?").run(repoId);
+      this.db.prepare("DELETE FROM cg_nodes WHERE repo_id = ?").run(repoId);
+      this.db.prepare("DELETE FROM cg_branch_snapshots WHERE repo_id = ?").run(repoId);
+    });
   }
 
   queryCallGraph(
@@ -394,83 +649,116 @@ export class CallGraphStore {
     direction: "callers" | "callees" | "both" = "both",
     maxResults = 40
   ): CallGraphQueryResult | undefined {
-    const snap = this.snapshots.get(repoId)?.get(branch);
+    const snap = this.getSnapshotSummary(repoId, branch);
     if (!snap) return undefined;
 
     const q = symbol.trim().toLowerCase();
-    const matchedNodes = snap.nodes.filter(
-      (n) =>
-        n.name.toLowerCase() === q ||
-        n.qualifiedName.toLowerCase() === q ||
-        n.qualifiedName.toLowerCase().endsWith(`.${q}`) ||
-        n.qualifiedName.toLowerCase().endsWith(`::${q}`)
-    );
+    const nodeRows = this.db
+      .prepare(
+        `SELECT node_id, name, qualified_name, kind, path, line, container, signature, dependencies_json
+         FROM cg_nodes
+         WHERE repo_id = ? AND branch = ?
+           AND (name_lower = ? OR qualified_lower = ? OR qualified_lower LIKE ? OR qualified_lower LIKE ?)
+         LIMIT 20`
+      )
+      .all(repoId, branch, q, q, `%.${q}`, `%::${q}`) as Array<{
+      node_id: string;
+      name: string;
+      qualified_name: string;
+      kind: CallGraphNode["kind"];
+      path: string;
+      line: number;
+      container: string | null;
+      signature: string;
+      dependencies_json: string;
+    }>;
 
-    const matchedIds = new Set(matchedNodes.map((n) => n.id));
-    const matchedShortNames = new Set([q, ...matchedNodes.map((n) => n.name.toLowerCase())]);
+    const matchedNodes = nodeRows.map((n) => ({
+      id: n.node_id,
+      name: n.name,
+      qualifiedName: n.qualified_name,
+      kind: n.kind,
+      path: n.path,
+      line: n.line,
+      container: n.container ?? undefined,
+      signature: n.signature,
+      dependencies: JSON.parse(n.dependencies_json) as string[],
+      citation: formatCitation(repoId, snap.headSha, n.path, n.line, undefined, branch),
+    }));
+
+    const matchedIds = matchedNodes.map((n) => n.id);
+    const matchedShortNames = [...new Set([q, ...matchedNodes.map((n) => n.name.toLowerCase())])];
 
     const callers: CallGraphQueryResult["callers"] = [];
     const callees: CallGraphQueryResult["callees"] = [];
 
     if (direction === "callers" || direction === "both") {
-      for (const edge of snap.edges) {
-        if (callers.length >= maxResults) break;
-        const isMatch =
-          (edge.calleeId && matchedIds.has(edge.calleeId)) ||
-          matchedShortNames.has(edge.calleeName.toLowerCase());
-        if (!isMatch) continue;
+      const namePlaceholders = matchedShortNames.map(() => "?").join(", ");
+      const idClause =
+        matchedIds.length > 0
+          ? `callee_id IN (${matchedIds.map(() => "?").join(", ")}) OR `
+          : "";
+      const rows = this.db
+        .prepare(
+          `SELECT caller_name, caller_path, caller_line, call_line, callee_name
+           FROM cg_edges
+           WHERE repo_id = ? AND branch = ?
+             AND (${idClause}callee_name_lower IN (${namePlaceholders}))
+           LIMIT ?`
+        )
+        .all(repoId, branch, ...matchedIds, ...matchedShortNames, maxResults) as Array<{
+        caller_name: string;
+        caller_path: string;
+        caller_line: number;
+        call_line: number;
+        callee_name: string;
+      }>;
 
+      for (const r of rows) {
         callers.push({
-          callerName: edge.callerName,
-          callerPath: edge.callerPath,
-          callerLine: edge.callerLine,
-          callLine: edge.callLine,
-          calleeName: edge.calleeName,
-          citation: formatCitation(
-            repoId,
-            snap.headSha,
-            edge.callerPath,
-            edge.callLine,
-            undefined,
-            branch
-          ),
+          callerName: r.caller_name,
+          callerPath: r.caller_path,
+          callerLine: r.caller_line,
+          callLine: r.call_line,
+          calleeName: r.callee_name,
+          citation: formatCitation(repoId, snap.headSha, r.caller_path, r.call_line, undefined, branch),
         });
       }
     }
 
     if (direction === "callees" || direction === "both") {
-      for (const edge of snap.edges) {
-        if (callees.length >= maxResults) break;
-        const isMatch =
-          matchedIds.has(edge.callerId) ||
-          edge.callerName.toLowerCase() === q ||
-          edge.callerName.toLowerCase().endsWith(`.${q}`);
-        if (!isMatch) continue;
+      const idClause =
+        matchedIds.length > 0
+          ? `caller_id IN (${matchedIds.map(() => "?").join(", ")}) OR `
+          : "";
+      const rows = this.db
+        .prepare(
+          `SELECT caller_name, caller_path, callee_name, callee_path, callee_line, call_line
+           FROM cg_edges
+           WHERE repo_id = ? AND branch = ?
+             AND (${idClause}caller_name_lower = ? OR caller_name_lower LIKE ?)
+           LIMIT ?`
+        )
+        .all(repoId, branch, ...matchedIds, q, `%.${q}`, maxResults) as Array<{
+        caller_name: string;
+        caller_path: string;
+        callee_name: string;
+        callee_path: string | null;
+        callee_line: number | null;
+        call_line: number;
+      }>;
 
+      for (const r of rows) {
         callees.push({
-          callerName: edge.callerName,
-          calleeName: edge.calleeName,
-          calleePath: edge.calleePath,
-          calleeLine: edge.calleeLine,
-          callLine: edge.callLine,
-          resolved: Boolean(edge.calleePath),
-          citation: edge.calleePath
-            ? formatCitation(
-                repoId,
-                snap.headSha,
-                edge.calleePath,
-                edge.calleeLine,
-                undefined,
-                branch
-              )
-            : formatCitation(
-                repoId,
-                snap.headSha,
-                edge.callerPath,
-                edge.callLine,
-                undefined,
-                branch
-              ),
+          callerName: r.caller_name,
+          calleeName: r.callee_name,
+          calleePath: r.callee_path ?? undefined,
+          calleeLine: r.callee_line ?? undefined,
+          callLine: r.call_line,
+          resolved: Boolean(r.callee_path),
+          citation: r.callee_path
+            ? formatCitation(repoId, snap.headSha, r.callee_path, r.callee_line ?? undefined, undefined, branch)
+            : formatCitation(repoId, snap.headSha, r.caller_path, r.call_line, undefined, branch),
         });
       }
     }
@@ -480,62 +768,9 @@ export class CallGraphStore {
       branch,
       commitSha: snap.headSha,
       symbol,
-      matchedNodes: matchedNodes.slice(0, 20).map((n) => ({
-        ...n,
-        citation: formatCitation(repoId, snap.headSha, n.path, n.line, undefined, branch),
-      })),
+      matchedNodes,
       callers,
       callees,
     };
-  }
-
-  private toSummary(snap: PersistedBranchGraph): BranchKnowledgeSummary {
-    return {
-      branch: snap.branch,
-      headSha: snap.headSha,
-      lastCommitDate: snap.lastCommitDate,
-      lastCommitSubject: snap.lastCommitSubject,
-      fileCount: snap.fileCount,
-      symbolCount: snap.nodes.length,
-      callEdgeCount: snap.edges.length,
-      indexedAt: snap.indexedAt,
-      status: "ready",
-    };
-  }
-
-  private saveSnapshot(snap: PersistedBranchGraph): void {
-    fs.mkdirSync(this.graphsDir, { recursive: true });
-    const filePath = path.join(this.graphsDir, graphFileName(snap.repoId, snap.branch));
-    const tmp = `${filePath}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(snap), "utf8");
-    fs.renameSync(tmp, filePath);
-
-    let repoMap = this.snapshots.get(snap.repoId);
-    if (!repoMap) {
-      repoMap = new Map();
-      this.snapshots.set(snap.repoId, repoMap);
-    }
-    repoMap.set(snap.branch, snap);
-  }
-
-  private loadFromDisk(): void {
-    if (!fs.existsSync(this.graphsDir)) return;
-    for (const file of fs.readdirSync(this.graphsDir)) {
-      if (!file.endsWith(".graph.json")) continue;
-      try {
-        const parsed = JSON.parse(
-          fs.readFileSync(path.join(this.graphsDir, file), "utf8")
-        ) as PersistedBranchGraph;
-        if (!parsed.repoId || !parsed.branch) continue;
-        let repoMap = this.snapshots.get(parsed.repoId);
-        if (!repoMap) {
-          repoMap = new Map();
-          this.snapshots.set(parsed.repoId, repoMap);
-        }
-        repoMap.set(parsed.branch, parsed);
-      } catch {
-        // Ignore corrupted graph files
-      }
-    }
   }
 }

@@ -5,8 +5,9 @@ import express, { type Express, type Request, type Response } from "express";
 import { z } from "zod";
 import type { AuditLogger } from "../auth/audit.js";
 import type { AuthService } from "../auth/authService.js";
+import type { LruCache } from "../cache/lruCache.js";
 import type { CallGraphStore } from "../code/callGraph.js";
-import { listGitBranches, resolveTrackedBranches } from "../code/gitObjects.js";
+import { resolveTrackedBranchesAsync } from "../code/gitObjects.js";
 import type { RepoRegistry } from "../code/repoRegistry.js";
 import type { ScipIndexStore } from "../code/scipStore.js";
 import { assertSafeRepoId, loadRepoConfigs, type AppConfig } from "../config.js";
@@ -31,6 +32,7 @@ export interface AppDependencies {
   refreshManager?: RefreshManager;
   metrics?: MetricsRegistry;
   rateLimiter?: UserRateLimiter;
+  contentCache?: LruCache<unknown>;
 }
 
 type AuthenticatedRequest = Request & { auth?: AuthInfo };
@@ -148,17 +150,22 @@ export function createApp(deps: AppDependencies): Express {
 
       const repoId = typeof req.query.repo === "string" ? req.query.repo.trim() : "";
       const commitSha = typeof req.query.sha === "string" ? req.query.sha.trim() : "unknown";
-      if (!repoId || !deps.registry.getConfig(repoId)) {
+      const repoCfg = repoId ? deps.registry.getConfig(repoId) : undefined;
+      if (!repoId || !repoCfg) {
         res.status(400).json({ error: "Missing or unknown ?repo=<repo_id>" });
         return;
       }
+      const branch =
+        (typeof req.query.branch === "string" && req.query.branch.trim()) ||
+        repoCfg.defaultBranch ||
+        "main";
       if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
         res.status(400).json({ error: "Empty application/octet-stream SCIP payload" });
         return;
       }
 
       try {
-        const result = deps.scipStore.importScipBuffer(repoId, req.body, commitSha);
+        const result = deps.scipStore.importScipBuffer(repoId, req.body, commitSha, branch);
         deps.refreshManager?.notifyReposChanged();
         res.json({ ok: true, ...result });
       } catch (err) {
@@ -177,40 +184,46 @@ export function createApp(deps: AppDependencies): Express {
     res.send(renderAdminUiHtml(Boolean(deps.config.adminToken)));
   });
 
-  // Live overview for Admin UI (repos + branch counts + branch details + live progress + audit)
-  app.get("/admin/api/overview", (req: Request, res: Response) => {
+  // Live overview for Admin UI (non-blocking async + TTL-cached Git snapshots)
+  app.get("/admin/api/overview", async (req: Request, res: Response) => {
     if (!verifyAdminSecret(req, deps.config.adminToken)) {
       res.status(401).json({ error: "Invalid admin token" });
       return;
     }
 
     const configs = deps.registry.getAllConfigs().sort((a, b) => a.id.localeCompare(b.id));
-    const repos = configs.map((cfg) => {
-      const meta = deps.registry.getMetadata(cfg.id)!;
-      const gitBranches = meta.exists ? listGitBranches(meta.absPath, meta.defaultBranch) : [];
-      const trackedSet = new Set(
-        meta.exists
-          ? resolveTrackedBranches(meta.absPath, meta.defaultBranch, meta.trackedBranches).map(
-              (b) => b.name
-            )
-          : (meta.trackedBranches ?? [meta.defaultBranch ?? "main"])
-      );
-      const indexedBranches = deps.callGraphStore?.getRepoBranchSummaries(cfg.id) ?? [];
+    const repos = await Promise.all(
+      configs.map(async (cfg) => {
+        const meta = (await deps.registry.getMetadataAsync(cfg.id))!;
+        const [gitBranches, trackedList] = meta.exists
+          ? await Promise.all([
+              deps.registry.getBranchesAsync(cfg.id),
+              resolveTrackedBranchesAsync(meta.absPath, meta.defaultBranch, meta.trackedBranches),
+            ])
+          : [[], []];
+        const trackedSet = new Set(
+          meta.exists
+            ? trackedList.map((b) => b.name)
+            : (meta.trackedBranches ?? [meta.defaultBranch ?? "main"])
+        );
+        const indexedBranches = deps.callGraphStore?.getRepoBranchSummaries(cfg.id) ?? [];
 
-      return {
-        ...cfg,
-        headSha: meta.headSha,
-        synced: meta.exists,
-        hasScipIndex: deps.scipStore?.hasIndex(cfg.id) ?? false,
-        branchCount: Math.max(gitBranches.length, indexedBranches.length),
-        branches: gitBranches.map((b) => ({
-          ...b,
-          isTracked: trackedSet.has(b.name),
-        })),
-        indexedBranches,
-        latestJob: deps.refreshManager?.getLatestJob(cfg.id),
-      };
-    });
+        return {
+          ...cfg,
+          headSha: meta.headSha,
+          synced: meta.exists,
+          hasScipIndex: deps.scipStore?.hasIndex(cfg.id) ?? false,
+          branchCount: Math.max(gitBranches.length, indexedBranches.length),
+          branches: gitBranches.map((b) => ({
+            ...b,
+            isTracked: trackedSet.has(b.name),
+            scipIndexed: deps.scipStore?.hasIndex(cfg.id, b.name) ?? false,
+          })),
+          indexedBranches,
+          latestJob: deps.refreshManager?.getLatestJob(cfg.id),
+        };
+      })
+    );
 
     const totals = deps.callGraphStore?.getTotals() ?? {
       totalBranches: 0,
@@ -225,7 +238,7 @@ export function createApp(deps: AppDependencies): Express {
         totalSymbols: totals.totalSymbols,
         totalCallEdges: totals.totalCallEdges,
         activeJobs: deps.refreshManager?.getActiveJobCount() ?? 0,
-        scipIndexedRepos: deps.scipStore?.listIndexedRepos().length ?? 0,
+        scipIndexedRepos: deps.scipStore?.countIndexedDistinctRepos() ?? 0,
       },
       schedule: deps.refreshManager?.getScheduleInfo() ?? { intervalMinutes: 0 },
       repos,
@@ -353,6 +366,9 @@ export function createApp(deps: AppDependencies): Express {
     deps.callGraphStore?.removeRepo(repoId);
     deps.scipStore?.removeRepo(repoId);
     deps.refreshManager?.removeRepo(repoId);
+    deps.contentCache?.deleteByPrefix(`file:${repoId}:`);
+    deps.contentCache?.deleteByPrefix(`tree:${repoId}:`);
+    deps.contentCache?.deleteByPrefix(`sym:${repoId}:`);
     deps.authService.invalidateCache();
     deps.refreshManager?.notifyReposChanged();
 
@@ -428,12 +444,15 @@ export function createApp(deps: AppDependencies): Express {
   // Health probe
   app.get("/healthz", (_req: Request, res: Response) => {
     const totals = deps.callGraphStore?.getTotals();
+    const cacheStats = deps.contentCache?.getStats();
     res.json({
       status: "ok",
       configuredRepos: deps.registry.getAllConfigs().length,
       indexedBranches: totals?.totalBranches ?? 0,
-      scipIndexedRepos: deps.scipStore?.listIndexedRepos().length ?? 0,
+      scipIndexedRepos: deps.scipStore?.countIndexedDistinctRepos() ?? 0,
       activeRefreshJobs: deps.refreshManager?.getActiveJobCount() ?? 0,
+      authSingleflightCoalesced: deps.authService.getCoalescedCount(),
+      lruCache: cacheStats,
       searchBackend: deps.config.searchBackend,
       authProviders: deps.config.authProviders,
     });
@@ -442,13 +461,18 @@ export function createApp(deps: AppDependencies): Express {
   // Prometheus scrape endpoint
   app.get("/metrics", (_req: Request, res: Response) => {
     const totals = deps.callGraphStore?.getTotals();
+    const cacheStats = deps.contentCache?.getStats();
     res.setHeader("Content-Type", "text/plain; version=0.0.4; charset=utf-8");
     res.send(
       metrics.renderPrometheus({
         configuredRepos: deps.registry.getAllConfigs().length,
-        scipIndexedRepos: deps.scipStore?.listIndexedRepos().length ?? 0,
+        scipIndexedRepos: deps.scipStore?.countIndexedDistinctRepos() ?? 0,
         indexedBranches: totals?.totalBranches ?? 0,
         callGraphEdges: totals?.totalCallEdges ?? 0,
+        authSingleflightCoalesced: deps.authService.getCoalescedCount(),
+        lruCacheEntries: cacheStats?.entries ?? 0,
+        lruCacheHits: cacheStats?.hits ?? 0,
+        lruCacheMisses: cacheStats?.misses ?? 0,
       })
     );
   });
@@ -462,6 +486,7 @@ export function createApp(deps: AppDependencies): Express {
     const fresh = loadRepoConfigs(deps.config.reposConfigPath);
     deps.registry.reload(fresh);
     deps.authService.invalidateCache();
+    deps.contentCache?.clear();
     deps.refreshManager?.notifyReposChanged();
     res.json({ ok: true, configuredRepos: fresh.length, cacheInvalidated: true });
   });
@@ -490,6 +515,7 @@ export function createApp(deps: AppDependencies): Express {
     }
 
     deps.authService.invalidateCache();
+    deps.registry.invalidateCache();
 
     const body = req.body as {
       project?: { path_with_namespace?: string };
@@ -604,6 +630,7 @@ export function createApp(deps: AppDependencies): Express {
       callGraphStore: deps.callGraphStore,
       refreshManager: deps.refreshManager,
       metrics,
+      contentCache: deps.contentCache,
     });
 
     const transport = new StreamableHTTPServerTransport({

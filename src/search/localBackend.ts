@@ -43,7 +43,7 @@ export class LocalSearchBackend implements SearchBackend {
 
     for (const repoId of options.targetRepos) {
       if (hits.length >= maxResults) break;
-      const meta = this.registry.getMetadata(repoId);
+      const meta = await this.registry.getMetadataAsync(repoId);
       if (!meta || !meta.exists) continue;
 
       const remaining = maxResults - hits.length;

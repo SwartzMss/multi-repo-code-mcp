@@ -1,0 +1,509 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import type { AddressInfo } from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { AuditLogger } from "../src/auth/audit.js";
+import { AuthService } from "../src/auth/authService.js";
+import { PermissionCache } from "../src/auth/permissionCache.js";
+import { LruCache } from "../src/cache/lruCache.js";
+import { CallGraphStore } from "../src/code/callGraph.js";
+import { RepoRegistry } from "../src/code/repoRegistry.js";
+import {
+  encodeScipBinary,
+  SCIP_ROLE_DEFINITION,
+  SCIP_ROLE_READ_ACCESS,
+} from "../src/code/scipProto.js";
+import { ScipIndexStore } from "../src/code/scipStore.js";
+import { loadAppConfig } from "../src/config.js";
+import { createApp } from "../src/http/createApp.js";
+import { MetricsRegistry } from "../src/http/metrics.js";
+import type { GitAuthProvider } from "../src/providers/gitProvider.js";
+import { StaticAuthProvider } from "../src/providers/staticProvider.js";
+import { LocalSearchBackend } from "../src/search/localBackend.js";
+import { SearchService } from "../src/search/searchService.js";
+import { ZoektSearchBackend } from "../src/search/zoektBackend.js";
+import { RefreshManager } from "../src/sync/refreshManager.js";
+import type { AuthContext, RepoConfig } from "../src/types.js";
+
+function git(cwd: string, args: string[]): string {
+  return execFileSync("git", ["-C", cwd, ...args], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
+}
+
+function writeFile(root: string, rel: string, content: string): void {
+  const full = path.join(root, ...rel.split("/"));
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, content, "utf8");
+}
+
+async function callMcp(baseUrl: string, token: string, body: Record<string, unknown>) {
+  const res = await fetch(`${baseUrl}/mcp`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(body),
+  });
+  const text = await res.text();
+  let parsed: any = null;
+  if (res.headers.get("content-type")?.includes("text/event-stream")) {
+    const dataLine = text.split(/\r?\n/).find((l) => l.startsWith("data: "));
+    parsed = dataLine ? JSON.parse(dataLine.slice(6)) : text;
+  } else if (text) {
+    parsed = JSON.parse(text);
+  }
+  return { status: res.status, json: parsed };
+}
+
+describe("Phase 1: High-concurrency foundation (Singleflight + LRU cache + Worker thread)", () => {
+  it("coalesces 20 concurrent auth requests for the same token into 1 upstream call via Singleflight", async () => {
+    let upstreamCalls = 0;
+    const slowProvider: GitAuthProvider = {
+      name: "gitlab",
+      async authenticate(_token: string, repos: RepoConfig[]): Promise<AuthContext | null> {
+        upstreamCalls += 1;
+        await new Promise((r) => setTimeout(r, 40));
+        return {
+          userId: "gitlab:42",
+          username: "alice",
+          provider: "gitlab",
+          allowedRepos: new Set(repos.map((r) => r.id)),
+        };
+      },
+    };
+
+    const repos: RepoConfig[] = [{ id: "trade/order-service", provider: "gitlab" }];
+    const authService = new AuthService(
+      [slowProvider],
+      () => repos,
+      new PermissionCache(60_000)
+    );
+
+    const results = await Promise.all(
+      Array.from({ length: 20 }, () => authService.authenticate("burst-token", "gitlab"))
+    );
+
+    expect(upstreamCalls).toBe(1);
+    expect(authService.getCoalescedCount()).toBe(19);
+    expect(results.every((r) => r?.userId === "gitlab:42")).toBe(true);
+  });
+
+  it("evicts oldest entries under maxEntries / maxBytes budget in LruCache", () => {
+    const cache = new LruCache<string>({ maxEntries: 16, maxBytes: 64 * 1024 });
+    for (let i = 0; i < 20; i++) {
+      cache.set(`k:${i}`, `value-${i}`);
+    }
+    expect(cache.get("k:0")).toBeUndefined();
+    expect(cache.get("k:19")).toBe("value-19");
+    const stats = cache.getStats();
+    expect(stats.entries).toBe(16);
+    expect(stats.hits).toBe(1);
+    expect(stats.misses).toBe(1);
+  });
+});
+
+describe("Phase 1 & 2 E2E: SQLite WAL multi-branch SCIP, cross-repo linkage, LRU cache & Worker refresh", () => {
+  let tmpDir: string;
+  let reposDir: string;
+  let scipDir: string;
+  let graphsDir: string;
+  let baseUrl: string;
+  let serverHandle: ReturnType<ReturnType<typeof createApp>["listen"]>;
+  let scipStore: ScipIndexStore;
+  let callGraphStore: CallGraphStore;
+  let contentCache: LruCache<unknown>;
+  let refreshManager: RefreshManager;
+
+  beforeAll(async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mcp-phase12-"));
+    reposDir = path.join(tmpDir, "repos");
+    scipDir = path.join(tmpDir, "scip");
+    graphsDir = path.join(tmpDir, "graphs");
+    const reposConfigPath = path.join(tmpDir, "repos.json");
+
+    // Repo A: trade/order-service (Git repo with main & release/2.0)
+    const repoA = path.join(reposDir, "trade", "order-service");
+    fs.mkdirSync(repoA, { recursive: true });
+    git(repoA, ["init", "-b", "main"]);
+    git(repoA, ["config", "user.name", "Test Bot"]);
+    git(repoA, ["config", "user.email", "bot@example.com"]);
+    writeFile(
+      repoA,
+      "src/main/java/com/acme/order/OrderApi.java",
+      [
+        "package com.acme.order;",
+        "public class OrderApi {",
+        "  public String submitOrder(String id) {",
+        "    return validate(id);",
+        "  }",
+        "  private String validate(String id) { return id; }",
+        "}",
+      ].join("\n")
+    );
+    git(repoA, ["add", "."]);
+    git(repoA, ["commit", "-m", "main: add OrderApi"]);
+
+    git(repoA, ["checkout", "-b", "release/2.0"]);
+    writeFile(
+      repoA,
+      "src/main/java/com/acme/order/OrderApi.java",
+      [
+        "package com.acme.order;",
+        "public class OrderApi {",
+        "  // release 2.0",
+        "  public String submitOrder(String id) {",
+        "    return validateV2(id);",
+        "  }",
+        "  private String validateV2(String id) { return id; }",
+        "}",
+      ].join("\n")
+    );
+    git(repoA, ["add", "."]);
+    git(repoA, ["commit", "-m", "release/2.0: update OrderApi"]);
+    git(repoA, ["checkout", "main"]);
+
+    // Repo B: risk/anti-fraud-engine (references OrderApi#submitOrder from Repo A)
+    const repoB = path.join(reposDir, "risk", "anti-fraud-engine");
+    fs.mkdirSync(repoB, { recursive: true });
+    writeFile(
+      repoB,
+      "src/main/java/com/acme/risk/FraudWatcher.java",
+      "package com.acme.risk;\npublic class FraudWatcher { public void audit() {} }\n"
+    );
+
+    const initialRepos: RepoConfig[] = [
+      {
+        id: "trade/order-service",
+        provider: "local",
+        defaultBranch: "main",
+        trackedBranches: ["main", "release/*"],
+        languages: ["java"],
+      },
+      {
+        id: "risk/anti-fraud-engine",
+        provider: "local",
+        defaultBranch: "main",
+        trackedBranches: ["main"],
+        languages: ["java"],
+      },
+    ];
+    fs.writeFileSync(reposConfigPath, JSON.stringify({ repos: initialRepos }, null, 2), "utf8");
+
+    const config = loadAppConfig({
+      PORT: "0",
+      REPOS_DIR: reposDir,
+      SCIP_DIR: scipDir,
+      GRAPHS_DIR: graphsDir,
+      REPOS_CONFIG_PATH: reposConfigPath,
+      SEARCH_BACKEND: "ripgrep",
+      AUTH_PROVIDERS: "static",
+      ADMIN_TOKEN: "phase2-admin",
+    });
+
+    const registry = new RepoRegistry(reposDir, initialRepos);
+    scipStore = new ScipIndexStore(scipDir);
+    callGraphStore = new CallGraphStore(graphsDir);
+    contentCache = new LruCache<unknown>({ maxEntries: 200, maxBytes: 8 * 1024 * 1024 });
+
+    // Point workerScriptPath to compiled dist/sync/refreshWorker.js when built
+    const compiledWorker = path.resolve(process.cwd(), "dist", "sync", "refreshWorker.js");
+    refreshManager = new RefreshManager(registry, callGraphStore, config, {
+      contentCache,
+      workerScriptPath: fs.existsSync(compiledWorker) ? compiledWorker : undefined,
+    });
+
+    const staticProvider = new StaticAuthProvider([
+      {
+        token: "full-access-tok",
+        userId: "u:architect",
+        repos: ["trade/order-service", "risk/anti-fraud-engine"],
+      },
+      {
+        token: "trade-only-tok",
+        userId: "u:trade-dev",
+        repos: ["trade/order-service"],
+      },
+    ]);
+    const authService = new AuthService(
+      [staticProvider],
+      () => registry.getAllConfigs(),
+      new PermissionCache()
+    );
+    const searchService = new SearchService(
+      "ripgrep",
+      new ZoektSearchBackend("http://127.0.0.1:6070", registry),
+      new LocalSearchBackend(registry)
+    );
+    const app = createApp({
+      config,
+      registry,
+      authService,
+      searchService,
+      audit: new AuditLogger(() => {}),
+      scipStore,
+      callGraphStore,
+      refreshManager,
+      metrics: new MetricsRegistry(),
+      contentCache,
+    });
+
+    await new Promise<void>((resolve) => {
+      serverHandle = app.listen(0, "127.0.0.1", () => {
+        baseUrl = `http://127.0.0.1:${(serverHandle.address() as AddressInfo).port}`;
+        resolve();
+      });
+    });
+  });
+
+  afterAll(async () => {
+    refreshManager.stop();
+    await new Promise<void>((resolve) => serverHandle.close(() => resolve()));
+    scipStore.close();
+    callGraphStore.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("supports multi-branch SQLite SCIP upload, cross-repo exact symbol linkage, and strict ACL isolation", async () => {
+    const sharedSymbol =
+      "scip-java maven com.acme:order-api 1.0 com/acme/order/OrderApi#submitOrder().";
+
+    // 1. Upload SCIP for trade/order-service@main (defines submitOrder at line 3)
+    const repoAMainScip = encodeScipBinary({
+      documents: [
+        {
+          relativePath: "src/main/java/com/acme/order/OrderApi.java",
+          language: "java",
+          occurrences: [
+            { line: 3, col: 16, symbol: sharedSymbol, symbolRoles: SCIP_ROLE_DEFINITION },
+          ],
+          symbols: [
+            {
+              symbol: sharedSymbol,
+              displayName: "submitOrder",
+              documentation: ["Submits a trade order (main)"],
+            },
+          ],
+        },
+      ],
+    });
+    const up1 = await fetch(
+      `${baseUrl}/admin/scip/upload?repo=trade/order-service&branch=main&sha=1111aaaa`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream", "X-Admin-Token": "phase2-admin" },
+        body: Buffer.from(repoAMainScip),
+      }
+    );
+    expect(up1.status).toBe(200);
+
+    // 2. Upload SCIP for trade/order-service@release/2.0 (defines submitOrder at line 4)
+    const repoARelScip = encodeScipBinary({
+      documents: [
+        {
+          relativePath: "src/main/java/com/acme/order/OrderApi.java",
+          language: "java",
+          occurrences: [
+            { line: 4, col: 16, symbol: sharedSymbol, symbolRoles: SCIP_ROLE_DEFINITION },
+          ],
+          symbols: [
+            {
+              symbol: sharedSymbol,
+              displayName: "submitOrder",
+              documentation: ["Submits a trade order (release/2.0)"],
+            },
+          ],
+        },
+      ],
+    });
+    const up2 = await fetch(
+      `${baseUrl}/admin/scip/upload?repo=trade/order-service&branch=${encodeURIComponent("release/2.0")}&sha=2222bbbb`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream", "X-Admin-Token": "phase2-admin" },
+        body: Buffer.from(repoARelScip),
+      }
+    );
+    expect(up2.status).toBe(200);
+    expect(((await up2.json()) as any).branch).toBe("release/2.0");
+
+    // 3. Upload SCIP for risk/anti-fraud-engine@main (references the EXACT same Maven symbol!)
+    const repoBScip = encodeScipBinary({
+      documents: [
+        {
+          relativePath: "src/main/java/com/acme/risk/FraudWatcher.java",
+          language: "java",
+          occurrences: [
+            { line: 2, col: 40, symbol: sharedSymbol, symbolRoles: SCIP_ROLE_READ_ACCESS },
+          ],
+          symbols: [],
+        },
+      ],
+    });
+    const up3 = await fetch(
+      `${baseUrl}/admin/scip/upload?repo=risk/anti-fraud-engine&branch=main&sha=3333cccc`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream", "X-Admin-Token": "phase2-admin" },
+        body: Buffer.from(repoBScip),
+      }
+    );
+    expect(up3.status).toBe(200);
+
+    // Verify SQLite WAL persisted distinct repos count = 2 (even though 3 repo-branch rows exist)
+    expect(scipStore.countIndexedDistinctRepos()).toBe(2);
+    expect(scipStore.listIndexedRepos()).toHaveLength(3);
+
+    // 4. Full-access architect queries find_symbol on default branch -> sees cross-repo linkage!
+    const archRes = await callMcp(baseUrl, "full-access-tok", {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "find_symbol", arguments: { symbol: "submitOrder", mode: "all" } },
+    });
+    const archData = JSON.parse(archRes.json.result.content[0].text);
+    expect(archData.scipRepos.sort()).toEqual(["risk/anti-fraud-engine", "trade/order-service"]);
+    expect(archData.hits).toHaveLength(2);
+    expect(
+      archData.hits.some(
+        (h: any) => h.repo === "trade/order-service" && h.branch === "main" && h.line === 3 && h.role === "definition"
+      )
+    ).toBe(true);
+    expect(
+      archData.hits.some(
+        (h: any) => h.repo === "risk/anti-fraud-engine" && h.branch === "main" && h.line === 2 && h.role === "reference"
+      )
+    ).toBe(true);
+    expect(archData.crossRepoSymbols).toEqual([
+      {
+        symbolId: sharedSymbol,
+        definedIn: ["trade/order-service"],
+        referencedIn: ["risk/anti-fraud-engine"],
+      },
+    ]);
+
+    // 5. Querying branch: "release/2.0" returns release/2.0's line 4 SCIP hit!
+    const relRes = await callMcp(baseUrl, "full-access-tok", {
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: {
+        name: "find_symbol",
+        arguments: { symbol: "submitOrder", branch: "release/2.0", mode: "definition" },
+      },
+    });
+    const relData = JSON.parse(relRes.json.result.content[0].text);
+    expect(relData.scipRepos).toEqual(["trade/order-service"]);
+    expect(
+      relData.hits.some(
+        (h: any) => h.repo === "trade/order-service" && h.branch === "release/2.0" && h.line === 4
+      )
+    ).toBe(true);
+
+    // 6. Trade-only user MUST NOT leak risk/anti-fraud-engine in hits OR crossRepoSymbols!
+    const tradeRes = await callMcp(baseUrl, "trade-only-tok", {
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: { name: "find_symbol", arguments: { symbol: "submitOrder", mode: "all" } },
+    });
+    const tradeData = JSON.parse(tradeRes.json.result.content[0].text);
+    expect(tradeData.hits.every((h: any) => h.repo === "trade/order-service")).toBe(true);
+    expect(tradeData.crossRepoSymbols).toEqual([]);
+  });
+
+  it("serves repeated immutable Git commit reads from LRU cache and exposes cache metrics", async () => {
+    const beforeStats = contentCache.getStats();
+
+    // First call: cache miss -> populates LRU cache
+    const r1 = await callMcp(baseUrl, "full-access-tok", {
+      jsonrpc: "2.0",
+      id: 10,
+      method: "tools/call",
+      params: {
+        name: "read_file",
+        arguments: {
+          repo: "trade/order-service",
+          branch: "release/2.0",
+          path: "src/main/java/com/acme/order/OrderApi.java",
+          startLine: 1,
+          endLine: 4,
+        },
+      },
+    });
+    expect(r1.status).toBe(200);
+    expect(JSON.parse(r1.json.result.content[0].text).content).toContain("release 2.0");
+
+    // Second call (different line range on same immutable commit SHA): cache hit!
+    const r2 = await callMcp(baseUrl, "full-access-tok", {
+      jsonrpc: "2.0",
+      id: 11,
+      method: "tools/call",
+      params: {
+        name: "read_file",
+        arguments: {
+          repo: "trade/order-service",
+          branch: "release/2.0",
+          path: "src/main/java/com/acme/order/OrderApi.java",
+          startLine: 5,
+          endLine: 7,
+        },
+      },
+    });
+    expect(r2.status).toBe(200);
+    expect(JSON.parse(r2.json.result.content[0].text).content).toContain("validateV2");
+
+    // Tree & symbols repeated calls also hit LRU cache
+    await callMcp(baseUrl, "full-access-tok", {
+      jsonrpc: "2.0",
+      id: 12,
+      method: "tools/call",
+      params: { name: "get_repo_tree", arguments: { repo: "trade/order-service", branch: "release/2.0" } },
+    });
+    await callMcp(baseUrl, "full-access-tok", {
+      jsonrpc: "2.0",
+      id: 13,
+      method: "tools/call",
+      params: { name: "get_repo_tree", arguments: { repo: "trade/order-service", branch: "release/2.0" } },
+    });
+
+    const afterStats = contentCache.getStats();
+    expect(afterStats.hits).toBeGreaterThanOrEqual(beforeStats.hits + 2);
+    expect(afterStats.entries).toBeGreaterThanOrEqual(2);
+
+    const metricsRes = await fetch(`${baseUrl}/metrics`);
+    const metricsText = await metricsRes.text();
+    expect(metricsText).toContain("code_mcp_auth_singleflight_coalesced_total");
+    expect(metricsText).toContain("code_mcp_lru_cache_hits_total");
+    expect(metricsText).toContain("code_mcp_lru_cache_entries");
+  });
+
+  it("refreshes multi-branch call graph in background Worker thread (when built) and queries immediately from SQLite WAL", async () => {
+    const refreshRes = await fetch(`${baseUrl}/admin/api/refresh?wait=true`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Admin-Token": "phase2-admin" },
+      body: JSON.stringify({ repoId: "trade/order-service", force: true }),
+    });
+    expect(refreshRes.status).toBe(200);
+    const json = (await refreshRes.json()) as any;
+    expect(json.job.state).toBe("completed");
+    expect(json.job.totalBranches).toBe(2);
+
+    // If dist/sync/refreshWorker.js was built, confirm the Worker thread path was used
+    const compiledWorker = path.resolve(process.cwd(), "dist", "sync", "refreshWorker.js");
+    if (fs.existsSync(compiledWorker)) {
+      expect(json.job.logs.some((l: string) => l.includes("Worker 线程"))).toBe(true);
+    }
+
+    // Immediately verify SQLite WAL visibility on main thread for both branches
+    const mainCg = callGraphStore.queryCallGraph("trade/order-service", "main", "submitOrder");
+    const relCg = callGraphStore.queryCallGraph("trade/order-service", "release/2.0", "submitOrder");
+    expect(mainCg?.callees.map((c) => c.calleeName)).toContain("validate");
+    expect(relCg?.callees.map((c) => c.calleeName)).toContain("validateV2");
+  });
+});

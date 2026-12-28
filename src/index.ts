@@ -2,6 +2,7 @@ import "dotenv/config";
 import { AuditLogger } from "./auth/audit.js";
 import { AuthService } from "./auth/authService.js";
 import { PermissionCache } from "./auth/permissionCache.js";
+import { LruCache } from "./cache/lruCache.js";
 import { CallGraphStore } from "./code/callGraph.js";
 import { RepoRegistry } from "./code/repoRegistry.js";
 import { ScipIndexStore } from "./code/scipStore.js";
@@ -41,7 +42,13 @@ async function main(): Promise<void> {
   const registry = new RepoRegistry(config.reposDir, repoConfigs);
   const scipStore = new ScipIndexStore(config.scipDir);
   const callGraphStore = new CallGraphStore(config.graphsDir);
-  const refreshManager = new RefreshManager(registry, callGraphStore, config);
+  const contentCache = new LruCache<unknown>({
+    maxEntries: 2000,
+    maxBytes: 64 * 1024 * 1024, // 64 MB immutable commit-content cache
+  });
+  const refreshManager = new RefreshManager(registry, callGraphStore, config, {
+    contentCache,
+  });
 
   const providers = buildProviders(config);
   const permissionCache = new PermissionCache(config.permissionCacheTtlMs);
@@ -69,6 +76,7 @@ async function main(): Promise<void> {
     refreshManager,
     metrics,
     rateLimiter,
+    contentCache,
   });
 
   const server = app.listen(config.port, config.host, () => {
@@ -77,7 +85,7 @@ async function main(): Promise<void> {
       `[multi-repo-code-mcp] MCP: http://${config.host}:${config.port}/mcp | ` +
         `Admin UI: http://${config.host}:${config.port}/admin ` +
         `(repos=${repoConfigs.length}, branches=${totals.totalBranches}, ` +
-        `scip=${scipStore.listIndexedRepos().length}, schedule=${refreshManager.getScheduleInfo().intervalMinutes}m)`
+        `scip=${scipStore.countIndexedDistinctRepos()}, schedule=${refreshManager.getScheduleInfo().intervalMinutes}m, sqlite=WAL)`
     );
   });
 
@@ -85,6 +93,12 @@ async function main(): Promise<void> {
     console.log(`[multi-repo-code-mcp] received ${signal}, shutting down gracefully...`);
     refreshManager.stop();
     server.close(() => {
+      try {
+        scipStore.close();
+        callGraphStore.close();
+      } catch {
+        // ignore close errors during exit
+      }
       process.exit(0);
     });
     setTimeout(() => process.exit(1), 10_000).unref();

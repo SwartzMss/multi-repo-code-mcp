@@ -186,6 +186,7 @@ describe("Infrastructure: SCIP upload + hybrid find_symbol + ACL + rate limit + 
   let reposConfigPath: string;
   let baseUrl: string;
   let serverHandle: ReturnType<ReturnType<typeof createApp>["listen"]>;
+  let scipStore: ScipIndexStore;
 
   beforeAll(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mcp-infra-"));
@@ -221,7 +222,7 @@ describe("Infrastructure: SCIP upload + hybrid find_symbol + ACL + rate limit + 
     });
 
     const registry = new RepoRegistry(reposDir, initialRepos);
-    const scipStore = new ScipIndexStore(scipDir);
+    scipStore = new ScipIndexStore(scipDir);
     const staticProvider = new StaticAuthProvider([
       { token: "alice-tok", userId: "u:alice", repos: ["trade/order-service", "gateway/cpp-proxy"] },
       { token: "bob-tok", userId: "u:bob", repos: ["gateway/cpp-proxy"] },
@@ -258,6 +259,7 @@ describe("Infrastructure: SCIP upload + hybrid find_symbol + ACL + rate limit + 
 
   afterAll(async () => {
     await new Promise<void>((resolve) => serverHandle.close(() => resolve()));
+    scipStore.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
@@ -315,7 +317,7 @@ describe("Infrastructure: SCIP upload + hybrid find_symbol + ACL + rate limit + 
     const aliceData = JSON.parse(aliceRes.json.result.content[0].text);
     expect(aliceData.scipRepos).toEqual(["trade/order-service"]);
     expect(aliceData.fallbackRepos).toEqual(["gateway/cpp-proxy"]);
-    expect(aliceData.hits.some((h: any) => h.source === "scip" && h.citation === "trade/order-service@deadbeef:src/OrderService.java#L2")).toBe(true);
+    expect(aliceData.hits.some((h: any) => h.source === "scip" && h.citation === "trade/order-service@main(deadbeef):src/OrderService.java#L2")).toBe(true);
 
     // Bob (ONLY has gateway/cpp-proxy) calls find_symbol -> MUST NOT receive Alice's SCIP hit
     const bobRes = await callMcp(baseUrl, "bob-tok", {

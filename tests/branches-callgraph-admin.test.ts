@@ -60,6 +60,7 @@ describe("Multi-branch support, call-graph refresh pipeline, and Admin Web Conso
   let baseUrl: string;
   let serverHandle: ReturnType<ReturnType<typeof createApp>["listen"]>;
   let refreshManager: RefreshManager;
+  let callGraphStore: CallGraphStore;
 
   beforeAll(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mcp-branch-"));
@@ -144,7 +145,7 @@ describe("Multi-branch support, call-graph refresh pipeline, and Admin Web Conso
     });
 
     const registry = new RepoRegistry(reposDir, initialRepos);
-    const callGraphStore = new CallGraphStore(graphsDir);
+    callGraphStore = new CallGraphStore(graphsDir);
     refreshManager = new RefreshManager(registry, callGraphStore, config);
     const staticProvider = new StaticAuthProvider([
       { token: "alice-tok", userId: "u:alice", repos: ["*"] },
@@ -180,6 +181,7 @@ describe("Multi-branch support, call-graph refresh pipeline, and Admin Web Conso
   afterAll(async () => {
     refreshManager.stop();
     await new Promise<void>((resolve) => serverHandle.close(() => resolve()));
+    callGraphStore.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 

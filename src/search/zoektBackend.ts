@@ -156,7 +156,7 @@ export class ZoektSearchBackend implements SearchBackend {
       // Defense-in-depth double check even though Zoekt already filtered by r:^(...)$
       if (!allowedSet.has(repoId) || isSensitivePath(fileName)) continue;
 
-      const meta = this.registry.getMetadata(repoId);
+      const meta = await this.registry.getMetadataAsync(repoId);
       const sha = file.Version?.slice(0, 8) || meta?.headSha || "unknown";
       const branch = options.branch ?? file.Branches?.[0] ?? meta?.defaultBranch;
 
