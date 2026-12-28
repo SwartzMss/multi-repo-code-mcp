@@ -367,10 +367,7 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
       color: var(--primary); font-family: var(--font-mono); font-size: 11px; font-weight: 500;
     }
 
-    /* Bottom Dual Panels */
-    .bottom-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
-    @media (max-width: 1080px) { .bottom-grid { grid-template-columns: 1fr; } }
-
+    /* Bottom Audit Panel (full width) */
     .panel-head {
       display: flex; align-items: center; justify-content: space-between;
       padding: 11px 16px; border-bottom: 1px solid var(--border);
@@ -505,13 +502,6 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
               <rect width="7" height="7" x="3" y="3" rx="1"></rect><rect width="7" height="7" x="14" y="3" rx="1"></rect><rect width="7" height="7" x="14" y="14" rx="1"></rect><rect width="7" height="7" x="3" y="14" rx="1"></rect>
             </svg>
             <span>仓库与分支</span>
-          </button>
-          <button type="button" class="nav-item" data-nav="tasks">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"></path><path d="M16 16h5v5"></path>
-            </svg>
-            <span>刷新任务</span>
-            <span id="navActiveBadge" class="nav-badge subtle">0</span>
           </button>
           <button type="button" class="nav-item" data-nav="audit">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -655,50 +645,26 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
         </div>
       </section>
 
-      <!-- Bottom Split: Refresh Tasks & MCP Permission Audit -->
-      <section aria-label="任务与权限审计" class="bottom-grid">
-        <div id="tasksSection" class="panel">
-          <div class="panel-head">
-            <h2 class="panel-title">最近刷新任务与进展日志</h2>
-            <span class="panel-caption">SSE 实时推送</span>
-          </div>
-          <div class="table-wrap">
-            <table class="compact-table">
-              <thead>
-                <tr>
-                  <th scope="col">任务 ID / 仓库</th>
-                  <th scope="col">触发方式</th>
-                  <th scope="col">状态 / 分支</th>
-                  <th scope="col" style="text-align:right;">日志</th>
-                </tr>
-              </thead>
-              <tbody id="jobsTbody">
-                <tr><td colspan="4" class="empty-cell">暂无刷新记录</td></tr>
-              </tbody>
-            </table>
-          </div>
+      <!-- MCP Permission Audit Panel -->
+      <section id="auditSection" aria-label="MCP 权限审计日志" class="panel">
+        <div class="panel-head">
+          <h2 class="panel-title">最近 MCP 权限审计日志</h2>
+          <span class="panel-caption">实时请求记录</span>
         </div>
-
-        <div id="auditSection" class="panel">
-          <div class="panel-head">
-            <h2 class="panel-title">最近 MCP 权限审计日志</h2>
-            <span class="panel-caption">实时请求记录</span>
-          </div>
-          <div class="table-wrap">
-            <table class="compact-table">
-              <thead>
-                <tr>
-                  <th scope="col">时间</th>
-                  <th scope="col">用户</th>
-                  <th scope="col">工具 / 仓库</th>
-                  <th scope="col" style="text-align:right;">结果 / 耗时</th>
-                </tr>
-              </thead>
-              <tbody id="auditTbody">
-                <tr><td colspan="4" class="empty-cell">暂无审计记录</td></tr>
-              </tbody>
-            </table>
-          </div>
+        <div class="table-wrap">
+          <table class="compact-table">
+            <thead>
+              <tr>
+                <th scope="col">时间</th>
+                <th scope="col">用户</th>
+                <th scope="col">工具 / 仓库</th>
+                <th scope="col" style="text-align:right;">结果 / 耗时</th>
+              </tr>
+            </thead>
+            <tbody id="auditTbody">
+              <tr><td colspan="4" class="empty-cell">暂无审计记录</td></tr>
+            </tbody>
+          </table>
         </div>
       </section>
     </main>
@@ -915,7 +881,6 @@ function connectSse() {
     const idx = (state.jobs || []).findIndex(j => j.repoId === job.repoId);
     if (idx >= 0) state.jobs[idx] = job; else state.jobs.unshift(job);
     renderRepos();
-    renderJobs();
   });
   eventSource.addEventListener('job_finished', (ev) => {
     try {
@@ -966,12 +931,8 @@ function renderAll() {
   document.getElementById('kpiScip').textContent = fmtNum(s.scipIndexedRepos ?? 0);
 
   document.getElementById('railRepoCount').textContent = fmtNum(s.totalRepos ?? 0) + ' 个仓库在线托管';
-  const navBadge = document.getElementById('navActiveBadge');
-  navBadge.textContent = String(activeCount);
-  navBadge.classList.toggle('subtle', activeCount === 0);
 
   renderRepos();
-  renderJobs();
   renderAudit();
 }
 
@@ -1095,6 +1056,7 @@ function renderRepos() {
       '<td class="actions-cell">' +
         '<div class="actions-group">' +
           '<button type="button" class="btn-xs" data-action="refresh" data-repo-id="' + esc(r.id) + '">刷新</button>' +
+          (job ? '<button type="button" class="btn-xs subtle" data-action="logs" data-repo-id="' + esc(r.id) + '">日志</button>' : '') +
           '<button type="button" class="btn-xs subtle" data-action="edit" data-repo-id="' + esc(r.id) + '">编辑</button>' +
           '<button type="button" class="btn-xs danger" data-action="delete" data-repo-id="' + esc(r.id) + '">删除</button>' +
         '</div>' +
@@ -1114,32 +1076,16 @@ function renderRepos() {
   }).join('');
 }
 
-function renderJobs() {
-  const tbody = document.getElementById('jobsTbody');
-  if (!state.jobs || state.jobs.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="4" class="empty-cell">暂无刷新记录</td></tr>';
+function showRepoLogs(repoId) {
+  const repo = (state.repos || []).find(r => r.id === repoId);
+  const job = repo?.latestJob || (state.jobs || []).find(j => j.repoId === repoId);
+  if (!job) {
+    showToast('该仓库暂无刷新日志', 'info');
     return;
   }
-  tbody.innerHTML = state.jobs.slice(0, 12).map((j, idx) => {
-    const isSkipped = j.state === 'completed' && j.noChanges;
-    const cls = j.state === 'failed'
-      ? 'status-err'
-      : isSkipped
-        ? 'status-idle'
-        : (j.state === 'completed' ? 'status-done' : 'status-active');
-    const stText = j.state === 'failed'
-      ? ('失败 ' + j.percent + '%')
-      : isSkipped
-        ? '无变更(已跳过)'
-        : (j.state === 'completed' ? '已更新 100%' : ('进行中 ' + j.percent + '%'));
-    const timeStr = j.finishedAt ? new Date(j.finishedAt).toLocaleTimeString() : new Date(j.startedAt).toLocaleTimeString();
-    return '<tr>' +
-      '<td class="mono">' + esc(j.repoId) + ' <span style="color:var(--text-muted);font-size:11px;">' + esc(timeStr) + '</span></td>' +
-      '<td class="mono" style="color:var(--text-muted);">' + esc(j.trigger) + (j.force ? ':force' : '') + '</td>' +
-      '<td class="' + cls + ' tabular">' + stText + ' (' + j.completedBranches + '/' + j.totalBranches + ')</td>' +
-      '<td style="text-align:right;"><button type="button" class="btn-link" data-job-idx="' + idx + '">查看详细日志 (' + (j.logs?.length || 0) + ')</button></td>' +
-    '</tr>';
-  }).join('');
+  document.getElementById('logModalTitle').textContent = '最近刷新日志 · ' + job.repoId;
+  document.getElementById('logModalBody').textContent = (job.logs || []).join('\\n') || '(无日志)';
+  document.getElementById('logModal').classList.add('open');
 }
 
 function renderAudit() {
@@ -1165,14 +1111,6 @@ function toggleExpand(repoId) {
   if (expandedRepos.has(repoId)) expandedRepos.delete(repoId);
   else expandedRepos.add(repoId);
   renderRepos();
-}
-
-function showJobLogs(idx) {
-  const job = (state.jobs || [])[idx];
-  if (!job) return;
-  document.getElementById('logModalTitle').textContent = '刷新详细日志 · #' + job.jobId + ' · ' + job.repoId;
-  document.getElementById('logModalBody').textContent = (job.logs || []).join('\\n') || '(无日志)';
-  document.getElementById('logModal').classList.add('open');
 }
 
 function openRepoModal(repoId = null) {
@@ -1333,7 +1271,7 @@ document.querySelectorAll('.nav-item[data-nav]').forEach((btn) => {
     } else {
       scipOnlyFilter = false;
       renderRepos();
-      const map = { repos: 'reposSection', tasks: 'tasksSection', audit: 'auditSection' };
+      const map = { repos: 'reposSection', audit: 'auditSection' };
       const el = document.getElementById(map[target]);
       if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
@@ -1348,14 +1286,9 @@ document.getElementById('reposTbody').addEventListener('click', (ev) => {
   if (!repoId) return;
   if (action === 'toggle') toggleExpand(repoId);
   else if (action === 'refresh') triggerRefresh(repoId, false);
+  else if (action === 'logs') showRepoLogs(repoId);
   else if (action === 'edit') openRepoModal(repoId);
   else if (action === 'delete') openDeleteConfirm(repoId);
-});
-
-document.getElementById('jobsTbody').addEventListener('click', (ev) => {
-  const btn = ev.target.closest('button[data-job-idx]');
-  if (!btn) return;
-  showJobLogs(Number(btn.dataset.jobIdx));
 });
 
 loadOverview();
