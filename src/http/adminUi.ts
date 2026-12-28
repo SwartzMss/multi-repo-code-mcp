@@ -531,7 +531,7 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
       <div class="engine-card">
         <div class="engine-row">
           <span style="color:var(--text-secondary);font-weight:500;">索引引擎</span>
-          <span class="engine-ver">v0.3.0</span>
+          <span class="engine-ver">v0.1.0</span>
         </div>
         <div id="railRepoCount" style="font-size:12px;color:var(--text);">0 个仓库在线托管</div>
         <div class="engine-links">

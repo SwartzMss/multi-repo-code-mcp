@@ -66,7 +66,7 @@ function errorContent(message: string) {
 export function createCodeMcpServer(deps: McpServerDeps): McpServer {
   const server = new McpServer({
     name: "multi-repo-code-mcp",
-    version: "0.3.0",
+    version: "0.1.0",
   });
 
   // 1. list_repos (fully async, TTL-cached Git metadata & branch counts)
