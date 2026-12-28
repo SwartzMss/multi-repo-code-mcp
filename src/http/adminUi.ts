@@ -606,16 +606,13 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
               <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path>
               </svg>
-              <input id="filterInput" class="input with-icon" type="text" placeholder="按仓库 ID / 语言 / 说明过滤..." />
+              <input id="filterInput" class="input with-icon" type="text" placeholder="按仓库 ID 过滤..." />
             </div>
             <select id="filterProvider" class="select" aria-label="平台筛选">
               <option value="">全部平台</option>
               <option value="gitlab">GitLab</option>
               <option value="github">GitHub</option>
               <option value="local">Local</option>
-            </select>
-            <select id="filterLang" class="select" aria-label="语言筛选">
-              <option value="">全部语言</option>
             </select>
             <select id="filterStatus" class="select" aria-label="状态筛选">
               <option value="">全部状态</option>
@@ -632,7 +629,7 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
           <table>
             <thead>
               <tr>
-                <th scope="col">仓库 / 标签与说明</th>
+                <th scope="col">仓库</th>
                 <th scope="col">分支概览</th>
                 <th scope="col" class="prog-col">实时刷新进度</th>
                 <th scope="col" style="text-align:right;">操作</th>
@@ -714,18 +711,6 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
         <div class="field">
           <label for="fTrackedBranches">追踪分支（逗号分隔，支持 release/*）</label>
           <input id="fTrackedBranches" class="input mono" placeholder="main, develop, release/*" />
-        </div>
-        <div class="field">
-          <label for="fLanguages">主要语言（逗号分隔）</label>
-          <input id="fLanguages" class="input mono" placeholder="java, cpp, proto" />
-        </div>
-        <div class="field">
-          <label for="fWikiUrl">Wiki 链接（仅 http/https，可选）</label>
-          <input id="fWikiUrl" class="input" placeholder="https://wiki.example.com/..." />
-        </div>
-        <div class="field full">
-          <label for="fDescription">仓库说明</label>
-          <input id="fDescription" class="input" placeholder="订单生命周期核心微服务（Spring Boot）" />
         </div>
         <div class="full check-row">
           <label class="check-label"><input type="checkbox" id="fEnabled" checked /> 启用后台自动刷新</label>
@@ -853,7 +838,6 @@ async function api(urlPath, options = {}) {
 async function loadOverview() {
   try {
     state = await api('/admin/api/overview');
-    syncLangOptions();
     renderAll();
   } catch (err) {
     document.getElementById('reposTbody').innerHTML =
@@ -898,19 +882,6 @@ function connectSse() {
   eventSource.addEventListener('repos_changed', () => loadOverview());
 }
 
-function syncLangOptions() {
-  const select = document.getElementById('filterLang');
-  const prev = select.value;
-  const langs = new Set();
-  for (const r of state.repos || []) {
-    for (const l of r.languages || []) langs.add(l);
-  }
-  const sorted = [...langs].sort();
-  select.innerHTML = '<option value="">全部语言</option>' +
-    sorted.map(l => '<option value="' + esc(l) + '">' + esc(l) + '</option>').join('');
-  if (sorted.includes(prev)) select.value = prev;
-}
-
 function classifyRepoStatus(r) {
   const st = r.latestJob?.state;
   if (st === 'queued' || st === 'syncing_git' || st === 'indexing_branches') return 'active';
@@ -939,21 +910,15 @@ function renderAll() {
 function renderRepos() {
   const q = (document.getElementById('filterInput').value || '').trim().toLowerCase();
   const prov = document.getElementById('filterProvider').value;
-  const lang = document.getElementById('filterLang').value;
   const stFilter = document.getElementById('filterStatus').value;
   const totalCount = (state.repos || []).length;
 
   const list = (state.repos || []).filter(r => {
     if (scipOnlyFilter && !r.hasScipIndex) return false;
     if (prov && r.provider !== prov) return false;
-    if (lang && !(r.languages || []).includes(lang)) return false;
     if (stFilter && classifyRepoStatus(r) !== stFilter) return false;
     if (!q) return true;
-    return (
-      r.id.toLowerCase().includes(q) ||
-      (r.description || '').toLowerCase().includes(q) ||
-      (r.languages || []).some(l => l.toLowerCase().includes(q))
-    );
+    return r.id.toLowerCase().includes(q);
   });
 
   document.getElementById('repoCountCaption').textContent =
@@ -1001,8 +966,7 @@ function renderRepos() {
       ? (job.processedFiles + '/' + job.totalFiles + ' 文件')
       : ('HEAD ' + (r.headSha || '-'));
 
-    const metaParts = [r.provider, r.visibility || 'private'].concat(r.languages || []).join(' · ');
-    const wikiHref = safeHttpUrl(r.wikiUrl);
+    const metaParts = [r.provider, r.visibility || 'private'].join(' · ');
     const trackedPreview = (r.trackedBranches || []).slice(0, 3).join(', ') +
       ((r.trackedBranches || []).length > 3 ? ' ...' : '');
 
@@ -1034,9 +998,7 @@ function renderRepos() {
           '<span class="meta-chip">' + esc(metaParts) + '</span>' +
           (r.hasScipIndex ? '<span class="scip-chip">SCIP L2</span>' : '') +
           (r.enabled === false ? '<span class="disabled-chip">已停用</span>' : '') +
-          (wikiHref ? ('<a class="wiki-link" href="' + esc(wikiHref) + '" target="_blank" rel="noopener noreferrer"><span>Wiki</span><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" x2="21" y1="14" y2="3"></line></svg></a>') : '') +
         '</div>' +
-        (r.description ? '<div class="repo-desc">' + esc(r.description) + '</div>' : '') +
       '</td>' +
       '<td>' +
         '<button type="button" class="branch-toggle tabular" data-action="toggle" data-repo-id="' + esc(r.id) + '">' +
@@ -1126,9 +1088,6 @@ function openRepoModal(repoId = null) {
   document.getElementById('fLocalPath').value = repo ? (repo.localPath || '') : '';
   document.getElementById('fDefaultBranch').value = repo ? (repo.defaultBranch || 'main') : 'main';
   document.getElementById('fTrackedBranches').value = repo ? (repo.trackedBranches || []).join(', ') : 'main';
-  document.getElementById('fLanguages').value = repo ? (repo.languages || []).join(', ') : 'java';
-  document.getElementById('fWikiUrl').value = repo ? (repo.wikiUrl || '') : '';
-  document.getElementById('fDescription').value = repo ? (repo.description || '') : '';
   document.getElementById('fEnabled').checked = repo ? repo.enabled !== false : true;
   document.getElementById('refreshNowWrap').classList.toggle('hidden', Boolean(repo));
   document.getElementById('repoModal').classList.add('open');
@@ -1166,9 +1125,6 @@ async function submitRepoForm() {
     localPath: document.getElementById('fLocalPath').value.trim() || undefined,
     defaultBranch: document.getElementById('fDefaultBranch').value.trim() || 'main',
     trackedBranches: document.getElementById('fTrackedBranches').value.split(',').map(s => s.trim()).filter(Boolean),
-    languages: document.getElementById('fLanguages').value.split(',').map(s => s.trim()).filter(Boolean),
-    wikiUrl: document.getElementById('fWikiUrl').value.trim() || undefined,
-    description: document.getElementById('fDescription').value.trim() || undefined,
     enabled: document.getElementById('fEnabled').checked,
     refreshNow: !editingRepoId && document.getElementById('fRefreshNow').checked,
   };
@@ -1252,7 +1208,6 @@ document.addEventListener('keydown', (ev) => {
 
 document.getElementById('filterInput').addEventListener('input', renderRepos);
 document.getElementById('filterProvider').addEventListener('change', renderRepos);
-document.getElementById('filterLang').addEventListener('change', renderRepos);
 document.getElementById('filterStatus').addEventListener('change', renderRepos);
 
 document.querySelectorAll('.nav-item[data-nav]').forEach((btn) => {
