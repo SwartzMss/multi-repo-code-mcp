@@ -17,6 +17,70 @@ export interface SyncResult {
 }
 
 /**
+ * Best-effort queries the GitLab / GitHub REST API to auto-sync the repository's true
+ * `visibility` ("private" | "internal" | "public"), eliminating manual visibility config.
+ * Never throws; returns `undefined` if offline, unauthorized, or local.
+ */
+export async function fetchRemoteRepoVisibility(
+  repo: Pick<RepoConfig, "id" | "provider" | "providerPath" | "remoteUrl">,
+  config: Pick<AppConfig, "gitlabUrl" | "gitlabDeployToken" | "githubApiUrl" | "githubDeployToken">,
+  fetchImpl: typeof fetch = fetch
+): Promise<"private" | "internal" | "public" | undefined> {
+  if (repo.provider === "local" || !repo.remoteUrl) return undefined;
+  const repoPath = (repo.providerPath ?? repo.id).replace(/^\/+|\/+$/g, "");
+  if (!repoPath) return undefined;
+
+  try {
+    if (repo.provider === "gitlab") {
+      let origin = config.gitlabUrl.replace(/\/+$/, "");
+      if (/^https?:\/\//i.test(repo.remoteUrl)) {
+        origin = new URL(repo.remoteUrl).origin;
+      }
+      const headers: Record<string, string> = { Accept: "application/json" };
+      if (config.gitlabDeployToken) {
+        headers["PRIVATE-TOKEN"] = config.gitlabDeployToken;
+      }
+      const res = await fetchImpl(
+        `${origin}/api/v4/projects/${encodeURIComponent(repoPath)}`,
+        { headers, signal: AbortSignal.timeout(3_000) }
+      );
+      if (!res.ok) return undefined;
+      const data = (await res.json()) as { visibility?: string };
+      if (data.visibility === "public" || data.visibility === "internal" || data.visibility === "private") {
+        return data.visibility;
+      }
+      return undefined;
+    }
+
+    if (repo.provider === "github") {
+      const apiBase = config.githubApiUrl.replace(/\/+$/, "");
+      const headers: Record<string, string> = {
+        Accept: "application/vnd.github+json",
+        "User-Agent": "multi-repo-code-mcp",
+      };
+      if (config.githubDeployToken) {
+        headers.Authorization = `Bearer ${config.githubDeployToken}`;
+      }
+      const res = await fetchImpl(`${apiBase}/repos/${repoPath}`, {
+        headers,
+        signal: AbortSignal.timeout(3_000),
+      });
+      if (!res.ok) return undefined;
+      const data = (await res.json()) as { visibility?: string; private?: boolean };
+      if (data.visibility === "public" || data.visibility === "internal" || data.visibility === "private") {
+        return data.visibility;
+      }
+      if (typeof data.private === "boolean") {
+        return data.private ? "private" : "public";
+      }
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+/**
  * Strips any embedded userinfo from an HTTPS remote URL so credentials are never written to `.git/config`.
  */
 function stripUrlCredentials(rawUrl: string): string {

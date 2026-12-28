@@ -19,6 +19,7 @@ import { LocalSearchBackend } from "../src/search/localBackend.js";
 import { SearchService } from "../src/search/searchService.js";
 import { buildZoektQuery, ZoektSearchBackend } from "../src/search/zoektBackend.js";
 import { mergeRepoConfigs } from "../src/sync/discover.js";
+import { fetchRemoteRepoVisibility } from "../src/sync/gitSync.js";
 import type { RepoConfig } from "../src/types.js";
 
 describe("Code review security & edge-case regressions", () => {
@@ -30,10 +31,52 @@ describe("Code review security & edge-case regressions", () => {
     expect(() => new Function(match![1])).not.toThrow();
     // Ensure no browser-native alert/confirm/prompt popups are used
     expect(match![1]).not.toMatch(/\b(alert|confirm|prompt)\s*\(/);
-    // Ensure manual provider dropdown, filter, and manual ID input have been removed (auto-detected from URL)
+    // Ensure manual provider, visibility, localPath, and ID fields have been removed from Admin UI
     expect(html).not.toContain('id="fProvider"');
     expect(html).not.toContain('id="filterProvider"');
     expect(html).not.toContain('id="fId"');
+    expect(html).not.toContain('id="fVisibility"');
+    expect(html).not.toContain('id="fLocalPath"');
+  });
+
+  it("auto-syncs repository visibility from GitLab and GitHub APIs", async () => {
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url === "http://localhost:8929/api/v4/projects/root%2Ftest") {
+        return new Response(JSON.stringify({ visibility: "internal" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url === "https://api.github.com/repos/SwartzMss/multi-repo-code-mcp") {
+        return new Response(JSON.stringify({ private: false, visibility: "public" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    const cfg = {
+      gitlabUrl: "https://gitlab.example.com",
+      githubApiUrl: "https://api.github.com",
+    };
+    const glVis = await fetchRemoteRepoVisibility(
+      { id: "root/test", provider: "gitlab", remoteUrl: "http://localhost:8929/root/test" },
+      cfg,
+      mockFetch
+    );
+    const ghVis = await fetchRemoteRepoVisibility(
+      {
+        id: "SwartzMss/multi-repo-code-mcp",
+        provider: "github",
+        remoteUrl: "https://github.com/SwartzMss/multi-repo-code-mcp",
+      },
+      cfg,
+      mockFetch
+    );
+    expect(glVis).toBe("internal");
+    expect(ghVis).toBe("public");
   });
 
   it("auto-detects GitLab / GitHub / local provider and readable repo ID from remoteUrl", () => {

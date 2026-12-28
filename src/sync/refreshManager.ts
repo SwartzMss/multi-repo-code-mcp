@@ -9,7 +9,8 @@ import { resolveTrackedBranchesAsync } from "../code/gitObjects.js";
 import type { RepoRegistry } from "../code/repoRegistry.js";
 import type { AppConfig } from "../config.js";
 import type { GitBranchInfo, RefreshJobProgress } from "../types.js";
-import { syncRepository } from "./gitSync.js";
+import { writeReposConfigAtomic } from "./discover.js";
+import { fetchRemoteRepoVisibility, syncRepository } from "./gitSync.js";
 import type { RefreshWorkerInput, RefreshWorkerMessage } from "./refreshWorker.js";
 
 export interface RefreshManagerEvents {
@@ -284,6 +285,17 @@ export class RefreshManager extends EventEmitter {
           throw new Error(`Git sync failed: ${syncRes.message ?? "unknown error"}`);
         }
         this.logStep(job, `Git 同步完成 (${syncRes.status})`);
+
+        // Best-effort sync true visibility from GitLab/GitHub API (defaults safely to private)
+        const detectedVis = await fetchRemoteRepoVisibility(repo, this.config);
+        if (detectedVis && detectedVis !== repo.visibility) {
+          const updatedConfigs = this.registry
+            .getAllConfigs()
+            .map((r) => (r.id === repo.id ? { ...r, visibility: detectedVis } : r));
+          writeReposConfigAtomic(this.config.reposConfigPath, updatedConfigs);
+          this.registry.reload(updatedConfigs);
+          this.logStep(job, `已自动同步远端可见性: ${detectedVis}`);
+        }
       } else {
         this.logStep(job, "本地目录仓库，跳过远端 Git 同步");
       }

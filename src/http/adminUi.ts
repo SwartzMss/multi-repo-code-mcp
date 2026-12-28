@@ -680,30 +680,18 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
       <div id="repoFormError" class="form-error hidden"></div>
       <div class="form-grid">
         <div class="field full">
-          <label for="fRemoteUrl">Git Remote URL（HTTPS / SSH，自动识别仓库路径与 GitLab / GitHub）</label>
+          <label for="fRemoteUrl">Git Remote URL（HTTPS / SSH，自动识别仓库路径与 GitLab / GitHub）*</label>
           <input id="fRemoteUrl" class="input mono" placeholder="例如 http://localhost:8929/root/test 或 git@gitlab.corp:team/repo.git" />
           <div id="inferredPreview" class="inferred-hint hidden">
             <span>自动识别：</span>
             <span id="inferredIdBadge" class="inferred-badge"></span>
           </div>
         </div>
-        <div class="field full">
-          <label for="fLocalPath">本地路径覆盖（可选，仅本机目录导入或自定义路径时填写，留空自动克隆）</label>
-          <input id="fLocalPath" class="input mono" placeholder="可选，例如 C:/repos/trade/order-service" />
-        </div>
         <div class="field">
           <label for="fDefaultBranch">默认分支</label>
           <input id="fDefaultBranch" class="input mono" value="main" />
         </div>
         <div class="field">
-          <label for="fVisibility">可见性</label>
-          <select id="fVisibility" class="select">
-            <option value="private">private</option>
-            <option value="internal">internal</option>
-            <option value="public">public</option>
-          </select>
-        </div>
-        <div class="field full">
           <label for="fTrackedBranches">追踪分支（逗号分隔，支持 release/*）</label>
           <input id="fTrackedBranches" class="input mono" placeholder="main, develop, release/*" />
         </div>
@@ -1076,7 +1064,6 @@ function previewRepoIdentity() {
     return;
   }
   const rawUrl = document.getElementById('fRemoteUrl').value.trim();
-  const rawLocal = document.getElementById('fLocalPath').value.trim();
   let inferredId = '';
   if (rawUrl) {
     let p = '';
@@ -1091,9 +1078,6 @@ function previewRepoIdentity() {
     p = p.replace(/^\\/+|\\/+$/g, '');
     if (p.toLowerCase().endsWith('.git')) p = p.slice(0, -4);
     inferredId = p.replace(/^\\/+|\\/+$/g, '');
-  } else if (rawLocal) {
-    const segs = rawLocal.replace(/\\\\/g, '/').split('/').filter(Boolean);
-    inferredId = segs[segs.length - 1] || '';
   }
 
   if (inferredId) {
@@ -1109,9 +1093,7 @@ function openRepoModal(repoId = null) {
   setFormError('');
   const repo = repoId ? (state.repos || []).find(r => r.id === repoId) : null;
   document.getElementById('modalTitle').textContent = repo ? ('编辑仓库 · ' + repo.id) : '手动录入仓库';
-  document.getElementById('fVisibility').value = repo ? (repo.visibility || 'private') : 'private';
   document.getElementById('fRemoteUrl').value = repo ? (repo.remoteUrl || '') : '';
-  document.getElementById('fLocalPath').value = repo ? (repo.localPath || '') : '';
   document.getElementById('fDefaultBranch').value = repo ? (repo.defaultBranch || 'main') : 'main';
   document.getElementById('fTrackedBranches').value = repo ? (repo.trackedBranches || []).join(', ') : 'main';
   document.getElementById('fEnabled').checked = repo ? repo.enabled !== false : true;
@@ -1138,18 +1120,18 @@ function closeDeleteConfirm() {
 
 async function submitRepoForm() {
   const remoteUrl = document.getElementById('fRemoteUrl').value.trim();
-  const localPath = document.getElementById('fLocalPath').value.trim();
-  if (!editingRepoId && !remoteUrl && !localPath) {
-    setFormError('请填写 Git Remote URL（如 http://localhost:8929/root/test）或本地路径');
+  if (!editingRepoId && !remoteUrl) {
+    setFormError('请填写 Git Remote URL（如 http://localhost:8929/root/test）');
     document.getElementById('fRemoteUrl').focus();
     return;
   }
   setFormError('');
+  const existing = editingRepoId ? (state.repos || []).find(r => r.id === editingRepoId) : null;
   const payload = {
     id: editingRepoId || undefined,
-    visibility: document.getElementById('fVisibility').value,
     remoteUrl: remoteUrl || undefined,
-    localPath: localPath || undefined,
+    localPath: existing && existing.localPath ? existing.localPath : undefined,
+    visibility: existing && existing.visibility ? existing.visibility : undefined,
     defaultBranch: document.getElementById('fDefaultBranch').value.trim() || 'main',
     trackedBranches: document.getElementById('fTrackedBranches').value.split(',').map(s => s.trim()).filter(Boolean),
     enabled: document.getElementById('fEnabled').checked,
@@ -1210,7 +1192,6 @@ document.getElementById('btnCloseRepoModal').addEventListener('click', closeRepo
 document.getElementById('btnCancelRepoModal').addEventListener('click', closeRepoModal);
 document.getElementById('btnSubmitRepo').addEventListener('click', submitRepoForm);
 document.getElementById('fRemoteUrl').addEventListener('input', previewRepoIdentity);
-document.getElementById('fLocalPath').addEventListener('input', previewRepoIdentity);
 document.getElementById('btnConfirmCancel').addEventListener('click', closeDeleteConfirm);
 document.getElementById('btnConfirmOk').addEventListener('click', executeDeleteRepo);
 document.getElementById('btnCloseLogModal').addEventListener('click', () => {
