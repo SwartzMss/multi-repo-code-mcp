@@ -351,6 +351,8 @@ export function createApp(deps: AppDependencies): Express {
             : (meta.trackedBranches ?? [meta.defaultBranch ?? "main"])
         );
         const indexedBranches = deps.callGraphStore?.getRepoBranchSummaries(cfg.id) ?? [];
+        const totalSymbols = indexedBranches.reduce((sum, b) => sum + (b.symbolCount || 0), 0);
+        const totalCallEdges = indexedBranches.reduce((sum, b) => sum + (b.callEdgeCount || 0), 0);
 
         return {
           ...cfg,
@@ -358,6 +360,8 @@ export function createApp(deps: AppDependencies): Express {
           synced: meta.exists,
           hasScipIndex: deps.scipStore?.hasIndex(cfg.id) ?? false,
           branchCount: Math.max(gitBranches.length, indexedBranches.length),
+          totalSymbols,
+          totalCallEdges,
           branches: gitBranches.map((b) => ({
             ...b,
             isTracked: trackedSet.has(b.name),
@@ -374,21 +378,88 @@ export function createApp(deps: AppDependencies): Express {
       totalSymbols: 0,
       totalCallEdges: 0,
     };
+    const metricSnap = metrics.getSnapshot();
+    const cacheStats = deps.contentCache?.getStats() ?? { entries: 0, bytes: 0, hits: 0, misses: 0 };
+    const totalDiscoveredBranches = repos.reduce((sum, r) => sum + (r.branchCount || 0), 0);
 
     res.json({
       summary: {
         totalRepos: repos.length,
+        totalDiscoveredBranches,
         totalIndexedBranches: totals.totalBranches,
         totalSymbols: totals.totalSymbols,
         totalCallEdges: totals.totalCallEdges,
         activeJobs: deps.refreshManager?.getActiveJobCount() ?? 0,
         scipIndexedRepos: deps.scipStore?.countIndexedDistinctRepos() ?? 0,
       },
+      analytics: {
+        symbolKinds: deps.callGraphStore?.getSymbolKindStats() ?? [],
+        toolCalls: metricSnap.toolCalls,
+        authSummary: metricSnap.authSummary,
+        authSingleflightCoalesced: deps.authService.getCoalescedCount(),
+        lruCache: cacheStats,
+      },
       schedule: deps.refreshManager?.getScheduleInfo() ?? { intervalMinutes: 0 },
       repos,
       jobs: deps.refreshManager?.getRecentJobs(30) ?? [],
-      audit: deps.audit.getRecent(50),
+      audit: deps.audit.getRecent(100),
     });
+  });
+
+  // Interactive Knowledge Graph / Call Graph API for Admin UI (SQLite WAL backed)
+  app.get("/admin/api/graph", (req: Request, res: Response) => {
+    if (!verifyAdminSecret(req, deps.config.adminToken)) {
+      res.status(401).json({ error: "Invalid admin token" });
+      return;
+    }
+    if (!deps.callGraphStore) {
+      res.status(501).json({ error: "Call graph store not enabled" });
+      return;
+    }
+
+    const repoId = typeof req.query.repo === "string" ? req.query.repo.trim() : "";
+    const repoCfg = repoId ? deps.registry.getConfig(repoId) : undefined;
+    if (!repoId || !repoCfg) {
+      res.status(400).json({ error: "Missing or unknown ?repo=<repo_id>" });
+      return;
+    }
+
+    const indexed = deps.callGraphStore.getRepoBranchSummaries(repoId);
+    const requestedBranch = typeof req.query.branch === "string" ? req.query.branch.trim() : "";
+    const branch =
+      requestedBranch ||
+      indexed.find((b) => b.branch === (repoCfg.defaultBranch ?? "main"))?.branch ||
+      indexed[0]?.branch ||
+      repoCfg.defaultBranch ||
+      "main";
+
+    const mode = req.query.mode === "file" ? "file" : "call";
+    const focusSymbol = typeof req.query.symbol === "string" ? req.query.symbol.trim() : undefined;
+    const rawLimit = typeof req.query.limit === "string" ? Number(req.query.limit) : 60;
+    const maxNodes = Number.isFinite(rawLimit) ? rawLimit : 60;
+
+    const graph = deps.callGraphStore.getBranchGraph(repoId, branch, {
+      focusSymbol,
+      maxNodes,
+      mode,
+    });
+    if (!graph) {
+      res.json({
+        repo: repoId,
+        branch,
+        headSha: "",
+        mode,
+        indexed: false,
+        stats: { totalFiles: 0, totalSymbols: 0, totalEdges: 0, shownNodes: 0, shownEdges: 0 },
+        nodes: [],
+        edges: [],
+        topHubs: [],
+        symbols: [],
+      });
+      return;
+    }
+
+    res.json({ ...graph, indexed: true });
   });
 
   // Real-time SSE stream of refresh job progress for the Admin UI

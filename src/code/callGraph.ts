@@ -66,6 +66,66 @@ const CALL_EXPR_RE = /(?:\b[A-Za-z_]\w*(?:\.|->|::))?([A-Za-z_]\w*)\s*\(/g;
 const JAVA_IMPORT_RE = /^\s*import\s+(?:static\s+)?([\w.*]+)\s*;/;
 const CPP_INCLUDE_RE = /^\s*#\s*include\s*[<"]([^>"]+)[>"]/;
 
+export interface BranchGraphNode {
+  id: string;
+  label: string;
+  qualifiedName: string;
+  kind: string;
+  path: string;
+  line: number;
+  container?: string;
+  signature?: string;
+  dependencies?: string[];
+  inDegree: number;
+  outDegree: number;
+  isFocus?: boolean;
+  isExternal?: boolean;
+}
+
+export interface BranchGraphEdge {
+  source: string;
+  target: string;
+  label?: string;
+  callLine?: number;
+  weight: number;
+  kind: "call" | "file_dep";
+}
+
+export interface BranchGraphResult {
+  repo: string;
+  branch: string;
+  headSha: string;
+  mode: "call" | "file";
+  focusSymbol?: string;
+  stats: {
+    totalFiles: number;
+    totalSymbols: number;
+    totalEdges: number;
+    shownNodes: number;
+    shownEdges: number;
+  };
+  nodes: BranchGraphNode[];
+  edges: BranchGraphEdge[];
+  topHubs: Array<{
+    id: string;
+    name: string;
+    qualifiedName: string;
+    kind: string;
+    path: string;
+    line: number;
+    inDegree: number;
+    outDegree: number;
+  }>;
+  symbols: Array<{
+    id: string;
+    name: string;
+    qualifiedName: string;
+    kind: string;
+    path: string;
+    line: number;
+  }>;
+}
+
 export interface CallGraphQueryResult {
   repo: string;
   branch: string;
@@ -631,6 +691,342 @@ export class CallGraphStore {
       totalBranches: row?.totalBranches ?? 0,
       totalSymbols: row?.totalSymbols ?? 0,
       totalCallEdges: row?.totalCallEdges ?? 0,
+    };
+  }
+
+  getSymbolKindStats(): Array<{ kind: string; count: number }> {
+    const rows = this.db
+      .prepare(
+        `SELECT kind, COUNT(*) AS cnt
+         FROM cg_nodes
+         GROUP BY kind
+         ORDER BY cnt DESC`
+      )
+      .all() as Array<{ kind: string; cnt: number }>;
+    return rows.map((r) => ({ kind: r.kind, count: r.cnt }));
+  }
+
+  /**
+   * Builds a visual knowledge graph payload for a given (repo, branch) directly from SQLite WAL:
+   * - `mode="call"`: function/method/class call-graph (either focused around `focusSymbol` or top-degree hub subgraph)
+   * - `mode="file"`: file/module dependency graph aggregated from cross-file calls
+   */
+  getBranchGraph(
+    repoId: string,
+    branch: string,
+    options: { focusSymbol?: string; maxNodes?: number; mode?: "call" | "file" } = {}
+  ): BranchGraphResult | undefined {
+    const snap = this.getSnapshotSummary(repoId, branch);
+    if (!snap) return undefined;
+
+    const mode = options.mode === "file" ? "file" : "call";
+    const maxNodes = Math.max(10, Math.min(options.maxNodes ?? 60, 120));
+    const focus = options.focusSymbol?.trim() || undefined;
+
+    const allNodes = this.db
+      .prepare(
+        `SELECT node_id, name, qualified_name, kind, path, line, container, signature, dependencies_json
+         FROM cg_nodes
+         WHERE repo_id = ? AND branch = ?`
+      )
+      .all(repoId, branch) as Array<{
+      node_id: string;
+      name: string;
+      qualified_name: string;
+      kind: string;
+      path: string;
+      line: number;
+      container: string | null;
+      signature: string;
+      dependencies_json: string;
+    }>;
+
+    const allEdges = this.db
+      .prepare(
+        `SELECT caller_id, caller_name, caller_path, callee_id, callee_name, callee_path, call_line
+         FROM cg_edges
+         WHERE repo_id = ? AND branch = ?`
+      )
+      .all(repoId, branch) as Array<{
+      caller_id: string;
+      caller_name: string;
+      caller_path: string;
+      callee_id: string | null;
+      callee_name: string;
+      callee_path: string | null;
+      call_line: number;
+    }>;
+
+    const nodeById = new Map(allNodes.map((n) => [n.node_id, n]));
+    const inDeg = new Map<string, number>();
+    const outDeg = new Map<string, number>();
+
+    for (const e of allEdges) {
+      outDeg.set(e.caller_id, (outDeg.get(e.caller_id) ?? 0) + 1);
+      if (e.callee_id) {
+        inDeg.set(e.callee_id, (inDeg.get(e.callee_id) ?? 0) + 1);
+      }
+    }
+
+    const topHubs = allNodes
+      .filter((n) => n.kind === "method" || n.kind === "function" || n.kind === "class")
+      .map((n) => ({
+        id: n.node_id,
+        name: n.name,
+        qualifiedName: n.qualified_name,
+        kind: n.kind,
+        path: n.path,
+        line: n.line,
+        inDegree: inDeg.get(n.node_id) ?? 0,
+        outDegree: outDeg.get(n.node_id) ?? 0,
+      }))
+      .sort((a, b) => b.inDegree + b.outDegree - (a.inDegree + a.outDegree) || a.name.localeCompare(b.name))
+      .slice(0, 18);
+
+    const symbolsList = allNodes
+      .slice(0, 250)
+      .map((n) => ({
+        id: n.node_id,
+        name: n.name,
+        qualifiedName: n.qualified_name,
+        kind: n.kind,
+        path: n.path,
+        line: n.line,
+      }));
+
+    if (mode === "file") {
+      const fileEdgeCounts = new Map<string, { source: string; target: string; weight: number }>();
+      const fileSymbols = new Map<string, number>();
+      const fileIn = new Map<string, number>();
+      const fileOut = new Map<string, number>();
+
+      for (const n of allNodes) {
+        fileSymbols.set(n.path, (fileSymbols.get(n.path) ?? 0) + 1);
+      }
+      for (const e of allEdges) {
+        if (!e.callee_path || e.callee_path === e.caller_path) continue;
+        const key = `${e.caller_path}\0${e.callee_path}`;
+        const existing = fileEdgeCounts.get(key);
+        if (existing) existing.weight += 1;
+        else fileEdgeCounts.set(key, { source: e.caller_path, target: e.callee_path, weight: 1 });
+        fileOut.set(e.caller_path, (fileOut.get(e.caller_path) ?? 0) + 1);
+        fileIn.set(e.callee_path, (fileIn.get(e.callee_path) ?? 0) + 1);
+      }
+
+      const filePaths = [...fileSymbols.keys()]
+        .sort(
+          (a, b) =>
+            (fileIn.get(b) ?? 0) + (fileOut.get(b) ?? 0) - ((fileIn.get(a) ?? 0) + (fileOut.get(a) ?? 0)) ||
+            (fileSymbols.get(b) ?? 0) - (fileSymbols.get(a) ?? 0)
+        )
+        .slice(0, maxNodes);
+      const keepFiles = new Set(filePaths);
+
+      const nodes: BranchGraphNode[] = filePaths.map((fp) => ({
+        id: fp,
+        label: path.posix.basename(fp),
+        qualifiedName: fp,
+        kind: "file",
+        path: fp,
+        line: 1,
+        signature: `${fileSymbols.get(fp) ?? 0} 个符号`,
+        inDegree: fileIn.get(fp) ?? 0,
+        outDegree: fileOut.get(fp) ?? 0,
+      }));
+
+      const edges: BranchGraphEdge[] = [...fileEdgeCounts.values()]
+        .filter((e) => keepFiles.has(e.source) && keepFiles.has(e.target))
+        .map((e) => ({
+          source: e.source,
+          target: e.target,
+          weight: e.weight,
+          label: `${e.weight} 次调用`,
+          kind: "file_dep",
+        }));
+
+      return {
+        repo: repoId,
+        branch,
+        headSha: snap.headSha,
+        mode,
+        focusSymbol: focus,
+        stats: {
+          totalFiles: snap.fileCount,
+          totalSymbols: snap.symbolCount,
+          totalEdges: snap.callEdgeCount,
+          shownNodes: nodes.length,
+          shownEdges: edges.length,
+        },
+        nodes,
+        edges,
+        topHubs,
+        symbols: symbolsList,
+      };
+    }
+
+    // Call-graph mode
+    const selectedIds = new Set<string>();
+    const focusIds = new Set<string>();
+    const externalNodes = new Map<string, BranchGraphNode>();
+    const edgeAgg = new Map<string, BranchGraphEdge>();
+
+    const addEdge = (src: string, dst: string, callLine: number) => {
+      if (src === dst) return;
+      const key = `${src}\0${dst}`;
+      const existing = edgeAgg.get(key);
+      if (existing) {
+        existing.weight += 1;
+      } else {
+        edgeAgg.set(key, { source: src, target: dst, callLine, weight: 1, kind: "call" });
+      }
+    };
+
+    if (focus) {
+      const q = focus.toLowerCase();
+      for (const n of allNodes) {
+        if (
+          n.node_id === focus ||
+          n.name.toLowerCase() === q ||
+          n.qualified_name.toLowerCase() === q ||
+          n.qualified_name.toLowerCase().endsWith(`.${q}`) ||
+          n.qualified_name.toLowerCase().endsWith(`::${q}`) ||
+          n.name.toLowerCase().includes(q)
+        ) {
+          focusIds.add(n.node_id);
+          selectedIds.add(n.node_id);
+          if (focusIds.size >= 8) break;
+        }
+      }
+
+      for (const e of allEdges) {
+        if (selectedIds.size + externalNodes.size >= maxNodes) break;
+        const isCallerFocus = focusIds.has(e.caller_id);
+        const isCalleeFocus = Boolean(e.callee_id && focusIds.has(e.callee_id));
+
+        if (isCallerFocus) {
+          if (e.callee_id && nodeById.has(e.callee_id)) {
+            selectedIds.add(e.callee_id);
+            addEdge(e.caller_id, e.callee_id, e.call_line);
+          } else {
+            const extId = `ext:${e.callee_name}`;
+            if (!externalNodes.has(extId) && externalNodes.size < 18) {
+              externalNodes.set(extId, {
+                id: extId,
+                label: e.callee_name,
+                qualifiedName: `${e.callee_name} (外部/未解析调用)`,
+                kind: "external",
+                path: e.caller_path,
+                line: e.call_line,
+                inDegree: 1,
+                outDegree: 0,
+                isExternal: true,
+              });
+            }
+            if (externalNodes.has(extId)) {
+              const ext = externalNodes.get(extId)!;
+              ext.inDegree += 1;
+              addEdge(e.caller_id, extId, e.call_line);
+            }
+          }
+        } else if (isCalleeFocus && e.callee_id) {
+          selectedIds.add(e.caller_id);
+          addEdge(e.caller_id, e.callee_id, e.call_line);
+        }
+      }
+    } else {
+      // Overview subgraph: pick top-degree nodes + their connected partners
+      const ranked = [...allNodes].sort((a, b) => {
+        const da = (inDeg.get(a.node_id) ?? 0) + (outDeg.get(a.node_id) ?? 0);
+        const db = (inDeg.get(b.node_id) ?? 0) + (outDeg.get(b.node_id) ?? 0);
+        return db - da || a.name.localeCompare(b.name);
+      });
+
+      for (const n of ranked) {
+        if (selectedIds.size >= maxNodes) break;
+        selectedIds.add(n.node_id);
+      }
+
+      for (const e of allEdges) {
+        if (selectedIds.has(e.caller_id) && e.callee_id && selectedIds.has(e.callee_id)) {
+          addEdge(e.caller_id, e.callee_id, e.call_line);
+        }
+      }
+
+      // If internal resolved edges are sparse (e.g. small service calling external SDKs), include top external calls
+      if (edgeAgg.size < 8) {
+        for (const e of allEdges) {
+          if (!selectedIds.has(e.caller_id)) continue;
+          if (e.callee_id && selectedIds.has(e.callee_id)) continue;
+          const extId = `ext:${e.callee_name}`;
+          if (!externalNodes.has(extId) && selectedIds.size + externalNodes.size < maxNodes && externalNodes.size < 16) {
+            externalNodes.set(extId, {
+              id: extId,
+              label: e.callee_name,
+              qualifiedName: `${e.callee_name} (外部/未解析调用)`,
+              kind: "external",
+              path: e.caller_path,
+              line: e.call_line,
+              inDegree: 0,
+              outDegree: 0,
+              isExternal: true,
+            });
+          }
+          if (externalNodes.has(extId)) {
+            externalNodes.get(extId)!.inDegree += 1;
+            addEdge(e.caller_id, extId, e.call_line);
+          }
+        }
+      }
+    }
+
+    const nodes: BranchGraphNode[] = [];
+    for (const id of selectedIds) {
+      const n = nodeById.get(id);
+      if (!n) continue;
+      let deps: string[] = [];
+      try {
+        deps = JSON.parse(n.dependencies_json) as string[];
+      } catch {
+        deps = [];
+      }
+      nodes.push({
+        id: n.node_id,
+        label: n.name,
+        qualifiedName: n.qualified_name,
+        kind: n.kind,
+        path: n.path,
+        line: n.line,
+        container: n.container ?? undefined,
+        signature: n.signature,
+        dependencies: deps.slice(0, 20),
+        inDegree: inDeg.get(n.node_id) ?? 0,
+        outDegree: outDeg.get(n.node_id) ?? 0,
+        isFocus: focusIds.has(n.node_id),
+      });
+    }
+    for (const ext of externalNodes.values()) {
+      nodes.push(ext);
+    }
+
+    const edges = [...edgeAgg.values()].slice(0, 240);
+
+    return {
+      repo: repoId,
+      branch,
+      headSha: snap.headSha,
+      mode,
+      focusSymbol: focus,
+      stats: {
+        totalFiles: snap.fileCount,
+        totalSymbols: snap.symbolCount,
+        totalEdges: snap.callEdgeCount,
+        shownNodes: nodes.length,
+        shownEdges: edges.length,
+      },
+      nodes,
+      edges,
+      topHubs,
+      symbols: symbolsList,
     };
   }
 

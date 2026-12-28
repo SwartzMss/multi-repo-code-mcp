@@ -20,6 +20,43 @@ export class MetricsRegistry {
     this.authDecisions.set(key, (this.authDecisions.get(key) ?? 0) + 1);
   }
 
+  getSnapshot(): {
+    toolCalls: Array<{ tool: string; ok: number; error: number; avgMs: number }>;
+    authSummary: { ok: number; unauthorized: number; rateLimited: number };
+  } {
+    const byTool = new Map<string, { ok: number; error: number }>();
+    for (const [key, value] of this.toolCalls.entries()) {
+      const [tool, status] = key.split("\0");
+      const entry = byTool.get(tool) ?? { ok: 0, error: 0 };
+      if (status === "ok") entry.ok += value;
+      else entry.error += value;
+      byTool.set(tool, entry);
+    }
+
+    const toolCalls = [...byTool.entries()]
+      .map(([tool, counts]) => {
+        const cnt = this.toolDurationCount.get(tool) ?? 0;
+        const sum = this.toolDurationSum.get(tool) ?? 0;
+        return {
+          tool,
+          ok: counts.ok,
+          error: counts.error,
+          avgMs: cnt > 0 ? Math.round(sum / cnt) : 0,
+        };
+      })
+      .sort((a, b) => b.ok + b.error - (a.ok + a.error));
+
+    const authSummary = { ok: 0, unauthorized: 0, rateLimited: 0 };
+    for (const [key, value] of this.authDecisions.entries()) {
+      const [, result] = key.split("\0");
+      if (result === "ok") authSummary.ok += value;
+      else if (result === "unauthorized") authSummary.unauthorized += value;
+      else if (result === "rate_limited") authSummary.rateLimited += value;
+    }
+
+    return { toolCalls, authSummary };
+  }
+
   renderPrometheus(gauges: {
     configuredRepos: number;
     scipIndexedRepos: number;

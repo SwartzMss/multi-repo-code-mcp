@@ -37,6 +37,11 @@ describe("Code review security & edge-case regressions", () => {
     expect(html).not.toContain('id="fId"');
     expect(html).not.toContain('id="fVisibility"');
     expect(html).not.toContain('id="fLocalPath"');
+    // Ensure 4 distinct workspace views exist
+    expect(html).toContain('id="view-overview"');
+    expect(html).toContain('id="view-repos"');
+    expect(html).toContain('id="view-graph"');
+    expect(html).toContain('id="view-audit"');
   });
 
   it("auto-syncs repository visibility from GitLab and GitHub APIs", async () => {

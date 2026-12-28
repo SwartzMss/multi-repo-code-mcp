@@ -1,7 +1,9 @@
 /**
- * Self-contained Admin Web Console implementing the Stitch DESIGN.md Clean Light Theme
- * with Option 1's left-rail workbench layout, pure inline CSS + inline SVG icons
- * (zero external CDN dependencies — works 100% offline in enterprise intranets).
+ * Self-contained 4-view Admin Workbench (Clean Light Theme, zero external CDN dependencies):
+ *  1. 总览大盘 (overview): 6 KPIs + Repo Knowledge Bar Chart + Coverage Donuts + Symbol Breakdown + Concurrency Health
+ *  2. 仓库与分支 (repos): Dedicated multi-branch repo catalog, live SSE progress, one-click Jump to Knowledge Graph
+ *  3. 代码知识图谱 (graph): Interactive force-directed Call Graph & File Dependency Graph (pan/zoom/drag/inspect/focus)
+ *  4. MCP 权限审计 (audit): Dedicated security audit analytics, tool distribution & filterable request logs
  * Served at GET /admin.
  */
 export function renderAdminUiHtml(requiresAdminToken: boolean): string {
@@ -13,7 +15,6 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
   <title>Code MCP 管理台 · 研发知识工作台</title>
   <style>
     :root {
-      /* Stitch DESIGN.md — Clean Light Developer Console tokens */
       --surface: #F6F7FB;
       --surface-card: #FFFFFF;
       --surface-low: #FAFBFD;
@@ -29,6 +30,10 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
       --primary-hover: #1D4ED8;
       --primary-soft: #EFF6FF;
       --primary-border: #BFDBFE;
+      --indigo: #4F46E5;
+      --indigo-soft: #EEF2FF;
+      --teal: #0D9488;
+      --teal-soft: #F0FDFA;
       --on-primary: #FFFFFF;
       --success: #15803D;
       --success-bg: #DCFCE7;
@@ -42,7 +47,6 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
       --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
       --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.03);
       --shadow-modal: 0 20px 50px rgba(15, 23, 42, 0.18);
-      --font-headline: "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       --font-body: "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       --radius-xs: 5px;
@@ -62,12 +66,7 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
       line-height: 20px;
       -webkit-font-smoothing: antialiased;
     }
-    button {
-      appearance: none;
-      -webkit-appearance: none;
-      font-family: inherit;
-      color: inherit;
-    }
+    button { appearance: none; -webkit-appearance: none; font-family: inherit; color: inherit; }
     ::selection { background: #DBEAFE; color: #1E3A8A; }
     a { color: var(--primary); text-decoration: none; }
     a:hover { text-decoration: underline; }
@@ -75,11 +74,11 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
     .mono { font-family: var(--font-mono); }
     .tabular { font-variant-numeric: tabular-nums; }
 
-    /* Shell layout: Left Rail + Main Workspace */
+    /* Shell Layout */
     .shell { min-height: 100vh; width: 100%; display: flex; background: var(--surface); }
 
     .rail {
-      width: 216px;
+      width: 224px;
       flex-shrink: 0;
       background: var(--surface-card);
       border-right: 1px solid var(--border);
@@ -98,13 +97,17 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
       display: flex; align-items: center; justify-content: center; flex-shrink: 0;
       box-shadow: 0 2px 6px rgba(37, 99, 235, 0.28);
     }
-    .brand-title { font-family: var(--font-headline); font-size: 15px; font-weight: 700; line-height: 20px; color: var(--text); }
+    .brand-title { font-size: 15px; font-weight: 700; line-height: 20px; color: var(--text); }
     .brand-sub { font-size: 11px; color: var(--text-muted); line-height: 14px; margin-top: 2px; }
 
-    .nav { display: flex; flex-direction: column; gap: 3px; }
+    .nav-section-label {
+      font-size: 11px; font-weight: 600; color: var(--text-muted);
+      padding: 4px 10px 6px; letter-spacing: 0.04em;
+    }
+    .nav { display: flex; flex-direction: column; gap: 4px; }
     .nav-item {
       display: flex; align-items: center; gap: 10px;
-      padding: 8px 10px; border-radius: var(--radius-sm);
+      padding: 9px 10px; border-radius: var(--radius-sm);
       color: var(--text-secondary); font-size: 13px; font-weight: 500;
       cursor: pointer; border: 1px solid transparent; background: transparent;
       width: 100%; text-align: left; transition: background var(--t-fast), color var(--t-fast);
@@ -114,13 +117,13 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
       background: var(--surface-active); color: var(--primary);
       font-weight: 600; border-color: var(--primary-border);
     }
-    .nav-badge {
+    .nav-count {
       margin-left: auto; font-family: var(--font-mono); font-size: 11px; font-weight: 600;
       padding: 1px 6px; border-radius: 9999px;
-      background: var(--primary); color: var(--on-primary);
+      background: var(--surface-subtle); color: var(--text-muted);
       font-variant-numeric: tabular-nums;
     }
-    .nav-badge.subtle { background: var(--surface-subtle); color: var(--text-muted); }
+    .nav-item.active .nav-count { background: var(--primary); color: var(--on-primary); }
 
     .engine-card {
       padding: 12px; border-radius: var(--radius-md);
@@ -141,30 +144,24 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
       padding: 20px 26px 36px;
     }
 
-    /* Top Header Bar (clean, zero redundant schedule chrome) */
     .topbar {
       display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
       gap: 12px; padding-bottom: 14px; border-bottom: 1px solid var(--border);
     }
     .topbar-left { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
-    .page-title {
-      margin: 0; font-family: var(--font-headline); font-size: 21px; font-weight: 700;
-      line-height: 28px; letter-spacing: -0.02em; color: var(--text);
-    }
+    .page-title { margin: 0; font-size: 20px; font-weight: 700; line-height: 28px; letter-spacing: -0.02em; color: var(--text); }
+    .page-desc { font-size: 12px; color: var(--text-muted); }
     .sse-pill {
       display: inline-flex; align-items: center; gap: 6px;
       padding: 3px 10px; border-radius: 9999px;
       background: var(--success-bg); border: 1px solid var(--success-border);
       color: var(--success); font-size: 12px; font-weight: 500;
     }
-    .sse-pill.offline {
-      background: var(--warning-bg); border-color: var(--warning-border); color: var(--warning);
-    }
+    .sse-pill.offline { background: var(--warning-bg); border-color: var(--warning-border); color: var(--warning); }
     .sse-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
-
     .topbar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 
-    /* Explicit high-contrast button system */
+    /* Buttons */
     .btn {
       display: inline-flex; align-items: center; justify-content: center; gap: 6px;
       padding: 7px 13px; border-radius: var(--radius-sm);
@@ -182,30 +179,28 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
       box-shadow: 0 1px 2px rgba(37, 99, 235, 0.25);
     }
     .btn-primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); color: var(--on-primary); }
-
     .btn-xs {
       display: inline-flex; align-items: center; justify-content: center; gap: 4px;
       padding: 4px 10px; font-size: 12px; font-weight: 500; line-height: 16px;
       border-radius: var(--radius-xs);
       background: var(--surface-card); color: var(--text);
-      border: 1px solid var(--border-strong);
-      cursor: pointer;
+      border: 1px solid var(--border-strong); cursor: pointer;
       transition: background var(--t-fast), border-color var(--t-fast), color var(--t-fast);
       white-space: nowrap;
     }
     .btn-xs:hover { background: var(--surface-subtle); border-color: var(--primary); color: var(--primary); }
+    .btn-xs.accent {
+      background: var(--primary-soft); color: var(--primary); border-color: var(--primary-border); font-weight: 600;
+    }
+    .btn-xs.accent:hover { background: var(--primary); color: #FFFFFF; border-color: var(--primary); }
     .btn-xs.subtle { color: var(--text-secondary); }
     .btn-xs.subtle:hover { color: var(--text); border-color: #9CA3AF; }
-    .btn-xs.danger {
-      background: var(--surface-card); color: var(--error); border-color: var(--error-border);
-    }
+    .btn-xs.danger { background: var(--surface-card); color: var(--error); border-color: var(--error-border); }
     .btn-xs.danger:hover { background: var(--error-bg); border-color: var(--error); color: var(--error); }
-
-    .btn-link {
-      background: transparent; border: none; padding: 0; color: var(--primary);
-      font-size: 12px; font-weight: 500; cursor: pointer;
+    .btn-danger-solid {
+      background: var(--error); border-color: var(--error); color: #FFFFFF; font-weight: 600; padding: 7px 14px;
     }
-    .btn-link:hover { text-decoration: underline; }
+    .btn-danger-solid:hover { background: #991B1B; border-color: #991B1B; color: #FFFFFF; }
 
     /* Auth Bar */
     .auth-bar {
@@ -215,18 +210,21 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
       color: var(--warning); font-size: 12px; font-weight: 500;
     }
 
-    /* 6 Core Metrics Strip */
-    .metrics-grid {
-      display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px;
-    }
-    @media (max-width: 1180px) { .metrics-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-    @media (max-width: 720px) { .metrics-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .rail { display: none; } }
+    /* Views */
+    .view-pane { display: flex; flex-direction: column; gap: 18px; }
 
+    /* KPI Strip */
+    .metrics-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; }
+    .metrics-grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+    @media (max-width: 1180px) { .metrics-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+    @media (max-width: 760px) {
+      .metrics-grid, .metrics-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .rail { display: none; }
+    }
     .metric-card {
       background: var(--surface-card); border: 1px solid var(--border);
       border-radius: var(--radius-md); padding: 14px 16px;
-      box-shadow: var(--shadow-xs);
-      display: flex; flex-direction: column; gap: 6px;
+      box-shadow: var(--shadow-xs); display: flex; flex-direction: column; gap: 6px;
     }
     .metric-label { font-size: 12px; font-weight: 500; color: var(--text-muted); line-height: 16px; }
     .metric-row { display: flex; align-items: baseline; gap: 8px; }
@@ -237,46 +235,95 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
     }
     .metric-val.primary { color: var(--primary); }
     .metric-val.success { color: var(--success); }
+    .metric-val.error { color: var(--error); }
     .metric-sub { font-size: 11px; color: var(--primary); font-weight: 600; }
 
-    /* Surface Cards & Tables */
+    /* Panels & Charts Grid */
     .panel {
       background: var(--surface-card); border: 1px solid var(--border);
       border-radius: var(--radius-md); box-shadow: var(--shadow-sm);
       display: flex; flex-direction: column; overflow: hidden;
     }
+    .panel-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 12px 16px; border-bottom: 1px solid var(--border);
+    }
+    .panel-title { margin: 0; font-size: 14px; font-weight: 600; color: var(--text); }
+    .panel-caption { font-size: 11px; color: var(--text-muted); }
+    .panel-body { padding: 16px; }
+
+    .charts-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+    @media (max-width: 1080px) { .charts-grid { grid-template-columns: 1fr; } }
+
+    /* Overview Bar Chart & Donut Charts */
+    .bar-list { display: flex; flex-direction: column; gap: 11px; }
+    .bar-item {
+      display: flex; flex-direction: column; gap: 4px;
+      padding: 6px 8px; border-radius: var(--radius-sm);
+      cursor: pointer; transition: background var(--t-fast);
+    }
+    .bar-item:hover { background: var(--surface-low); }
+    .bar-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+    .bar-name { font-family: var(--font-mono); font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .bar-nums { font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); white-space: nowrap; }
+    .bar-track { height: 8px; background: var(--surface-subtle); border-radius: 9999px; overflow: hidden; display: flex; gap: 2px; }
+    .bar-seg-sym { background: var(--primary); height: 100%; border-radius: 9999px; transition: width 260ms ease-out; }
+    .bar-seg-edge { background: #10B981; height: 100%; border-radius: 9999px; transition: width 260ms ease-out; }
+
+    .donut-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: center; }
+    .donut-box { display: flex; align-items: center; gap: 14px; }
+    .donut-svg { width: 92px; height: 92px; flex-shrink: 0; }
+    .donut-legend { display: flex; flex-direction: column; gap: 5px; font-size: 12px; }
+    .legend-row { display: flex; align-items: center; gap: 6px; color: var(--text-secondary); }
+    .legend-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+
+    .kind-bar-row { display: flex; align-items: center; gap: 10px; font-size: 12px; }
+    .kind-label { width: 78px; font-family: var(--font-mono); color: var(--text-secondary); font-weight: 500; }
+    .kind-track { flex: 1; height: 9px; background: var(--surface-subtle); border-radius: 9999px; overflow: hidden; }
+    .kind-fill { height: 100%; border-radius: 9999px; }
+    .kind-val { width: 72px; text-align: right; font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); }
+
+    .health-kv-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
+    .health-kv {
+      padding: 10px 12px; border-radius: var(--radius-sm);
+      background: var(--surface-low); border: 1px solid var(--border);
+    }
+    .health-k { font-size: 11px; color: var(--text-muted); }
+    .health-v { font-family: var(--font-mono); font-size: 15px; font-weight: 700; color: var(--text); margin-top: 2px; }
+
+    /* Inputs & Tables */
     .toolbar {
       display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
       gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--border);
       background: var(--surface-card);
     }
     .toolbar-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex: 1; min-width: 0; }
-
-    .search-wrap { position: relative; width: 280px; max-width: 100%; }
-    .search-icon {
-      position: absolute; left: 10px; top: 50%; transform: translateY(-50%);
-      color: var(--text-muted); pointer-events: none;
-    }
+    .search-wrap { position: relative; width: 260px; max-width: 100%; }
+    .search-icon { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: var(--text-muted); pointer-events: none; }
     .input, .select {
       background: var(--surface-card); color: var(--text);
       border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
       padding: 6px 10px; font-family: var(--font-body); font-size: 12px; line-height: 18px;
       transition: border-color var(--t-fast), box-shadow var(--t-fast);
     }
-    .input:focus, .select:focus {
-      outline: none; border-color: var(--primary);
-      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
-    }
+    .input:focus, .select:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12); }
     .input.with-icon { width: 100%; padding-left: 32px; }
     .input::placeholder { color: #9CA3AF; }
+
+    .toggle-pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 5px 11px; border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong); background: var(--surface-card);
+      color: var(--text-secondary); font-size: 12px; font-weight: 500; cursor: pointer;
+    }
+    .toggle-pill.active {
+      background: var(--primary-soft); border-color: var(--primary-border); color: var(--primary); font-weight: 600;
+    }
 
     .table-wrap { overflow-x: auto; }
     table { width: 100%; border-collapse: collapse; text-align: left; }
     thead tr { background: var(--surface-low); border-bottom: 1px solid var(--border); }
-    th {
-      padding: 9px 16px; font-size: 12px; font-weight: 600;
-      color: var(--text-secondary); white-space: nowrap;
-    }
+    th { padding: 9px 16px; font-size: 12px; font-weight: 600; color: var(--text-secondary); white-space: nowrap; }
     td { padding: 12px 16px; border-bottom: 1px solid var(--border); vertical-align: top; color: var(--text); }
     tbody tr:last-child td { border-bottom: none; }
     tr.repo-row { transition: background var(--t-fast); }
@@ -297,42 +344,25 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
     }
     .disabled-chip {
       padding: 1px 7px; border-radius: var(--radius-xs);
-      background: var(--error-bg); color: var(--error);
-      font-size: 11px; font-weight: 600;
+      background: var(--error-bg); color: var(--error); font-size: 11px; font-weight: 600;
     }
-    .wiki-link {
-      display: inline-flex; align-items: center; gap: 3px;
-      font-size: 12px; color: var(--primary); font-weight: 500;
-    }
-    .repo-desc { font-size: 12px; color: var(--text-muted); margin-top: 4px; }
-
-    /* Branch toggle cell */
     .branch-toggle {
       display: inline-flex; align-items: center; gap: 6px;
       background: var(--surface-subtle); border: 1px solid var(--border);
       padding: 4px 9px; border-radius: var(--radius-xs);
-      color: var(--text); cursor: pointer;
-      font-size: 12px; font-weight: 500;
-      transition: background var(--t-fast), border-color var(--t-fast), color var(--t-fast);
+      color: var(--text); cursor: pointer; font-size: 12px; font-weight: 500;
     }
     .branch-toggle:hover { background: var(--primary-soft); border-color: var(--primary-border); color: var(--primary); }
     .branch-preview { font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); margin-top: 5px; }
 
-    /* Progress bar cell */
-    .prog-col { min-width: 240px; width: 270px; }
+    .prog-col { min-width: 220px; width: 250px; }
     .prog-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 5px; font-size: 12px; }
     .status-active { color: var(--primary); font-weight: 600; }
     .status-done { color: var(--success); font-weight: 600; }
     .status-err { color: var(--error); font-weight: 600; }
     .status-idle { color: var(--text-muted); font-weight: 500; }
-    .prog-track {
-      width: 100%; height: 6px; border-radius: 9999px;
-      background: #E5E7EB; overflow: hidden;
-    }
-    .prog-fill {
-      height: 100%; border-radius: 9999px; background: var(--primary);
-      transition: width 260ms ease-out;
-    }
+    .prog-track { width: 100%; height: 6px; border-radius: 9999px; background: #E5E7EB; overflow: hidden; }
+    .prog-fill { height: 100%; border-radius: 9999px; background: var(--primary); transition: width 260ms ease-out; }
     .prog-fill.done { background: #22C55E; }
     .prog-fill.err { background: #EF4444; }
     .prog-step { font-size: 11px; color: var(--text-muted); margin-top: 5px; word-break: break-word; }
@@ -341,7 +371,6 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
     .actions-cell { text-align: right; white-space: nowrap; }
     .actions-group { display: inline-flex; align-items: center; gap: 6px; }
 
-    /* Expanded Recessed Branch Sub-table */
     tr.subtable-row { background: var(--surface-low); }
     tr.subtable-row > td { padding: 12px 20px; border-bottom: 1px solid var(--border); }
     .subtable-frame {
@@ -350,7 +379,7 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
     }
     .subtable-frame thead tr { background: var(--surface-subtle); }
     .subtable-frame th { padding: 7px 12px; font-size: 11px; }
-    .subtable-frame td { padding: 8px 12px; font-size: 12px; }
+    .subtable-frame td { padding: 8px 12px; font-size: 12px; vertical-align: middle; }
     .pill-default {
       padding: 1px 6px; border-radius: var(--radius-xs);
       background: var(--success-bg); border: 1px solid var(--success-border);
@@ -367,25 +396,115 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
       color: var(--primary); font-family: var(--font-mono); font-size: 11px; font-weight: 500;
     }
 
-    /* Bottom Audit Panel (full width) */
-    .panel-head {
-      display: flex; align-items: center; justify-content: space-between;
-      padding: 11px 16px; border-bottom: 1px solid var(--border);
+    /* Knowledge Graph Workbench (Tab 3) */
+    .seg-group {
+      display: inline-flex; border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+      overflow: hidden; background: var(--surface-subtle);
     }
-    .panel-title { margin: 0; font-family: var(--font-headline); font-size: 14px; font-weight: 600; color: var(--text); }
-    .panel-caption { font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); }
-    .compact-table th { padding: 7px 14px; font-size: 11px; }
-    .compact-table td { padding: 9px 14px; font-size: 12px; }
-    .audit-ok {
-      padding: 2px 7px; border-radius: var(--radius-xs);
-      background: var(--success-bg); color: var(--success); font-size: 11px; font-weight: 600;
+    .seg-btn {
+      padding: 5px 11px; font-size: 12px; font-weight: 500; border: none;
+      background: transparent; color: var(--text-secondary); cursor: pointer;
     }
-    .audit-deny {
-      padding: 2px 7px; border-radius: var(--radius-xs);
-      background: var(--error-bg); color: var(--error); font-size: 11px; font-weight: 600;
+    .seg-btn.active { background: var(--surface-card); color: var(--primary); font-weight: 600; box-shadow: var(--shadow-xs); }
+
+    .graph-workspace {
+      display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px;
+      align-items: stretch;
+    }
+    @media (max-width: 1100px) { .graph-workspace { grid-template-columns: 1fr; } }
+
+    .graph-stage {
+      position: relative; min-height: 580px; height: calc(100vh - 250px);
+      background-color: #FCFDFE;
+      background-image: radial-gradient(#DCE2EE 1px, transparent 1px);
+      background-size: 18px 18px;
+      border: 1px solid var(--border); border-radius: var(--radius-md);
+      box-shadow: var(--shadow-sm); overflow: hidden;
+      user-select: none;
+    }
+    .graph-svg { width: 100%; height: 100%; display: block; cursor: grab; }
+    .graph-svg.dragging { cursor: grabbing; }
+    .graph-controls {
+      position: absolute; left: 14px; bottom: 14px;
+      display: flex; align-items: center; gap: 6px;
+      background: rgba(255, 255, 255, 0.94); border: 1px solid var(--border);
+      padding: 5px 7px; border-radius: var(--radius-sm); box-shadow: var(--shadow-sm);
+    }
+    .graph-legend {
+      position: absolute; right: 14px; bottom: 14px;
+      display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+      background: rgba(255, 255, 255, 0.94); border: 1px solid var(--border);
+      padding: 6px 12px; border-radius: var(--radius-sm); box-shadow: var(--shadow-sm);
+      font-size: 11px; color: var(--text-secondary);
+    }
+    .graph-stats-pill {
+      position: absolute; left: 14px; top: 14px;
+      background: rgba(255, 255, 255, 0.94); border: 1px solid var(--border);
+      padding: 5px 10px; border-radius: var(--radius-sm); box-shadow: var(--shadow-xs);
+      font-family: var(--font-mono); font-size: 11px; color: var(--text-secondary);
+    }
+    .graph-empty {
+      position: absolute; inset: 0; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; gap: 10px;
+      color: var(--text-muted); text-align: center; padding: 24px;
+      background: rgba(252, 253, 254, 0.85);
     }
 
-    /* Modals */
+    .inspector {
+      display: flex; flex-direction: column;
+      min-height: 580px; height: calc(100vh - 250px);
+      background: var(--surface-card); border: 1px solid var(--border);
+      border-radius: var(--radius-md); box-shadow: var(--shadow-sm); overflow: hidden;
+    }
+    .inspector-tabs {
+      display: flex; border-bottom: 1px solid var(--border); background: var(--surface-low);
+    }
+    .inspector-tab {
+      flex: 1; padding: 10px 8px; font-size: 12px; font-weight: 500;
+      border: none; border-bottom: 2px solid transparent; background: transparent;
+      color: var(--text-secondary); cursor: pointer;
+    }
+    .inspector-tab.active {
+      color: var(--primary); font-weight: 600; border-bottom-color: var(--primary); background: var(--surface-card);
+    }
+    .inspector-body { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+
+    .node-card-title { font-family: var(--font-mono); font-size: 14px; font-weight: 700; color: var(--text); word-break: break-all; }
+    .node-sig {
+      font-family: var(--font-mono); font-size: 11px; line-height: 17px;
+      background: var(--surface-low); border: 1px solid var(--border);
+      border-radius: var(--radius-xs); padding: 8px 10px; color: var(--text-secondary);
+      word-break: break-all;
+    }
+    .rel-section-title { font-size: 11px; font-weight: 600; color: var(--text-muted); margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.03em; }
+    .rel-list { display: flex; flex-direction: column; gap: 5px; }
+    .rel-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 7px 9px; border-radius: var(--radius-xs);
+      border: 1px solid var(--border); background: var(--surface-card);
+      cursor: pointer; text-align: left; width: 100%;
+      transition: background var(--t-fast), border-color var(--t-fast);
+    }
+    .rel-item:hover { background: var(--primary-soft); border-color: var(--primary-border); }
+    .rel-name { font-family: var(--font-mono); font-size: 12px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .rel-meta { font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); white-space: nowrap; }
+
+    .kind-badge {
+      display: inline-block; padding: 1px 7px; border-radius: var(--radius-xs);
+      font-family: var(--font-mono); font-size: 11px; font-weight: 600;
+    }
+    .kind-class, .kind-interface { background: var(--indigo-soft); color: var(--indigo); }
+    .kind-method, .kind-function { background: var(--primary-soft); color: var(--primary); }
+    .kind-struct, .kind-enum, .kind-namespace { background: var(--teal-soft); color: var(--teal); }
+    .kind-file { background: var(--success-bg); color: var(--success); }
+    .kind-external { background: var(--surface-subtle); color: var(--text-muted); }
+
+    /* Audit */
+    .audit-ok { padding: 2px 7px; border-radius: var(--radius-xs); background: var(--success-bg); color: var(--success); font-size: 11px; font-weight: 600; }
+    .audit-deny { padding: 2px 7px; border-radius: var(--radius-xs); background: var(--error-bg); color: var(--error); font-size: 11px; font-weight: 600; }
+    .empty-cell { text-align: center; color: var(--text-muted); padding: 28px 14px !important; }
+
+    /* Modals & Toasts */
     .modal-backdrop {
       position: fixed; inset: 0; background: rgba(15, 23, 42, 0.45);
       display: none; align-items: center; justify-content: center; z-index: 60;
@@ -393,15 +512,16 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
     }
     .modal-backdrop.open { display: flex; }
     .modal {
-      width: 580px; max-width: 100%; max-height: 90vh; overflow-y: auto;
+      width: 560px; max-width: 100%; max-height: 90vh; overflow-y: auto;
       background: var(--surface-card); border: 1px solid var(--border);
       border-radius: var(--radius-lg); padding: 22px; box-shadow: var(--shadow-modal);
     }
+    .modal-sm { width: 440px; }
     .modal-head {
       display: flex; align-items: center; justify-content: space-between;
       padding-bottom: 12px; border-bottom: 1px solid var(--border); margin-bottom: 16px;
     }
-    .modal-title { margin: 0; font-family: var(--font-headline); font-size: 16px; font-weight: 700; color: var(--text); }
+    .modal-title { margin: 0; font-size: 16px; font-weight: 700; color: var(--text); }
     .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
     .form-grid .full { grid-column: 1 / -1; }
     .field label { display: block; font-size: 12px; color: var(--text-secondary); margin-bottom: 5px; font-weight: 500; }
@@ -409,17 +529,12 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
     .check-row { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; padding-top: 4px; }
     .check-label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text); cursor: pointer; }
     .modal-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); }
-
     .logs-box {
       font-family: var(--font-mono); font-size: 12px; line-height: 19px;
       background: #0F172A; color: #E2E8F0; border: 1px solid var(--border);
       border-radius: var(--radius-sm); padding: 12px 14px;
       max-height: 320px; overflow: auto; white-space: pre-wrap;
     }
-    .empty-cell { text-align: center; color: var(--text-muted); padding: 26px 14px !important; }
-
-    /* Custom Confirm Dialog & Inline Error Banner */
-    .modal-sm { width: 440px; }
     .confirm-body { display: flex; gap: 14px; align-items: flex-start; }
     .confirm-icon {
       width: 38px; height: 38px; border-radius: 50%; flex-shrink: 0;
@@ -433,11 +548,6 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
       background: var(--surface-subtle); border: 1px solid var(--border);
       font-family: var(--font-mono); font-size: 12px; font-weight: 600; color: var(--text);
     }
-    .btn-danger-solid {
-      background: var(--error); border-color: var(--error); color: #FFFFFF; font-weight: 600;
-      padding: 7px 14px;
-    }
-    .btn-danger-solid:hover { background: #991B1B; border-color: #991B1B; color: #FFFFFF; }
     .form-error {
       margin-bottom: 12px; padding: 9px 12px; border-radius: var(--radius-sm);
       background: var(--error-bg); border: 1px solid var(--error-border);
@@ -452,20 +562,15 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
       background: var(--primary-soft); border: 1px solid var(--primary-border);
       color: var(--primary); font-family: var(--font-mono); font-weight: 600;
     }
-
-    /* Custom Floating Toast Notification Cards */
     .toast-stack {
       position: fixed; top: 18px; right: 20px; z-index: 90;
-      display: flex; flex-direction: column; gap: 8px; max-width: 380px;
-      pointer-events: none;
+      display: flex; flex-direction: column; gap: 8px; max-width: 380px; pointer-events: none;
     }
     .toast-card {
-      pointer-events: auto;
-      display: flex; align-items: flex-start; gap: 10px;
+      pointer-events: auto; display: flex; align-items: flex-start; gap: 10px;
       padding: 11px 14px; border-radius: var(--radius-md);
       background: var(--surface-card); border: 1px solid var(--border);
-      box-shadow: 0 10px 30px rgba(15, 23, 42, 0.14);
-      font-size: 13px; color: var(--text);
+      box-shadow: 0 10px 30px rgba(15, 23, 42, 0.14); font-size: 13px; color: var(--text);
       animation: toastIn 160ms ease-out;
     }
     .toast-card.success { border-left: 3px solid var(--success); }
@@ -476,20 +581,14 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
     .toast-card.error .toast-dot { background: var(--error); }
     .toast-card.info .toast-dot { background: var(--primary); }
     .toast-msg { flex: 1; min-width: 0; word-break: break-word; }
-    .toast-close {
-      background: transparent; border: none; color: var(--text-muted);
-      cursor: pointer; font-size: 15px; line-height: 1; padding: 0 2px;
-    }
+    .toast-close { background: transparent; border: none; color: var(--text-muted); cursor: pointer; font-size: 15px; line-height: 1; padding: 0 2px; }
     .toast-close:hover { color: var(--text); }
-    @keyframes toastIn {
-      from { opacity: 0; transform: translateY(-6px); }
-      to { opacity: 1; transform: translateY(0); }
-    }
+    @keyframes toastIn { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: translateY(0); } }
   </style>
 </head>
 <body>
   <div class="shell">
-    <!-- Left Navigation Rail -->
+    <!-- Left Navigation Rail: 4 Truly Distinct Views -->
     <aside class="rail" aria-label="侧边导航栏">
       <div>
         <div class="brand">
@@ -505,25 +604,34 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
           </div>
         </div>
 
+        <div class="nav-section-label">工作台视图</div>
         <nav class="nav" aria-label="主导航">
-          <button type="button" class="nav-item active" data-nav="repos">
+          <button type="button" class="nav-item active" data-view="overview">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 3v18h18"></path><path d="m19 9-5 5-4-4-3 3"></path>
+            </svg>
+            <span>总览大盘</span>
+          </button>
+          <button type="button" class="nav-item" data-view="repos">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <rect width="7" height="7" x="3" y="3" rx="1"></rect><rect width="7" height="7" x="14" y="3" rx="1"></rect><rect width="7" height="7" x="14" y="14" rx="1"></rect><rect width="7" height="7" x="3" y="14" rx="1"></rect>
             </svg>
             <span>仓库与分支</span>
+            <span id="navRepoCount" class="nav-count">0</span>
           </button>
-          <button type="button" class="nav-item" data-nav="audit">
+          <button type="button" class="nav-item" data-view="graph">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="6" cy="6" r="3"></circle><circle cx="18" cy="6" r="3"></circle><circle cx="12" cy="18" r="3"></circle>
+              <line x1="8.5" y1="7.5" x2="10.8" y2="15.3"></line><line x1="15.5" y1="7.5" x2="13.2" y2="15.3"></line><line x1="9" y1="6" x2="15" y2="6"></line>
+            </svg>
+            <span>代码知识图谱</span>
+          </button>
+          <button type="button" class="nav-item" data-view="audit">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"></path>
             </svg>
             <span>MCP 权限审计</span>
-          </button>
-          <button type="button" class="nav-item" data-nav="scip">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="12" cy="12" r="3"></circle>
-              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"></path>
-            </svg>
-            <span>SCIP L2 筛选</span>
+            <span id="navAuditCount" class="nav-count">0</span>
           </button>
         </nav>
       </div>
@@ -533,7 +641,7 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
           <span style="color:var(--text-secondary);font-weight:500;">索引引擎</span>
           <span class="engine-ver">v0.1.0</span>
         </div>
-        <div id="railRepoCount" style="font-size:12px;color:var(--text);">0 个仓库在线托管</div>
+        <div id="railRepoCount" style="font-size:12px;color:var(--text);">0 个仓库在线托管 · SQLite WAL</div>
         <div class="engine-links">
           <a href="/healthz" target="_blank" rel="noopener noreferrer">Healthz</a>
           <a href="/metrics" target="_blank" rel="noopener noreferrer">Metrics</a>
@@ -546,10 +654,15 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
       <!-- Top Header Bar -->
       <header class="topbar">
         <div class="topbar-left">
-          <h1 class="page-title">Code MCP 管理台</h1>
-          <div id="ssePill" class="sse-pill">
-            <span class="sse-dot"></span>
-            <span id="sseText">实时同步已连接</span>
+          <div>
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+              <h1 id="viewTitle" class="page-title">Code MCP 管理台 · 总览大盘</h1>
+              <div id="ssePill" class="sse-pill">
+                <span class="sse-dot"></span>
+                <span id="sseText">实时同步已连接</span>
+              </div>
+            </div>
+            <div id="viewSubtitle" class="page-desc">多仓库代码知识、调用图谱、索引覆盖率与并发底座实时监控</div>
           </div>
         </div>
 
@@ -569,102 +682,265 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
         </div>
       </header>
 
-      <!-- Admin Token Unlock Bar (shown only when ADMIN_TOKEN is required) -->
+      <!-- Admin Token Unlock Bar -->
       <div id="authBox" class="auth-bar ${requiresAdminToken ? "" : "hidden"}">
         <span>当前服务端已启用 ADMIN_TOKEN 鉴权，请输入管理密钥后继续操作：</span>
         <input id="adminTokenInput" class="input" type="password" placeholder="输入 ADMIN_TOKEN" style="width:220px;" />
         <button type="button" class="btn btn-primary" id="btnSaveToken">连接管理台</button>
       </div>
 
-      <!-- 6 Core Metrics Strip -->
-      <section aria-label="核心指标概览" class="metrics-grid">
-        <article class="metric-card">
-          <span class="metric-label">已录入仓库</span>
-          <span id="kpiRepos" class="metric-val">-</span>
-        </article>
-        <article class="metric-card">
-          <span class="metric-label">已索引分支总数</span>
-          <span id="kpiBranches" class="metric-val">-</span>
-        </article>
-        <article class="metric-card">
-          <span class="metric-label">正在刷新任务</span>
-          <div class="metric-row">
-            <span id="kpiActive" class="metric-val primary">-</span>
-            <span id="kpiActiveHint" class="metric-sub hidden">实时解析中</span>
-          </div>
-        </article>
-        <article class="metric-card">
-          <span class="metric-label">已解析符号总数</span>
-          <span id="kpiSymbols" class="metric-val">-</span>
-        </article>
-        <article class="metric-card">
-          <span class="metric-label">调用关系边总数</span>
-          <span id="kpiEdges" class="metric-val">-</span>
-        </article>
-        <article class="metric-card">
-          <span class="metric-label">SCIP L2 精准库</span>
-          <span id="kpiScip" class="metric-val success">-</span>
-        </article>
-      </section>
-
-      <!-- Repository Table Section -->
-      <section id="reposSection" aria-label="代码仓库列表" class="panel">
-        <div class="toolbar">
-          <div class="toolbar-filters">
-            <div class="search-wrap">
-              <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path>
-              </svg>
-              <input id="filterInput" class="input with-icon" type="text" placeholder="按仓库 ID 过滤..." />
+      <!-- ===================== VIEW 1: 总览大盘 ===================== -->
+      <section id="view-overview" class="view-pane">
+        <div class="metrics-grid">
+          <article class="metric-card">
+            <span class="metric-label">已录入仓库</span>
+            <span id="kpiRepos" class="metric-val">-</span>
+          </article>
+          <article class="metric-card">
+            <span class="metric-label">已索引分支总数</span>
+            <span id="kpiBranches" class="metric-val">-</span>
+          </article>
+          <article class="metric-card">
+            <span class="metric-label">正在刷新任务</span>
+            <div class="metric-row">
+              <span id="kpiActive" class="metric-val primary">-</span>
+              <span id="kpiActiveHint" class="metric-sub hidden">解析中</span>
             </div>
-            <select id="filterStatus" class="select" aria-label="状态筛选">
-              <option value="">全部状态</option>
-              <option value="active">进行中</option>
-              <option value="completed">已完成</option>
-              <option value="failed">失败</option>
-              <option value="idle">未刷新</option>
-            </select>
-          </div>
-          <span id="repoCountCaption" class="mono tabular" style="font-size:12px;color:var(--text-muted);">显示 0 / 0 仓库</span>
+          </article>
+          <article class="metric-card">
+            <span class="metric-label">已解析符号总数</span>
+            <span id="kpiSymbols" class="metric-val">-</span>
+          </article>
+          <article class="metric-card">
+            <span class="metric-label">调用关系边总数</span>
+            <span id="kpiEdges" class="metric-val">-</span>
+          </article>
+          <article class="metric-card">
+            <span class="metric-label">SCIP L2 精准库</span>
+            <span id="kpiScip" class="metric-val success">-</span>
+          </article>
         </div>
 
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">仓库</th>
-                <th scope="col">分支概览</th>
-                <th scope="col" class="prog-col">实时刷新进度</th>
-                <th scope="col" style="text-align:right;">操作</th>
-              </tr>
-            </thead>
-            <tbody id="reposTbody">
-              <tr><td colspan="4" class="empty-cell">加载中...</td></tr>
-            </tbody>
-          </table>
+        <div class="charts-grid">
+          <!-- Chart 1: Repo Knowledge Scale Bar Chart -->
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title">各仓库代码知识规模排行</h2>
+                <div class="panel-caption">蓝色 = 符号数 · 绿色 = 调用关系边（点击仓库直达知识图谱）</div>
+              </div>
+              <button type="button" class="btn-xs subtle" id="btnGoReposFromOverview">管理仓库</button>
+            </div>
+            <div id="chartRepoBars" class="panel-body"></div>
+          </div>
+
+          <!-- Chart 2: Coverage & Status Donuts -->
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title">索引覆盖率与健康分布</h2>
+                <div class="panel-caption">多分支知识覆盖度与仓库同步状态实时统计</div>
+              </div>
+            </div>
+            <div id="chartDonuts" class="panel-body"></div>
+          </div>
+
+          <!-- Chart 3: Symbol Kind Breakdown -->
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title">代码符号类型分布（SQLite WAL 聚合）</h2>
+                <div class="panel-caption">跨全部已索引仓库与分支的 Class / Method / Function / Struct 结构分布</div>
+              </div>
+            </div>
+            <div id="chartSymbolKinds" class="panel-body"></div>
+          </div>
+
+          <!-- Chart 4: High-Concurrency Runtime & MCP Tool Calls -->
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title">高并发底座与 MCP 工具调用分布</h2>
+                <div class="panel-caption">LRU 内容缓存、Singleflight 鉴权合并与高频工具观测</div>
+              </div>
+            </div>
+            <div id="chartRuntime" class="panel-body"></div>
+          </div>
         </div>
       </section>
 
-      <!-- MCP Permission Audit Panel -->
-      <section id="auditSection" aria-label="MCP 权限审计日志" class="panel">
-        <div class="panel-head">
-          <h2 class="panel-title">最近 MCP 权限审计日志</h2>
-          <span class="panel-caption">实时请求记录</span>
+      <!-- ===================== VIEW 2: 仓库与分支 ===================== -->
+      <section id="view-repos" class="view-pane hidden">
+        <div class="panel">
+          <div class="toolbar">
+            <div class="toolbar-filters">
+              <div class="search-wrap">
+                <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path>
+                </svg>
+                <input id="filterInput" class="input with-icon" type="text" placeholder="按仓库 ID 过滤..." />
+              </div>
+              <select id="filterStatus" class="select" aria-label="状态筛选">
+                <option value="">全部状态</option>
+                <option value="active">进行中</option>
+                <option value="completed">已完成</option>
+                <option value="failed">失败</option>
+                <option value="idle">未刷新</option>
+              </select>
+              <button type="button" id="btnScipFilter" class="toggle-pill">仅看 SCIP L2 仓库</button>
+            </div>
+            <span id="repoCountCaption" class="mono tabular" style="font-size:12px;color:var(--text-muted);">显示 0 / 0 仓库</span>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">仓库</th>
+                  <th scope="col">分支概览</th>
+                  <th scope="col" class="prog-col">实时刷新进度</th>
+                  <th scope="col" style="text-align:right;">操作</th>
+                </tr>
+              </thead>
+              <tbody id="reposTbody">
+                <tr><td colspan="4" class="empty-cell">加载中...</td></tr>
+              </tbody>
+            </table>
+          </div>
         </div>
-        <div class="table-wrap">
-          <table class="compact-table">
-            <thead>
-              <tr>
-                <th scope="col">时间</th>
-                <th scope="col">用户</th>
-                <th scope="col">工具 / 仓库</th>
-                <th scope="col" style="text-align:right;">结果 / 耗时</th>
-              </tr>
-            </thead>
-            <tbody id="auditTbody">
-              <tr><td colspan="4" class="empty-cell">暂无审计记录</td></tr>
-            </tbody>
-          </table>
+      </section>
+
+      <!-- ===================== VIEW 3: 代码知识图谱 ===================== -->
+      <section id="view-graph" class="view-pane hidden">
+        <div class="panel">
+          <div class="toolbar">
+            <div class="toolbar-filters">
+              <select id="graphRepoSelect" class="select mono" aria-label="选择仓库" style="min-width:190px;"></select>
+              <select id="graphBranchSelect" class="select mono" aria-label="选择分支" style="min-width:120px;"></select>
+              <div class="seg-group" role="group" aria-label="图谱模式">
+                <button type="button" class="seg-btn active" data-graph-mode="call">函数调用图谱</button>
+                <button type="button" class="seg-btn" data-graph-mode="file">文件依赖图谱</button>
+              </div>
+              <div class="search-wrap" style="width:220px;">
+                <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path>
+                </svg>
+                <input id="graphSymbolInput" class="input with-icon mono" type="text" placeholder="聚焦函数或类名，回车查询..." />
+              </div>
+              <button type="button" class="btn-xs accent" id="btnGraphFocus">聚焦查询</button>
+              <button type="button" class="btn-xs subtle" id="btnGraphResetFocus">全览热点</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="graph-workspace">
+          <!-- Interactive Force-Directed SVG Canvas -->
+          <div class="graph-stage" id="graphStage">
+            <div id="graphStatsPill" class="graph-stats-pill">请选择已索引的仓库与分支</div>
+            <svg id="graphSvg" class="graph-svg" viewBox="0 0 920 600">
+              <defs>
+                <marker id="arrow-default" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#94A3B8"></path>
+                </marker>
+                <marker id="arrow-out" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563EB"></path>
+                </marker>
+                <marker id="arrow-in" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#D97706"></path>
+                </marker>
+              </defs>
+              <g id="graphViewport">
+                <g id="graphEdgesLayer"></g>
+                <g id="graphNodesLayer"></g>
+              </g>
+            </svg>
+            <div id="graphEmpty" class="graph-empty">
+              <div style="font-size:14px;font-weight:600;color:var(--text);">暂无可展示的代码知识图谱</div>
+              <div style="font-size:12px;">请先在「仓库与分支」录入仓库并完成刷新，随后即可可视化查看函数调用关系与文件依赖图谱。</div>
+              <button type="button" class="btn btn-primary" id="btnEmptyGoRepos">前往录入 / 刷新仓库</button>
+            </div>
+            <div class="graph-controls">
+              <button type="button" class="btn-xs subtle" id="btnZoomIn" title="放大">+</button>
+              <button type="button" class="btn-xs subtle" id="btnZoomOut" title="缩小">-</button>
+              <button type="button" class="btn-xs subtle" id="btnZoomFit">适应画布</button>
+              <button type="button" class="btn-xs subtle" id="btnRelayout">重新布局</button>
+            </div>
+            <div class="graph-legend">
+              <span><span class="legend-dot" style="display:inline-block;background:#4F46E5;margin-right:4px;"></span>Class/Interface</span>
+              <span><span class="legend-dot" style="display:inline-block;background:#2563EB;margin-right:4px;"></span>Method/Function</span>
+              <span><span class="legend-dot" style="display:inline-block;background:#0D9488;margin-right:4px;"></span>Struct/Enum</span>
+              <span><span class="legend-dot" style="display:inline-block;background:#059669;margin-right:4px;"></span>文件模块</span>
+              <span><span class="legend-dot" style="display:inline-block;background:#94A3B8;margin-right:4px;"></span>外部调用</span>
+            </div>
+          </div>
+
+          <!-- Right Inspector Panel -->
+          <aside class="inspector">
+            <div class="inspector-tabs">
+              <button type="button" class="inspector-tab active" data-insp="detail">节点详情</button>
+              <button type="button" class="inspector-tab" data-insp="hubs">热点函数榜</button>
+              <button type="button" class="inspector-tab" data-insp="symbols">符号清单</button>
+            </div>
+            <div id="inspectorBody" class="inspector-body"></div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- ===================== VIEW 4: MCP 权限审计 ===================== -->
+      <section id="view-audit" class="view-pane hidden">
+        <div class="metrics-grid-4">
+          <article class="metric-card">
+            <span class="metric-label">最近审计请求总数</span>
+            <span id="auditKpiTotal" class="metric-val">0</span>
+          </article>
+          <article class="metric-card">
+            <span class="metric-label">鉴权放行率</span>
+            <span id="auditKpiAllowRate" class="metric-val success">-</span>
+          </article>
+          <article class="metric-card">
+            <span class="metric-label">拒绝 / 异常拦截</span>
+            <span id="auditKpiDenied" class="metric-val error">0</span>
+          </article>
+          <article class="metric-card">
+            <span class="metric-label">平均工具响应耗时</span>
+            <span id="auditKpiAvgMs" class="metric-val primary">0 ms</span>
+          </article>
+        </div>
+
+        <div class="panel">
+          <div class="toolbar">
+            <div class="toolbar-filters">
+              <div class="search-wrap">
+                <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path>
+                </svg>
+                <input id="auditSearchInput" class="input with-icon" type="text" placeholder="按用户 / 工具 / 仓库过滤..." />
+              </div>
+              <select id="auditResultFilter" class="select" aria-label="审计结果筛选">
+                <option value="">全部结果</option>
+                <option value="allowed">仅看允许</option>
+                <option value="denied">仅看拒绝</option>
+              </select>
+            </div>
+            <span id="auditCountCaption" class="mono tabular" style="font-size:12px;color:var(--text-muted);">共 0 条记录</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">时间</th>
+                  <th scope="col">用户标识</th>
+                  <th scope="col">MCP 工具</th>
+                  <th scope="col">目标仓库</th>
+                  <th scope="col" style="text-align:right;">返回条数</th>
+                  <th scope="col" style="text-align:right;">结果 / 耗时</th>
+                </tr>
+              </thead>
+              <tbody id="auditTbody">
+                <tr><td colspan="6" class="empty-cell">暂无审计记录</td></tr>
+              </tbody>
+            </table>
+          </div>
         </div>
       </section>
     </main>
@@ -718,7 +994,7 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
     </div>
   </div>
 
-  <!-- Custom Confirm Card Modal (replaces browser native confirm) -->
+  <!-- Custom Confirm Card Modal -->
   <div class="modal-backdrop" id="confirmModal">
     <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
       <div class="confirm-body">
@@ -741,16 +1017,56 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
     </div>
   </div>
 
-  <!-- Floating Toast Stack (replaces browser native alert) -->
+  <!-- Floating Toast Stack -->
   <div id="toastStack" class="toast-stack" aria-live="polite"></div>
 
 <script>
-let state = { repos: [], jobs: [], audit: [], summary: {}, schedule: {} };
+const VIEW_META = {
+  overview: { title: 'Code MCP 管理台 · 总览大盘', desc: '多仓库代码知识规模、索引覆盖率、符号分布与高并发底座实时监控' },
+  repos: { title: 'Code MCP 管理台 · 仓库与分支', desc: '仓库配置热管理、多分支索引状态查看与实时 SSE 刷新控制' },
+  graph: { title: 'Code MCP 管理台 · 代码知识图谱', desc: '交互式函数调用关系图谱（Call Graph）与文件模块依赖图谱可视化探索' },
+  audit: { title: 'Code MCP 管理台 · MCP 权限审计', desc: '终端用户 Token 鉴权决策、工具调用明细与响应延迟实时追踪' }
+};
+
+let activeView = 'overview';
+let state = { repos: [], jobs: [], audit: [], summary: {}, analytics: {}, schedule: {} };
 let expandedRepos = new Set();
 let editingRepoId = null;
 let pendingDeleteRepoId = null;
 let scipOnlyFilter = false;
 let eventSource = null;
+
+// Knowledge Graph Interactive State
+let graphState = {
+  repo: '',
+  branch: '',
+  mode: 'call',
+  focusSymbol: '',
+  data: null,
+  nodes: [],
+  edges: [],
+  selectedNodeId: null,
+  hoverNodeId: null,
+  inspectorTab: 'hubs',
+  symbolFilter: '',
+  tx: 0,
+  ty: 0,
+  scale: 1,
+  draggingNode: null,
+  panning: false,
+  panStartX: 0,
+  panStartY: 0,
+  panOrigTx: 0,
+  panOrigTy: 0
+};
+
+function esc(str) {
+  return String(str ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function fmtNum(n) {
+  return Number(n || 0).toLocaleString('en-US');
+}
 
 function showToast(message, type = 'info') {
   const stack = document.getElementById('toastStack');
@@ -777,10 +1093,6 @@ function setFormError(msg) {
   }
 }
 
-function fmtNum(n) {
-  return Number(n || 0).toLocaleString('en-US');
-}
-
 function getToken() {
   return sessionStorage.getItem('code_mcp_admin_token') || '';
 }
@@ -790,17 +1102,6 @@ function saveToken() {
   sessionStorage.setItem('code_mcp_admin_token', val);
   loadOverview();
   connectSse();
-}
-
-function esc(str) {
-  return String(str ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-}
-
-function safeHttpUrl(raw) {
-  if (!raw) return '';
-  const trimmed = String(raw).trim();
-  const lower = trimmed.toLowerCase();
-  return (lower.startsWith('http://') || lower.startsWith('https://')) ? trimmed : '';
 }
 
 async function api(urlPath, options = {}) {
@@ -818,13 +1119,47 @@ async function api(urlPath, options = {}) {
   return data;
 }
 
+function switchView(viewName) {
+  if (!VIEW_META[viewName]) return;
+  activeView = viewName;
+  document.querySelectorAll('.nav-item[data-view]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.view === viewName);
+  });
+  Object.keys(VIEW_META).forEach(k => {
+    const el = document.getElementById('view-' + k);
+    if (el) el.classList.toggle('hidden', k !== viewName);
+  });
+  document.getElementById('viewTitle').textContent = VIEW_META[viewName].title;
+  document.getElementById('viewSubtitle').textContent = VIEW_META[viewName].desc;
+
+  if (viewName === 'graph') {
+    syncGraphSelectors();
+    if (graphState.repo && (!graphState.data || graphState.data.repo !== graphState.repo || graphState.data.branch !== graphState.branch)) {
+      loadGraphData();
+    }
+  }
+}
+
+function openGraphFor(repoId, branchName) {
+  graphState.repo = repoId;
+  graphState.branch = branchName || '';
+  graphState.focusSymbol = '';
+  graphState.selectedNodeId = null;
+  document.getElementById('graphSymbolInput').value = '';
+  switchView('graph');
+  syncGraphSelectors();
+  loadGraphData();
+}
+
 async function loadOverview() {
   try {
     state = await api('/admin/api/overview');
     renderAll();
   } catch (err) {
-    document.getElementById('reposTbody').innerHTML =
-      '<tr><td colspan="4" class="empty-cell" style="color:var(--error);">' + esc(err.message) + '</td></tr>';
+    const tbody = document.getElementById('reposTbody');
+    if (tbody) {
+      tbody.innerHTML = '<tr><td colspan="4" class="empty-cell" style="color:var(--error);">' + esc(err.message) + '</td></tr>';
+    }
   }
 }
 
@@ -845,8 +1180,6 @@ function connectSse() {
     const job = JSON.parse(ev.data);
     const repo = (state.repos || []).find(r => r.id === job.repoId);
     if (repo) repo.latestJob = job;
-    const idx = (state.jobs || []).findIndex(j => j.repoId === job.repoId);
-    if (idx >= 0) state.jobs[idx] = job; else state.jobs.unshift(job);
     renderRepos();
   });
   eventSource.addEventListener('job_finished', (ev) => {
@@ -884,12 +1217,160 @@ function renderAll() {
   document.getElementById('kpiEdges').textContent = fmtNum(s.totalCallEdges ?? 0);
   document.getElementById('kpiScip').textContent = fmtNum(s.scipIndexedRepos ?? 0);
 
-  document.getElementById('railRepoCount').textContent = fmtNum(s.totalRepos ?? 0) + ' 个仓库在线托管';
+  document.getElementById('navRepoCount').textContent = fmtNum(s.totalRepos ?? 0);
+  document.getElementById('navAuditCount').textContent = fmtNum((state.audit || []).length);
+  document.getElementById('railRepoCount').textContent = fmtNum(s.totalRepos ?? 0) + ' 个仓库在线托管 · SQLite WAL';
 
+  renderOverviewCharts();
   renderRepos();
   renderAudit();
+  syncGraphSelectors();
 }
 
+/* ==================== VIEW 1: OVERVIEW CHARTS ==================== */
+function buildDonutSvg(segments, centerTop, centerBottom) {
+  const total = segments.reduce((a, b) => a + b.value, 0);
+  const r = 34;
+  const circ = 2 * Math.PI * r;
+  let offset = 0;
+  const circles = total > 0
+    ? segments.filter(s => s.value > 0).map(seg => {
+        const len = (seg.value / total) * circ;
+        const el = '<circle cx="46" cy="46" r="' + r + '" fill="none" stroke="' + seg.color +
+          '" stroke-width="10" stroke-dasharray="' + len.toFixed(2) + ' ' + circ.toFixed(2) +
+          '" stroke-dashoffset="' + (-offset).toFixed(2) + '" transform="rotate(-90 46 46)"></circle>';
+        offset += len;
+        return el;
+      }).join('')
+    : '';
+
+  return '<svg class="donut-svg" viewBox="0 0 92 92">' +
+    '<circle cx="46" cy="46" r="' + r + '" fill="none" stroke="#E5E7EB" stroke-width="10"></circle>' +
+    circles +
+    '<text x="46" y="44" text-anchor="middle" font-size="14" font-weight="700" fill="#111827" font-family="var(--font-mono)">' + esc(centerTop) + '</text>' +
+    '<text x="46" y="58" text-anchor="middle" font-size="9.5" fill="#6B7280">' + esc(centerBottom) + '</text>' +
+  '</svg>';
+}
+
+function renderOverviewCharts() {
+  const repos = state.repos || [];
+  const s = state.summary || {};
+  const an = state.analytics || {};
+
+  // 1. Repo scale bar chart
+  const barsEl = document.getElementById('chartRepoBars');
+  if (repos.length === 0) {
+    barsEl.innerHTML = '<div class="empty-cell">暂无已录入仓库，点击右上角「+ 手动录入仓库」开始构建代码知识库</div>';
+  } else {
+    const ranked = [...repos]
+      .sort((a, b) => ((b.totalSymbols || 0) + (b.totalCallEdges || 0)) - ((a.totalSymbols || 0) + (a.totalCallEdges || 0)))
+      .slice(0, 8);
+    const maxVal = Math.max(1, ...ranked.map(r => Math.max(r.totalSymbols || 0, r.totalCallEdges || 0)));
+    barsEl.innerHTML = '<div class="bar-list">' + ranked.map(r => {
+      const sym = r.totalSymbols || 0;
+      const edg = r.totalCallEdges || 0;
+      const symPct = Math.max(sym > 0 ? 4 : 0, Math.round((sym / maxVal) * 100));
+      const edgPct = Math.max(edg > 0 ? 4 : 0, Math.round((edg / maxVal) * 100));
+      return '<div class="bar-item" data-overview-graph="' + esc(r.id) + '">' +
+        '<div class="bar-head">' +
+          '<span class="bar-name">' + esc(r.id) + '</span>' +
+          '<span class="bar-nums">' + fmtNum(sym) + ' 符号 · ' + fmtNum(edg) + ' 调用边</span>' +
+        '</div>' +
+        '<div class="bar-track" style="margin-bottom:3px;"><div class="bar-seg-sym" style="width:' + symPct + '%;"></div></div>' +
+        '<div class="bar-track"><div class="bar-seg-edge" style="width:' + edgPct + '%;"></div></div>' +
+      '</div>';
+    }).join('') + '</div>';
+  }
+
+  // 2. Coverage & Health Donuts
+  const discovered = Math.max(s.totalDiscoveredBranches || 0, s.totalIndexedBranches || 0);
+  const indexed = s.totalIndexedBranches || 0;
+  const unindexed = Math.max(0, discovered - indexed);
+  const covPct = discovered > 0 ? Math.round((indexed / discovered) * 100) + '%' : '0%';
+
+  const statusCounts = { completed: 0, active: 0, failed: 0, idle: 0 };
+  repos.forEach(r => { statusCounts[classifyRepoStatus(r)] += 1; });
+  const healthyPct = repos.length > 0 ? Math.round((statusCounts.completed / repos.length) * 100) + '%' : '0%';
+
+  document.getElementById('chartDonuts').innerHTML =
+    '<div class="donut-grid">' +
+      '<div class="donut-box">' +
+        buildDonutSvg([
+          { value: indexed, color: '#2563EB' },
+          { value: unindexed, color: '#E2E8F0' }
+        ], covPct, '分支覆盖') +
+        '<div class="donut-legend">' +
+          '<div class="legend-row"><span class="legend-dot" style="background:#2563EB;"></span>已索引分支：<b>' + fmtNum(indexed) + '</b></div>' +
+          '<div class="legend-row"><span class="legend-dot" style="background:#CBD5E1;"></span>待索引分支：<b>' + fmtNum(unindexed) + '</b></div>' +
+          '<div class="legend-row"><span class="legend-dot" style="background:#15803D;"></span>SCIP L2 库：<b>' + fmtNum(s.scipIndexedRepos || 0) + '</b></div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="donut-box">' +
+        buildDonutSvg([
+          { value: statusCounts.completed, color: '#16A34A' },
+          { value: statusCounts.active, color: '#2563EB' },
+          { value: statusCounts.failed, color: '#DC2626' },
+          { value: statusCounts.idle, color: '#CBD5E1' }
+        ], healthyPct, '就绪仓库') +
+        '<div class="donut-legend">' +
+          '<div class="legend-row"><span class="legend-dot" style="background:#16A34A;"></span>已完成：<b>' + statusCounts.completed + '</b></div>' +
+          '<div class="legend-row"><span class="legend-dot" style="background:#2563EB;"></span>解析中：<b>' + statusCounts.active + '</b></div>' +
+          '<div class="legend-row"><span class="legend-dot" style="background:#DC2626;"></span>失败：<b>' + statusCounts.failed + '</b></div>' +
+          '<div class="legend-row"><span class="legend-dot" style="background:#CBD5E1;"></span>未刷新：<b>' + statusCounts.idle + '</b></div>' +
+        '</div>' +
+      '</div>' +
+    '</div>';
+
+  // 3. Symbol Kind Breakdown
+  const kinds = an.symbolKinds || [];
+  const kindColors = {
+    method: '#2563EB', function: '#3B82F6', class: '#4F46E5',
+    interface: '#7C3AED', struct: '#0D9488', enum: '#059669', namespace: '#0284C7'
+  };
+  const kindsEl = document.getElementById('chartSymbolKinds');
+  if (kinds.length === 0) {
+    kindsEl.innerHTML = '<div class="empty-cell">刷新任意仓库后，将在此展示 Class / Method / Function / Struct 类型分布</div>';
+  } else {
+    const totalSym = Math.max(1, kinds.reduce((acc, k) => acc + k.count, 0));
+    kindsEl.innerHTML = '<div class="bar-list">' + kinds.slice(0, 7).map(k => {
+      const pct = Math.max(3, Math.round((k.count / totalSym) * 100));
+      const color = kindColors[k.kind] || '#64748B';
+      return '<div class="kind-bar-row">' +
+        '<span class="kind-label">' + esc(k.kind) + '</span>' +
+        '<div class="kind-track"><div class="kind-fill" style="width:' + pct + '%;background:' + color + ';"></div></div>' +
+        '<span class="kind-val">' + fmtNum(k.count) + ' (' + pct + '%)</span>' +
+      '</div>';
+    }).join('') + '</div>';
+  }
+
+  // 4. High-Concurrency Runtime & Tool Calls
+  const cache = an.lruCache || { entries: 0, bytes: 0, hits: 0, misses: 0 };
+  const cacheTotal = (cache.hits || 0) + (cache.misses || 0);
+  const hitRate = cacheTotal > 0 ? Math.round((cache.hits / cacheTotal) * 100) + '%' : '-';
+  const cacheMb = ((cache.bytes || 0) / (1024 * 1024)).toFixed(2) + ' MB';
+  const tools = an.toolCalls || [];
+  const maxTool = Math.max(1, ...tools.map(t => (t.ok || 0) + (t.error || 0)));
+
+  const toolBars = tools.length === 0
+    ? '<div style="font-size:12px;color:var(--text-muted);text-align:center;padding:8px 0;">暂无 MCP 工具调用记录，IDE 或 Agent 调用 /mcp 后将实时展示分布</div>'
+    : '<div class="bar-list">' + tools.slice(0, 5).map(t => {
+        const totalT = (t.ok || 0) + (t.error || 0);
+        const pct = Math.max(6, Math.round((totalT / maxTool) * 100));
+        return '<div class="kind-bar-row">' +
+          '<span class="kind-label" style="width:118px;">' + esc(t.tool) + '</span>' +
+          '<div class="kind-track"><div class="kind-fill" style="width:' + pct + '%;background:#2563EB;"></div></div>' +
+          '<span class="kind-val" style="width:94px;">' + fmtNum(totalT) + ' 次 · ' + t.avgMs + 'ms</span>' +
+        '</div>';
+      }).join('') + '</div>';
+
+  document.getElementById('chartRuntime').innerHTML =
+    '<div class="health-kv-grid">' +
+      '<div class="health-kv"><div class="health-k">LRU 内容缓存命中率</div><div class="health-v">' + esc(hitRate) + ' <span style="font-size:11px;font-weight:500;color:var(--text-muted);">(' + fmtNum(cache.entries) + ' 项 / ' + cacheMb + ')</span></div></div>' +
+      '<div class="health-kv"><div class="health-k">Singleflight 鉴权合并</div><div class="health-v">' + fmtNum(an.authSingleflightCoalesced || 0) + ' <span style="font-size:11px;font-weight:500;color:var(--text-muted);">次并发去重</span></div></div>' +
+    '</div>' + toolBars;
+}
+
+/* ==================== VIEW 2: REPOS & BRANCHES ==================== */
 function renderRepos() {
   const q = (document.getElementById('filterInput').value || '').trim().toLowerCase();
   const stFilter = document.getElementById('filterStatus').value;
@@ -947,9 +1428,9 @@ function renderRepos() {
       ? (job.processedFiles + '/' + job.totalFiles + ' 文件')
       : ('HEAD ' + (r.headSha || '-'));
 
-    const metaParts = [r.provider, r.visibility || 'private'].join(' · ');
     const trackedPreview = (r.trackedBranches || []).slice(0, 3).join(', ') +
       ((r.trackedBranches || []).length > 3 ? ' ...' : '');
+    const hasGraph = (r.indexedBranches || []).length > 0;
 
     const branchRows = (r.branches || []).map(b => {
       const idx = (r.indexedBranches || []).find(x => x.branch === b.name);
@@ -959,7 +1440,8 @@ function renderRepos() {
           '<div style="display:flex;align-items:center;gap:6px;">' +
             '<span class="mono" style="font-weight:500;">' + esc(b.name) + '</span>' +
             (b.isDefault ? '<span class="pill-default">default</span>' : '') +
-            (isIndexingThis ? '<span class="pill-indexing">tracked · 索引中</span>' : (b.isTracked && !b.isDefault ? '<span class="pill-tracked">tracked</span>' : '')) +
+            (b.scipIndexed ? '<span class="scip-chip">SCIP</span>' : '') +
+            (isIndexingThis ? '<span class="pill-indexing">索引中</span>' : (b.isTracked && !b.isDefault ? '<span class="pill-tracked">tracked</span>' : '')) +
           '</div>' +
         '</td>' +
         '<td class="mono" style="color:var(--text-muted);">' + esc(b.sha) + '</td>' +
@@ -969,6 +1451,11 @@ function renderRepos() {
         '<td class="mono tabular" style="color:' + (isIndexingThis ? 'var(--primary)' : 'var(--text-muted)') + ';">' +
           (isIndexingThis ? ('进行中 (' + pct + '%)') : (idx ? new Date(idx.indexedAt).toLocaleString() : '未索引')) +
         '</td>' +
+        '<td style="text-align:right;">' +
+          (idx
+            ? '<button type="button" class="btn-xs accent" data-action="graph" data-repo-id="' + esc(r.id) + '" data-branch="' + esc(b.name) + '">查看图谱</button>'
+            : '<span style="color:var(--text-muted);font-size:11px;">-</span>') +
+        '</td>' +
       '</tr>';
     }).join('');
 
@@ -976,7 +1463,7 @@ function renderRepos() {
       '<td>' +
         '<div class="repo-head">' +
           '<span class="repo-id">' + esc(r.id) + '</span>' +
-          '<span class="meta-chip">' + esc(metaParts) + '</span>' +
+          '<span class="meta-chip">' + esc(r.provider) + '</span>' +
           (r.hasScipIndex ? '<span class="scip-chip">SCIP L2</span>' : '') +
           (r.enabled === false ? '<span class="disabled-chip">已停用</span>' : '') +
         '</div>' +
@@ -998,6 +1485,7 @@ function renderRepos() {
       '</td>' +
       '<td class="actions-cell">' +
         '<div class="actions-group">' +
+          (hasGraph ? '<button type="button" class="btn-xs accent" data-action="graph" data-repo-id="' + esc(r.id) + '">知识图谱</button>' : '') +
           '<button type="button" class="btn-xs" data-action="refresh" data-repo-id="' + esc(r.id) + '">刷新</button>' +
           (job ? '<button type="button" class="btn-xs subtle" data-action="logs" data-repo-id="' + esc(r.id) + '">日志</button>' : '') +
           '<button type="button" class="btn-xs subtle" data-action="edit" data-repo-id="' + esc(r.id) + '">编辑</button>' +
@@ -1009,9 +1497,9 @@ function renderRepos() {
       '<tr class="subtable-row"><td colspan="4">' +
         '<div class="subtable-frame">' +
           '<table><thead><tr>' +
-            '<th>分支名</th><th>Commit SHA</th><th>文件数</th><th>符号数</th><th>调用边</th><th>最近刷新时间</th>' +
+            '<th>分支名</th><th>Commit SHA</th><th>文件数</th><th>符号数</th><th>调用边</th><th>最近刷新时间</th><th style="text-align:right;">图谱</th>' +
           '</tr></thead><tbody>' +
-            (branchRows || '<tr><td colspan="6" class="empty-cell">暂无分支信息，请先点击「刷新」同步仓库</td></tr>') +
+            (branchRows || '<tr><td colspan="7" class="empty-cell">暂无分支信息，请先点击「刷新」同步仓库</td></tr>') +
           '</tbody></table>' +
         '</div>' +
       '</td></tr>'
@@ -1019,35 +1507,500 @@ function renderRepos() {
   }).join('');
 }
 
-function showRepoLogs(repoId) {
-  const repo = (state.repos || []).find(r => r.id === repoId);
-  const job = repo?.latestJob || (state.jobs || []).find(j => j.repoId === repoId);
-  if (!job) {
-    showToast('该仓库暂无刷新日志', 'info');
+/* ==================== VIEW 3: INTERACTIVE KNOWLEDGE GRAPH ==================== */
+function syncGraphSelectors() {
+  const repoSel = document.getElementById('graphRepoSelect');
+  const branchSel = document.getElementById('graphBranchSelect');
+  const repos = state.repos || [];
+
+  if (repos.length === 0) {
+    repoSel.innerHTML = '<option value="">暂无仓库</option>';
+    branchSel.innerHTML = '<option value="">无分支</option>';
+    graphState.repo = '';
+    graphState.branch = '';
+    renderGraphEmpty('暂无已录入仓库', '请先在「仓库与分支」录入仓库并刷新后，即可探索函数调用关系与依赖图谱。');
+    renderInspector();
     return;
   }
-  document.getElementById('logModalTitle').textContent = '最近刷新日志 · ' + job.repoId;
-  document.getElementById('logModalBody').textContent = (job.logs || []).join('\\n') || '(无日志)';
-  document.getElementById('logModal').classList.add('open');
+
+  if (!graphState.repo || !repos.some(r => r.id === graphState.repo)) {
+    const preferred = repos.find(r => (r.indexedBranches || []).length > 0) || repos[0];
+    graphState.repo = preferred.id;
+  }
+
+  repoSel.innerHTML = repos.map(r =>
+    '<option value="' + esc(r.id) + '"' + (r.id === graphState.repo ? ' selected' : '') + '>' +
+      esc(r.id) + ((r.indexedBranches || []).length > 0 ? '' : ' (未索引)') +
+    '</option>'
+  ).join('');
+
+  const curRepo = repos.find(r => r.id === graphState.repo);
+  const branches = (curRepo?.indexedBranches || []).map(b => b.branch);
+  if (branches.length === 0) {
+    const fallback = curRepo?.defaultBranch || 'main';
+    branchSel.innerHTML = '<option value="' + esc(fallback) + '">' + esc(fallback) + ' (待刷新)</option>';
+    graphState.branch = fallback;
+  } else {
+    if (!graphState.branch || !branches.includes(graphState.branch)) {
+      graphState.branch = branches.includes(curRepo.defaultBranch) ? curRepo.defaultBranch : branches[0];
+    }
+    branchSel.innerHTML = branches.map(b =>
+      '<option value="' + esc(b) + '"' + (b === graphState.branch ? ' selected' : '') + '>' + esc(b) + '</option>'
+    ).join('');
+  }
 }
 
-function renderAudit() {
-  const tbody = document.getElementById('auditTbody');
-  if (!state.audit || state.audit.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="4" class="empty-cell">暂无审计记录</td></tr>';
+function renderGraphEmpty(title, desc) {
+  const el = document.getElementById('graphEmpty');
+  el.innerHTML =
+    '<div style="font-size:14px;font-weight:600;color:var(--text);">' + esc(title) + '</div>' +
+    '<div style="font-size:12px;max-width:400px;">' + esc(desc) + '</div>' +
+    '<button type="button" class="btn btn-primary" id="btnEmptyGoReposInner">前往仓库与分支</button>';
+  el.classList.remove('hidden');
+  document.getElementById('graphEdgesLayer').innerHTML = '';
+  document.getElementById('graphNodesLayer').innerHTML = '';
+  const btn = document.getElementById('btnEmptyGoReposInner');
+  if (btn) btn.addEventListener('click', () => switchView('repos'));
+}
+
+async function loadGraphData() {
+  if (!graphState.repo) return;
+  const pill = document.getElementById('graphStatsPill');
+  pill.textContent = '正在加载图谱 ' + graphState.repo + '@' + (graphState.branch || 'main') + '...';
+  try {
+    const qs = new URLSearchParams({
+      repo: graphState.repo,
+      branch: graphState.branch || '',
+      mode: graphState.mode,
+      limit: '64'
+    });
+    if (graphState.focusSymbol) qs.set('symbol', graphState.focusSymbol);
+    const data = await api('/admin/api/graph?' + qs.toString());
+    graphState.data = data;
+
+    if (!data.indexed || !data.nodes || data.nodes.length === 0) {
+      pill.textContent = data.repo + '@' + data.branch + ' · 暂无图谱节点';
+      renderGraphEmpty(
+        data.indexed ? '未找到匹配的函数或调用关系' : '该分支尚未构建知识图谱',
+        data.indexed
+          ? '可以尝试清空聚焦词查看全览热点，或切换到「文件依赖图谱」。'
+          : '请前往「仓库与分支」对该仓库点击「刷新」，系统将在后台线程自动解析符号与调用边。'
+      );
+      graphState.nodes = [];
+      graphState.edges = [];
+      graphState.selectedNodeId = null;
+      renderInspector();
+      return;
+    }
+
+    document.getElementById('graphEmpty').classList.add('hidden');
+    pill.textContent =
+      data.repo + '@' + data.branch + ' (' + (data.headSha || '-') + ') · 显示 ' +
+      data.stats.shownNodes + '/' + data.stats.totalSymbols + ' 节点 · ' +
+      data.stats.shownEdges + '/' + data.stats.totalEdges + ' 调用边';
+
+    initForceLayout(data.nodes, data.edges);
+    if (graphState.focusSymbol) {
+      const focusNode = graphState.nodes.find(n => n.isFocus) || graphState.nodes[0];
+      graphState.selectedNodeId = focusNode ? focusNode.id : null;
+      graphState.inspectorTab = 'detail';
+    } else if (!graphState.nodes.some(n => n.id === graphState.selectedNodeId)) {
+      graphState.selectedNodeId = null;
+      graphState.inspectorTab = 'hubs';
+    }
+
+    fitGraphViewport();
+    renderGraphSvg();
+    renderInspector();
+  } catch (err) {
+    pill.textContent = '图谱加载失败';
+    showToast('加载图谱失败：' + err.message, 'error');
+  }
+}
+
+function initForceLayout(rawNodes, rawEdges) {
+  const W = 920;
+  const H = 600;
+  const cx = W / 2;
+  const cy = H / 2;
+  const count = rawNodes.length;
+  const baseRadius = Math.min(240, 65 + count * 4);
+
+  const nodes = rawNodes.map((n, i) => {
+    const angle = (2 * Math.PI * i) / Math.max(count, 1);
+    const r = n.isFocus ? 20 : baseRadius * (0.72 + ((i * 37) % 30) / 100);
+    const deg = (n.inDegree || 0) + (n.outDegree || 0);
+    return Object.assign({}, n, {
+      x: cx + Math.cos(angle) * r,
+      y: cy + Math.sin(angle) * r,
+      vx: 0,
+      vy: 0,
+      radius: n.isFocus ? 20 : Math.max(10, Math.min(18, 10 + Math.sqrt(deg) * 1.9))
+    });
+  });
+
+  const byId = new Map(nodes.map(n => [n.id, n]));
+  const edges = rawEdges.filter(e => byId.has(e.source) && byId.has(e.target));
+
+  // Fast deterministic force-directed relaxation
+  const iterations = Math.min(140, Math.max(60, count * 2));
+  const repulsion = count > 40 ? 2600 : 3800;
+  const springLen = count > 40 ? 92 : 118;
+
+  for (let iter = 0; iter < iterations; iter++) {
+    const alpha = 1 - iter / iterations;
+    for (let i = 0; i < nodes.length; i++) {
+      const a = nodes[i];
+      for (let j = i + 1; j < nodes.length; j++) {
+        const b = nodes[j];
+        let dx = a.x - b.x;
+        let dy = a.y - b.y;
+        let d2 = dx * dx + dy * dy + 0.01;
+        let d = Math.sqrt(d2);
+        const minGap = a.radius + b.radius + 26;
+        let f = repulsion / d2;
+        if (d < minGap) f += (minGap - d) * 1.6;
+        const fx = (dx / d) * f;
+        const fy = (dy / d) * f;
+        a.vx += fx * 0.06;
+        a.vy += fy * 0.06;
+        b.vx -= fx * 0.06;
+        b.vy -= fy * 0.06;
+      }
+    }
+
+    for (let k = 0; k < edges.length; k++) {
+      const e = edges[k];
+      const a = byId.get(e.source);
+      const b = byId.get(e.target);
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const d = Math.sqrt(dx * dx + dy * dy) || 1;
+      const force = (d - springLen) * 0.045;
+      const fx = (dx / d) * force;
+      const fy = (dy / d) * force;
+      a.vx += fx;
+      a.vy += fy;
+      b.vx -= fx;
+      b.vy -= fy;
+    }
+
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      n.vx += (cx - n.x) * (n.isFocus ? 0.06 : 0.012);
+      n.vy += (cy - n.y) * (n.isFocus ? 0.06 : 0.012);
+      n.vx *= 0.78;
+      n.vy *= 0.78;
+      n.x += Math.max(-24, Math.min(24, n.vx)) * (0.35 + 0.65 * alpha);
+      n.y += Math.max(-24, Math.min(24, n.vy)) * (0.35 + 0.65 * alpha);
+    }
+  }
+
+  graphState.nodes = nodes;
+  graphState.edges = edges;
+}
+
+function fitGraphViewport() {
+  const nodes = graphState.nodes;
+  if (!nodes.length) {
+    graphState.tx = 0; graphState.ty = 0; graphState.scale = 1;
+    applyGraphTransform();
     return;
   }
-  tbody.innerHTML = state.audit.slice(0, 15).map(a =>
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  nodes.forEach(n => {
+    if (n.x - 40 < minX) minX = n.x - 40;
+    if (n.x + 40 > maxX) maxX = n.x + 40;
+    if (n.y - 30 < minY) minY = n.y - 30;
+    if (n.y + 42 > maxY) maxY = n.y + 42;
+  });
+  const bw = Math.max(180, maxX - minX);
+  const bh = Math.max(140, maxY - minY);
+  const scale = Math.min(1.35, Math.max(0.35, Math.min(860 / bw, 540 / bh)));
+  const midX = (minX + maxX) / 2;
+  const midY = (minY + maxY) / 2;
+  graphState.scale = scale;
+  graphState.tx = 460 - midX * scale;
+  graphState.ty = 300 - midY * scale;
+  applyGraphTransform();
+}
+
+function applyGraphTransform() {
+  const vp = document.getElementById('graphViewport');
+  if (vp) {
+    vp.setAttribute('transform', 'translate(' + graphState.tx.toFixed(1) + ',' + graphState.ty.toFixed(1) + ') scale(' + graphState.scale.toFixed(3) + ')');
+  }
+}
+
+function nodePalette(kind) {
+  if (kind === 'class' || kind === 'interface') return { fill: '#EEF2FF', stroke: '#4F46E5', text: '#312E81' };
+  if (kind === 'struct' || kind === 'enum' || kind === 'namespace') return { fill: '#F0FDFA', stroke: '#0D9488', text: '#115E59' };
+  if (kind === 'file') return { fill: '#ECFDF5', stroke: '#059669', text: '#065F46' };
+  if (kind === 'external') return { fill: '#F8FAFC', stroke: '#94A3B8', text: '#475569' };
+  return { fill: '#EFF6FF', stroke: '#2563EB', text: '#1E3A8A' };
+}
+
+function renderGraphSvg() {
+  const nodes = graphState.nodes;
+  const edges = graphState.edges;
+  const byId = new Map(nodes.map(n => [n.id, n]));
+  const activeId = graphState.hoverNodeId || graphState.selectedNodeId;
+
+  const connected = new Set();
+  if (activeId) {
+    connected.add(activeId);
+    edges.forEach(e => {
+      if (e.source === activeId) connected.add(e.target);
+      if (e.target === activeId) connected.add(e.source);
+    });
+  }
+
+  const edgesHtml = edges.map(e => {
+    const s = byId.get(e.source);
+    const t = byId.get(e.target);
+    if (!s || !t) return '';
+    const dx = t.x - s.x;
+    const dy = t.y - s.y;
+    const dist = Math.sqrt(dx * dx + dy * dy) || 1;
+    const sx = s.x + (dx / dist) * (s.radius + 2);
+    const sy = s.y + (dy / dist) * (s.radius + 2);
+    const tx = t.x - (dx / dist) * (t.radius + 4);
+    const ty = t.y - (dy / dist) * (t.radius + 4);
+    const mx = (sx + tx) / 2 - (dy / dist) * 14;
+    const my = (sy + ty) / 2 + (dx / dist) * 14;
+
+    let stroke = '#94A3B8';
+    let marker = 'url(#arrow-default)';
+    let opacity = 0.55;
+    let width = Math.min(3.2, 1.15 + Math.log2(e.weight || 1) * 0.65);
+
+    if (activeId) {
+      if (e.source === activeId) {
+        stroke = '#2563EB'; marker = 'url(#arrow-out)'; opacity = 0.95; width += 0.6;
+      } else if (e.target === activeId) {
+        stroke = '#D97706'; marker = 'url(#arrow-in)'; opacity = 0.95; width += 0.6;
+      } else {
+        opacity = 0.12;
+      }
+    }
+
+    return '<path d="M ' + sx.toFixed(1) + ' ' + sy.toFixed(1) + ' Q ' + mx.toFixed(1) + ' ' + my.toFixed(1) + ' ' + tx.toFixed(1) + ' ' + ty.toFixed(1) +
+      '" fill="none" stroke="' + stroke + '" stroke-width="' + width.toFixed(2) + '" stroke-opacity="' + opacity +
+      '" marker-end="' + marker + '"></path>';
+  }).join('');
+
+  const nodesHtml = nodes.map(n => {
+    const pal = nodePalette(n.kind);
+    const isSel = n.id === graphState.selectedNodeId;
+    const isDim = activeId && !connected.has(n.id);
+    const opacity = isDim ? 0.22 : 1;
+    const labelText = n.label.length > 22 ? (n.label.slice(0, 21) + '…') : n.label;
+    const dash = n.isExternal ? ' stroke-dasharray="3 2"' : '';
+    const halo = (isSel || n.isFocus)
+      ? '<circle r="' + (n.radius + 5) + '" fill="none" stroke="' + (isSel ? '#2563EB' : '#4F46E5') + '" stroke-width="2" stroke-opacity="0.45"></circle>'
+      : '';
+
+    return '<g class="g-node" data-node-id="' + esc(n.id) + '" transform="translate(' + n.x.toFixed(1) + ',' + n.y.toFixed(1) + ')" style="cursor:pointer;opacity:' + opacity + ';">' +
+      halo +
+      '<circle r="' + n.radius.toFixed(1) + '" fill="' + pal.fill + '" stroke="' + pal.stroke + '" stroke-width="' + (isSel ? '2.6' : '1.8') + '"' + dash + '></circle>' +
+      '<text y="' + (n.radius + 14).toFixed(1) + '" text-anchor="middle" font-size="11" font-weight="' + (isSel || n.isFocus ? '700' : '500') +
+      '" fill="' + pal.text + '" font-family="var(--font-mono)">' + esc(labelText) + '</text>' +
+    '</g>';
+  }).join('');
+
+  document.getElementById('graphEdgesLayer').innerHTML = edgesHtml;
+  document.getElementById('graphNodesLayer').innerHTML = nodesHtml;
+}
+
+function selectGraphNode(nodeId) {
+  graphState.selectedNodeId = nodeId;
+  graphState.inspectorTab = 'detail';
+  updateInspectorTabs();
+  renderGraphSvg();
+  renderInspector();
+}
+
+function updateInspectorTabs() {
+  document.querySelectorAll('.inspector-tab[data-insp]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.insp === graphState.inspectorTab);
+  });
+}
+
+function renderInspector() {
+  updateInspectorTabs();
+  const body = document.getElementById('inspectorBody');
+  const data = graphState.data;
+  if (!data || !data.indexed) {
+    body.innerHTML = '<div class="empty-cell">选择一个已索引的仓库与分支后，可在此查看函数签名、上下游调用链与热点函数榜。</div>';
+    return;
+  }
+
+  if (graphState.inspectorTab === 'hubs') {
+    const hubs = data.topHubs || [];
+    if (hubs.length === 0) {
+      body.innerHTML = '<div class="empty-cell">该分支暂无热点函数数据</div>';
+      return;
+    }
+    body.innerHTML =
+      '<div class="rel-section-title">核心热点函数（按被调用 + 主动调用排序）</div>' +
+      '<div class="rel-list">' + hubs.map(h =>
+        '<button type="button" class="rel-item" data-focus-symbol="' + esc(h.qualifiedName) + '">' +
+          '<div style="min-width:0;flex:1;">' +
+            '<div class="rel-name">' + esc(h.name) + '</div>' +
+            '<div class="rel-meta" style="overflow:hidden;text-overflow:ellipsis;">' + esc(h.path) + ':' + h.line + '</div>' +
+          '</div>' +
+          '<span class="rel-meta">入 ' + h.inDegree + ' / 出 ' + h.outDegree + '</span>' +
+        '</button>'
+      ).join('') + '</div>';
+    return;
+  }
+
+  if (graphState.inspectorTab === 'symbols') {
+    const allSyms = data.symbols || [];
+    const q = (graphState.symbolFilter || '').trim().toLowerCase();
+    const filtered = allSyms.filter(s => !q || s.name.toLowerCase().includes(q) || s.qualifiedName.toLowerCase().includes(q) || s.path.toLowerCase().includes(q)).slice(0, 80);
+    body.innerHTML =
+      '<input id="inspSymFilter" class="input mono" placeholder="筛选函数 / 类 / 文件..." value="' + esc(graphState.symbolFilter) + '" />' +
+      '<div class="rel-list">' + (filtered.length > 0 ? filtered.map(s =>
+        '<button type="button" class="rel-item" data-focus-symbol="' + esc(s.qualifiedName) + '">' +
+          '<div style="min-width:0;flex:1;">' +
+            '<div class="rel-name">' + esc(s.name) + '</div>' +
+            '<div class="rel-meta" style="overflow:hidden;text-overflow:ellipsis;">' + esc(s.path) + ':' + s.line + '</div>' +
+          '</div>' +
+          '<span class="kind-badge kind-' + esc(s.kind) + '">' + esc(s.kind) + '</span>' +
+        '</button>'
+      ).join('') : '<div class="empty-cell">无匹配符号</div>') + '</div>';
+    const inp = document.getElementById('inspSymFilter');
+    if (inp) {
+      inp.addEventListener('input', (ev) => {
+        graphState.symbolFilter = ev.target.value;
+        renderInspector();
+        const nextInp = document.getElementById('inspSymFilter');
+        if (nextInp) { nextInp.focus(); nextInp.selectionStart = nextInp.selectionEnd = nextInp.value.length; }
+      });
+    }
+    return;
+  }
+
+  // Detail tab
+  const node = graphState.nodes.find(n => n.id === graphState.selectedNodeId);
+  if (!node) {
+    body.innerHTML =
+      '<div class="empty-cell" style="padding:18px 8px !important;">点击左侧画布中的任意节点，查看函数签名、文件路径与上下游调用链。</div>' +
+      '<button type="button" class="btn" id="btnSwitchToHubs">查看热点函数排行榜</button>';
+    const b = document.getElementById('btnSwitchToHubs');
+    if (b) b.addEventListener('click', () => { graphState.inspectorTab = 'hubs'; renderInspector(); });
+    return;
+  }
+
+  const byId = new Map(graphState.nodes.map(n => [n.id, n]));
+  const callers = graphState.edges.filter(e => e.target === node.id).map(e => byId.get(e.source)).filter(Boolean);
+  const callees = graphState.edges.filter(e => e.source === node.id).map(e => byId.get(e.target)).filter(Boolean);
+
+  body.innerHTML =
+    '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
+      '<span class="kind-badge kind-' + esc(node.kind) + '">' + esc(node.kind) + '</span>' +
+      '<span class="mono" style="font-size:11px;color:var(--text-muted);">入度 ' + (node.inDegree || 0) + ' · 出度 ' + (node.outDegree || 0) + '</span>' +
+    '</div>' +
+    '<div class="node-card-title">' + esc(node.qualifiedName) + '</div>' +
+    '<div class="mono" style="font-size:11px;color:var(--text-muted);word-break:break-all;">' + esc(node.path) + (node.kind === 'file' ? '' : (':' + node.line)) + '</div>' +
+    (node.signature ? '<div class="node-sig">' + esc(node.signature) + '</div>' : '') +
+    (!node.isExternal && node.kind !== 'file' ? (
+      '<div style="display:flex;gap:6px;">' +
+        '<button type="button" class="btn-xs accent" style="flex:1;" data-focus-symbol="' + esc(node.qualifiedName) + '">以此节点为中心展开</button>' +
+        (graphState.focusSymbol ? '<button type="button" class="btn-xs subtle" id="btnInspReset">返回全览</button>' : '') +
+      '</div>'
+    ) : '') +
+    '<div>' +
+      '<div class="rel-section-title">调用方 Callers (' + callers.length + ')</div>' +
+      '<div class="rel-list">' + (callers.length ? callers.map(c =>
+        '<button type="button" class="rel-item" data-select-node="' + esc(c.id) + '">' +
+          '<span class="rel-name">' + esc(c.label) + '</span>' +
+          '<span class="rel-meta">← 调用</span>' +
+        '</button>'
+      ).join('') : '<div style="font-size:12px;color:var(--text-muted);">当前视图中无上游调用方</div>') + '</div>' +
+    '</div>' +
+    '<div>' +
+      '<div class="rel-section-title">被调方 Callees (' + callees.length + ')</div>' +
+      '<div class="rel-list">' + (callees.length ? callees.map(c =>
+        '<button type="button" class="rel-item" data-select-node="' + esc(c.id) + '">' +
+          '<span class="rel-name">' + esc(c.label) + '</span>' +
+          '<span class="rel-meta">' + (c.isExternal ? '外部' : '→ 跳转') + '</span>' +
+        '</button>'
+      ).join('') : '<div style="font-size:12px;color:var(--text-muted);">当前视图中无下游调用</div>') + '</div>' +
+    '</div>' +
+    (node.dependencies && node.dependencies.length ? (
+      '<div>' +
+        '<div class="rel-section-title">文件依赖 Imports (' + node.dependencies.length + ')</div>' +
+        '<div style="display:flex;flex-wrap:wrap;gap:4px;">' + node.dependencies.map(d =>
+          '<span class="meta-chip">' + esc(d) + '</span>'
+        ).join('') + '</div>' +
+      '</div>'
+    ) : '');
+
+  const resetBtn = document.getElementById('btnInspReset');
+  if (resetBtn) {
+    resetBtn.addEventListener('click', () => {
+      graphState.focusSymbol = '';
+      document.getElementById('graphSymbolInput').value = '';
+      loadGraphData();
+    });
+  }
+}
+
+/* ==================== VIEW 4: AUDIT ==================== */
+function renderAudit() {
+  const all = state.audit || [];
+  const total = all.length;
+  const allowedCount = all.filter(a => a.allowed).length;
+  const deniedCount = total - allowedCount;
+  const avgMs = total > 0 ? Math.round(all.reduce((sum, a) => sum + (a.durationMs || 0), 0) / total) : 0;
+
+  document.getElementById('auditKpiTotal').textContent = fmtNum(total);
+  document.getElementById('auditKpiAllowRate').textContent = total > 0 ? Math.round((allowedCount / total) * 100) + '%' : '-';
+  document.getElementById('auditKpiDenied').textContent = fmtNum(deniedCount);
+  document.getElementById('auditKpiAvgMs').textContent = avgMs + ' ms';
+
+  const q = (document.getElementById('auditSearchInput').value || '').trim().toLowerCase();
+  const resFilter = document.getElementById('auditResultFilter').value;
+  const filtered = all.filter(a => {
+    if (resFilter === 'allowed' && !a.allowed) return false;
+    if (resFilter === 'denied' && a.allowed) return false;
+    if (!q) return true;
+    const blob = ((a.userId || '') + ' ' + (a.tool || '') + ' ' + (a.repos || []).join(' ')).toLowerCase();
+    return blob.includes(q);
+  });
+
+  document.getElementById('auditCountCaption').textContent = '显示 ' + filtered.length + ' / ' + total + ' 条记录';
+  const tbody = document.getElementById('auditTbody');
+  if (filtered.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="6" class="empty-cell">' + (total === 0 ? '暂无 MCP 权限审计记录' : '无匹配审计记录') + '</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = filtered.map(a =>
     '<tr>' +
-      '<td class="mono tabular" style="color:var(--text-muted);">' + new Date(a.ts).toLocaleTimeString() + '</td>' +
+      '<td class="mono tabular" style="color:var(--text-muted);white-space:nowrap;">' + new Date(a.ts).toLocaleString() + '</td>' +
       '<td class="mono">' + esc(a.userId) + '</td>' +
-      '<td class="mono">' + esc(a.tool) + (a.repos && a.repos.length ? (' · ' + esc(a.repos.join(', '))) : '') + '</td>' +
+      '<td class="mono" style="font-weight:600;">' + esc(a.tool) + '</td>' +
+      '<td class="mono" style="color:var(--text-secondary);">' + esc((a.repos || []).join(', ') || '-') + '</td>' +
+      '<td class="mono tabular" style="text-align:right;">' + fmtNum(a.resultCount || 0) + '</td>' +
       '<td style="text-align:right;white-space:nowrap;">' +
         '<span class="' + (a.allowed ? 'audit-ok' : 'audit-deny') + '">' + (a.allowed ? '允许' : '拒绝') + '</span>' +
         '<span class="mono tabular" style="margin-left:6px;color:var(--text-muted);">' + a.durationMs + ' ms</span>' +
       '</td>' +
     '</tr>'
   ).join('');
+}
+
+/* ==================== MODALS & CRUD ==================== */
+function showRepoLogs(repoId) {
+  const repo = (state.repos || []).find(r => r.id === repoId);
+  const job = repo?.latestJob || (state.jobs || []).find(j => j.repoId === repoId);
+  if (!job) { showToast('该仓库暂无刷新日志', 'info'); return; }
+  document.getElementById('logModalTitle').textContent = '最近刷新日志 · ' + job.repoId;
+  document.getElementById('logModalBody').textContent = (job.logs || []).join('\\n') || '(无日志)';
+  document.getElementById('logModal').classList.add('open');
 }
 
 function toggleExpand(repoId) {
@@ -1059,10 +2012,7 @@ function toggleExpand(repoId) {
 function previewRepoIdentity() {
   const wrap = document.getElementById('inferredPreview');
   const badge = document.getElementById('inferredIdBadge');
-  if (editingRepoId) {
-    wrap.classList.add('hidden');
-    return;
-  }
+  if (editingRepoId) { wrap.classList.add('hidden'); return; }
   const rawUrl = document.getElementById('fRemoteUrl').value.trim();
   let inferredId = '';
   if (rawUrl) {
@@ -1079,13 +2029,8 @@ function previewRepoIdentity() {
     if (p.toLowerCase().endsWith('.git')) p = p.slice(0, -4);
     inferredId = p.replace(/^\\/+|\\/+$/g, '');
   }
-
-  if (inferredId) {
-    badge.textContent = inferredId;
-    wrap.classList.remove('hidden');
-  } else {
-    wrap.classList.add('hidden');
-  }
+  if (inferredId) { badge.textContent = inferredId; wrap.classList.remove('hidden'); }
+  else { wrap.classList.add('hidden'); }
 }
 
 function openRepoModal(repoId = null) {
@@ -1102,21 +2047,9 @@ function openRepoModal(repoId = null) {
   document.getElementById('repoModal').classList.add('open');
 }
 
-function closeRepoModal() {
-  setFormError('');
-  document.getElementById('repoModal').classList.remove('open');
-}
-
-function openDeleteConfirm(repoId) {
-  pendingDeleteRepoId = repoId;
-  document.getElementById('confirmTarget').textContent = repoId;
-  document.getElementById('confirmModal').classList.add('open');
-}
-
-function closeDeleteConfirm() {
-  pendingDeleteRepoId = null;
-  document.getElementById('confirmModal').classList.remove('open');
-}
+function closeRepoModal() { setFormError(''); document.getElementById('repoModal').classList.remove('open'); }
+function openDeleteConfirm(repoId) { pendingDeleteRepoId = repoId; document.getElementById('confirmTarget').textContent = repoId; document.getElementById('confirmModal').classList.add('open'); }
+function closeDeleteConfirm() { pendingDeleteRepoId = null; document.getElementById('confirmModal').classList.remove('open'); }
 
 async function submitRepoForm() {
   const remoteUrl = document.getElementById('fRemoteUrl').value.trim();
@@ -1137,16 +2070,14 @@ async function submitRepoForm() {
     enabled: document.getElementById('fEnabled').checked,
     refreshNow: !editingRepoId && document.getElementById('fRefreshNow').checked,
   };
-
   try {
     const res = await api('/admin/api/repos', {
       method: editingRepoId ? 'PUT' : 'POST',
       body: JSON.stringify(payload),
     });
     const finalId = (res && res.repo && res.repo.id) ? res.repo.id : (editingRepoId || '');
-    const label = editingRepoId ? '仓库配置已更新并热生效' : '仓库已录入并热生效';
     closeRepoModal();
-    showToast(label + (finalId ? ('：' + finalId) : ''), 'success');
+    showToast((editingRepoId ? '仓库配置已更新：' : '仓库已录入并开始刷新：') + finalId, 'success');
     await loadOverview();
   } catch (err) {
     setFormError(err.message);
@@ -1184,7 +2115,7 @@ async function triggerRefreshAll(force) {
   }
 }
 
-// Event bindings (no inline JS attribute interpolation, zero native alert/confirm)
+/* ==================== EVENT BINDINGS ==================== */
 document.getElementById('btnSaveToken').addEventListener('click', saveToken);
 document.getElementById('btnAddRepo').addEventListener('click', () => openRepoModal());
 document.getElementById('btnRefreshAll').addEventListener('click', () => triggerRefreshAll(false));
@@ -1194,12 +2125,15 @@ document.getElementById('btnSubmitRepo').addEventListener('click', submitRepoFor
 document.getElementById('fRemoteUrl').addEventListener('input', previewRepoIdentity);
 document.getElementById('btnConfirmCancel').addEventListener('click', closeDeleteConfirm);
 document.getElementById('btnConfirmOk').addEventListener('click', executeDeleteRepo);
-document.getElementById('btnCloseLogModal').addEventListener('click', () => {
-  document.getElementById('logModal').classList.remove('open');
+document.getElementById('btnCloseLogModal').addEventListener('click', () => document.getElementById('logModal').classList.remove('open'));
+document.getElementById('btnGoReposFromOverview').addEventListener('click', () => switchView('repos'));
+document.getElementById('btnEmptyGoRepos').addEventListener('click', () => switchView('repos'));
+
+document.querySelectorAll('.nav-item[data-view]').forEach(btn => {
+  btn.addEventListener('click', () => switchView(btn.dataset.view));
 });
 
-// Close custom modal cards when clicking backdrop or pressing Escape
-['repoModal', 'logModal', 'confirmModal'].forEach((modalId) => {
+['repoModal', 'logModal', 'confirmModal'].forEach(modalId => {
   const el = document.getElementById(modalId);
   el.addEventListener('click', (ev) => {
     if (ev.target === el) {
@@ -1210,39 +2144,23 @@ document.getElementById('btnCloseLogModal').addEventListener('click', () => {
   });
 });
 document.addEventListener('keydown', (ev) => {
-  if (ev.key === 'Escape') {
-    closeRepoModal();
-    closeDeleteConfirm();
-    document.getElementById('logModal').classList.remove('open');
-  }
+  if (ev.key === 'Escape') { closeRepoModal(); closeDeleteConfirm(); document.getElementById('logModal').classList.remove('open'); }
 });
 
+// Overview bar click -> open graph directly
+document.getElementById('chartRepoBars').addEventListener('click', (ev) => {
+  const row = ev.target.closest('[data-overview-graph]');
+  if (row) openGraphFor(row.dataset.overviewGraph);
+});
+
+// Repos view filters & row actions
 document.getElementById('filterInput').addEventListener('input', renderRepos);
 document.getElementById('filterStatus').addEventListener('change', renderRepos);
-
-document.querySelectorAll('.nav-item[data-nav]').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    const target = btn.dataset.nav;
-    document.querySelectorAll('.nav-item[data-nav]').forEach(b => b.classList.remove('active'));
-    btn.classList.add('active');
-    if (target === 'scip') {
-      scipOnlyFilter = !scipOnlyFilter;
-      if (!scipOnlyFilter) {
-        btn.classList.remove('active');
-        document.querySelector('.nav-item[data-nav="repos"]').classList.add('active');
-      }
-      renderRepos();
-      document.getElementById('reposSection').scrollIntoView({ behavior: 'smooth', block: 'start' });
-    } else {
-      scipOnlyFilter = false;
-      renderRepos();
-      const map = { repos: 'reposSection', audit: 'auditSection' };
-      const el = document.getElementById(map[target]);
-      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
-  });
+document.getElementById('btnScipFilter').addEventListener('click', () => {
+  scipOnlyFilter = !scipOnlyFilter;
+  document.getElementById('btnScipFilter').classList.toggle('active', scipOnlyFilter);
+  renderRepos();
 });
-
 document.getElementById('reposTbody').addEventListener('click', (ev) => {
   const btn = ev.target.closest('button[data-action]');
   if (!btn) return;
@@ -1250,10 +2168,162 @@ document.getElementById('reposTbody').addEventListener('click', (ev) => {
   const action = btn.dataset.action;
   if (!repoId) return;
   if (action === 'toggle') toggleExpand(repoId);
+  else if (action === 'graph') openGraphFor(repoId, btn.dataset.branch || '');
   else if (action === 'refresh') triggerRefresh(repoId, false);
   else if (action === 'logs') showRepoLogs(repoId);
   else if (action === 'edit') openRepoModal(repoId);
   else if (action === 'delete') openDeleteConfirm(repoId);
+});
+
+// Audit view filters
+document.getElementById('auditSearchInput').addEventListener('input', renderAudit);
+document.getElementById('auditResultFilter').addEventListener('change', renderAudit);
+
+// Knowledge Graph controls
+document.getElementById('graphRepoSelect').addEventListener('change', (ev) => {
+  graphState.repo = ev.target.value;
+  graphState.branch = '';
+  graphState.focusSymbol = '';
+  document.getElementById('graphSymbolInput').value = '';
+  syncGraphSelectors();
+  loadGraphData();
+});
+document.getElementById('graphBranchSelect').addEventListener('change', (ev) => {
+  graphState.branch = ev.target.value;
+  loadGraphData();
+});
+document.querySelectorAll('.seg-btn[data-graph-mode]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    graphState.mode = btn.dataset.graphMode;
+    document.querySelectorAll('.seg-btn[data-graph-mode]').forEach(b => b.classList.toggle('active', b === btn));
+    loadGraphData();
+  });
+});
+document.getElementById('btnGraphFocus').addEventListener('click', () => {
+  graphState.focusSymbol = document.getElementById('graphSymbolInput').value.trim();
+  loadGraphData();
+});
+document.getElementById('graphSymbolInput').addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter') {
+    graphState.focusSymbol = ev.target.value.trim();
+    loadGraphData();
+  }
+});
+document.getElementById('btnGraphResetFocus').addEventListener('click', () => {
+  graphState.focusSymbol = '';
+  document.getElementById('graphSymbolInput').value = '';
+  loadGraphData();
+});
+document.getElementById('btnZoomIn').addEventListener('click', () => { graphState.scale = Math.min(2.6, graphState.scale * 1.2); applyGraphTransform(); });
+document.getElementById('btnZoomOut').addEventListener('click', () => { graphState.scale = Math.max(0.25, graphState.scale / 1.2); applyGraphTransform(); });
+document.getElementById('btnZoomFit').addEventListener('click', fitGraphViewport);
+document.getElementById('btnRelayout').addEventListener('click', () => {
+  if (graphState.data && graphState.data.nodes) {
+    initForceLayout(graphState.data.nodes, graphState.data.edges);
+    fitGraphViewport();
+    renderGraphSvg();
+  }
+});
+
+// Inspector tabs & item clicks
+document.querySelectorAll('.inspector-tab[data-insp]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    graphState.inspectorTab = btn.dataset.insp;
+    renderInspector();
+  });
+});
+document.getElementById('inspectorBody').addEventListener('click', (ev) => {
+  const selBtn = ev.target.closest('[data-select-node]');
+  if (selBtn) { selectGraphNode(selBtn.dataset.selectNode); return; }
+  const focBtn = ev.target.closest('[data-focus-symbol]');
+  if (focBtn) {
+    const sym = focBtn.dataset.focusSymbol;
+    graphState.mode = 'call';
+    document.querySelectorAll('.seg-btn[data-graph-mode]').forEach(b => b.classList.toggle('active', b.dataset.graphMode === 'call'));
+    graphState.focusSymbol = sym;
+    document.getElementById('graphSymbolInput').value = sym;
+    loadGraphData();
+  }
+});
+
+// Interactive SVG pan / zoom / drag nodes / hover / click
+const svgEl = document.getElementById('graphSvg');
+function clientToGraph(ev) {
+  const rect = svgEl.getBoundingClientRect();
+  const vx = ((ev.clientX - rect.left) / rect.width) * 920;
+  const vy = ((ev.clientY - rect.top) / rect.height) * 600;
+  return { x: (vx - graphState.tx) / graphState.scale, y: (vy - graphState.ty) / graphState.scale, vx, vy };
+}
+
+svgEl.addEventListener('mousedown', (ev) => {
+  const nodeEl = ev.target.closest('.g-node');
+  if (nodeEl) {
+    const id = nodeEl.dataset.nodeId;
+    const node = graphState.nodes.find(n => n.id === id);
+    if (node) {
+      graphState.draggingNode = node;
+      selectGraphNode(id);
+    }
+    return;
+  }
+  graphState.panning = true;
+  svgEl.classList.add('dragging');
+  const pt = clientToGraph(ev);
+  graphState.panStartX = pt.vx;
+  graphState.panStartY = pt.vy;
+  graphState.panOrigTx = graphState.tx;
+  graphState.panOrigTy = graphState.ty;
+});
+
+window.addEventListener('mousemove', (ev) => {
+  if (graphState.draggingNode) {
+    const pt = clientToGraph(ev);
+    graphState.draggingNode.x = pt.x;
+    graphState.draggingNode.y = pt.y;
+    renderGraphSvg();
+    return;
+  }
+  if (graphState.panning) {
+    const pt = clientToGraph(ev);
+    graphState.tx = graphState.panOrigTx + (pt.vx - graphState.panStartX);
+    graphState.ty = graphState.panOrigTy + (pt.vy - graphState.panStartY);
+    applyGraphTransform();
+  }
+});
+
+window.addEventListener('mouseup', () => {
+  graphState.draggingNode = null;
+  if (graphState.panning) {
+    graphState.panning = false;
+    svgEl.classList.remove('dragging');
+  }
+});
+
+svgEl.addEventListener('wheel', (ev) => {
+  ev.preventDefault();
+  const pt = clientToGraph(ev);
+  const factor = ev.deltaY < 0 ? 1.12 : 0.89;
+  const nextScale = Math.min(2.8, Math.max(0.25, graphState.scale * factor));
+  graphState.tx = pt.vx - pt.x * nextScale;
+  graphState.ty = pt.vy - pt.y * nextScale;
+  graphState.scale = nextScale;
+  applyGraphTransform();
+}, { passive: false });
+
+svgEl.addEventListener('mouseover', (ev) => {
+  const nodeEl = ev.target.closest('.g-node');
+  const nextHover = nodeEl ? nodeEl.dataset.nodeId : null;
+  if (nextHover !== graphState.hoverNodeId) {
+    graphState.hoverNodeId = nextHover;
+    renderGraphSvg();
+  }
+});
+
+svgEl.addEventListener('mouseleave', () => {
+  if (graphState.hoverNodeId) {
+    graphState.hoverNodeId = null;
+    renderGraphSvg();
+  }
 });
 
 loadOverview();

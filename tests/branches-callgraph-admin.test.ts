@@ -236,11 +236,42 @@ describe("Multi-branch support, call-graph refresh pipeline, and Admin Web Conso
       "release/2.0",
     ]);
 
-    // 3. Built-in /admin Web Console HTML renders cleanly
+    // 3. Built-in /admin Web Console HTML renders cleanly with 4 dedicated views
     const uiRes = await fetch(`${baseUrl}/admin`);
     expect(uiRes.status).toBe(200);
     const html = await uiRes.text();
     expect(html).toContain("Code MCP 管理台");
+    expect(html).toContain('id="view-overview"');
+    expect(html).toContain('id="view-repos"');
+    expect(html).toContain('id="view-graph"');
+    expect(html).toContain('id="view-audit"');
+
+    // 3b. Overview analytics & interactive Knowledge Graph API (/admin/api/graph)
+    expect(overview.analytics.symbolKinds.length).toBeGreaterThan(0);
+    expect(overview.repos[0].totalSymbols).toBeGreaterThan(0);
+
+    const graphRes = await fetch(
+      `${baseUrl}/admin/api/graph?repo=trade/order-service&branch=${encodeURIComponent("release/2.0")}&symbol=createOrder`,
+      { headers: { "X-Admin-Token": "admin-123" } }
+    );
+    expect(graphRes.status).toBe(200);
+    const graphJson = (await graphRes.json()) as any;
+    expect(graphJson.indexed).toBe(true);
+    expect(graphJson.nodes.some((n: any) => n.label === "createOrder" && n.isFocus)).toBe(true);
+    expect(graphJson.nodes.some((n: any) => n.label === "checkRiskV2")).toBe(true);
+    expect(graphJson.nodes.some((n: any) => n.label === "submit")).toBe(true);
+    expect(graphJson.edges.length).toBeGreaterThanOrEqual(2);
+    expect(graphJson.topHubs.length).toBeGreaterThan(0);
+
+    const fileGraphRes = await fetch(
+      `${baseUrl}/admin/api/graph?repo=trade/order-service&branch=${encodeURIComponent("release/2.0")}&mode=file`,
+      { headers: { "X-Admin-Token": "admin-123" } }
+    );
+    expect(fileGraphRes.status).toBe(200);
+    const fileGraph = (await fileGraphRes.json()) as any;
+    expect(fileGraph.mode).toBe("file");
+    expect(fileGraph.nodes.length).toBeGreaterThanOrEqual(2);
+    expect(fileGraph.edges.length).toBeGreaterThanOrEqual(1);
 
     // 4. Update scheduler interval live without restart
     const schedRes = await fetch(`${baseUrl}/admin/api/scheduler`, {
