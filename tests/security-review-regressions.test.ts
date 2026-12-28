@@ -30,8 +30,9 @@ describe("Code review security & edge-case regressions", () => {
     expect(() => new Function(match![1])).not.toThrow();
     // Ensure no browser-native alert/confirm/prompt popups are used
     expect(match![1]).not.toMatch(/\b(alert|confirm|prompt)\s*\(/);
-    // Ensure manual provider dropdown has been removed (auto-detected on server)
+    // Ensure manual provider dropdown & filter have been removed (auto-detected on server)
     expect(html).not.toContain('id="fProvider"');
+    expect(html).not.toContain('id="filterProvider"');
   });
 
   it("auto-detects GitLab / GitHub / local provider from remoteUrl", () => {

@@ -608,12 +608,6 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
               </svg>
               <input id="filterInput" class="input with-icon" type="text" placeholder="按仓库 ID 过滤..." />
             </div>
-            <select id="filterProvider" class="select" aria-label="平台筛选">
-              <option value="">全部平台</option>
-              <option value="gitlab">GitLab</option>
-              <option value="github">GitHub</option>
-              <option value="local">Local</option>
-            </select>
             <select id="filterStatus" class="select" aria-label="状态筛选">
               <option value="">全部状态</option>
               <option value="active">进行中</option>
@@ -901,13 +895,11 @@ function renderAll() {
 
 function renderRepos() {
   const q = (document.getElementById('filterInput').value || '').trim().toLowerCase();
-  const prov = document.getElementById('filterProvider').value;
   const stFilter = document.getElementById('filterStatus').value;
   const totalCount = (state.repos || []).length;
 
   const list = (state.repos || []).filter(r => {
     if (scipOnlyFilter && !r.hasScipIndex) return false;
-    if (prov && r.provider !== prov) return false;
     if (stFilter && classifyRepoStatus(r) !== stFilter) return false;
     if (!q) return true;
     return r.id.toLowerCase().includes(q);
@@ -1197,7 +1189,6 @@ document.addEventListener('keydown', (ev) => {
 });
 
 document.getElementById('filterInput').addEventListener('input', renderRepos);
-document.getElementById('filterProvider').addEventListener('change', renderRepos);
 document.getElementById('filterStatus').addEventListener('change', renderRepos);
 
 document.querySelectorAll('.nav-item[data-nav]').forEach((btn) => {
