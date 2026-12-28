@@ -44,7 +44,9 @@ export function resolveGitRef(repoRoot: string, branch?: string): { ref: string;
   }
 
   const clean = assertValidRefName(branch);
-  const candidates = [`refs/heads/${clean}`, `refs/remotes/origin/${clean}`, clean];
+  // Prefer freshly fetched origin/<branch> over potentially stale local branch refs;
+  // local-only repositories (no origin remote) cleanly fall through to refs/heads/<branch>.
+  const candidates = [`refs/remotes/origin/${clean}`, `refs/heads/${clean}`, clean];
   for (const candidate of candidates) {
     const sha = safeGitSync(repoRoot, ["rev-parse", "--short", `${candidate}^{commit}`]);
     if (sha) {
@@ -170,6 +172,51 @@ export function sanitizeGitRelPath(relPath: string): string {
     throw new PathSecurityError(`Access blocked for sensitive file: ${normalized}`);
   }
   return normalized === "." ? "" : normalized;
+}
+
+export function gitFileExistsAtRef(repoRoot: string, ref: string, relPath: string): boolean {
+  try {
+    const safePath = sanitizeGitRelPath(relPath);
+    if (!safePath) return false;
+    execFileSync("git", ["-C", repoRoot, "cat-file", "-e", `${ref}:${safePath}`], {
+      stdio: ["ignore", "ignore", "ignore"],
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function findCppPairedFileAtRef(repoRoot: string, ref: string, relPath: string): string | undefined {
+  const ext = path.extname(relPath).toLowerCase();
+  const headerExts = new Set([".h", ".hpp", ".hh", ".hxx"]);
+  const sourceExts = new Set([".cpp", ".cc", ".cxx", ".c"]);
+  const targetExts = headerExts.has(ext)
+    ? [...sourceExts]
+    : sourceExts.has(ext)
+      ? [...headerExts]
+      : [];
+  if (targetExts.length === 0) return undefined;
+
+  const baseName = path.basename(relPath, ext);
+  const dirName = path.posix.dirname(relPath.replace(/\\/g, "/"));
+  const candidateDirs = new Set<string>([dirName]);
+  if (dirName.startsWith("include/") || dirName === "include") {
+    candidateDirs.add(dirName.replace(/^include\b/, "src"));
+  }
+  if (dirName.startsWith("src/") || dirName === "src") {
+    candidateDirs.add(dirName.replace(/^src\b/, "include"));
+  }
+
+  for (const dir of candidateDirs) {
+    for (const targetExt of targetExts) {
+      const candidate = dir === "." ? `${baseName}${targetExt}` : `${dir}/${baseName}${targetExt}`;
+      if (gitFileExistsAtRef(repoRoot, ref, candidate)) {
+        return candidate;
+      }
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -318,12 +365,16 @@ export async function searchGitRefWithGrep(
   const limit = Math.min(Math.max(options.maxResults ?? 30, 1), 100);
   const args = ["-C", repoRoot, "grep", "-n", "--no-color", options.isRegex ? "-E" : "-F", "-e", query, resolved.ref];
   if (options.fileGlob) {
-    args.push("--", options.fileGlob);
+    const cleanGlob = options.fileGlob.trim();
+    if (cleanGlob.startsWith("-") || cleanGlob.startsWith(":(")) {
+      throw new PathSecurityError(`Invalid fileGlob: ${options.fileGlob}`);
+    }
+    args.push("--", cleanGlob);
   }
 
   let stdout = "";
   try {
-    const res = await execFileAsync("git", args, { maxBuffer: 4 * 1024 * 1024 });
+    const res = await execFileAsync("git", args, { maxBuffer: 4 * 1024 * 1024, timeout: 15_000 });
     stdout = res.stdout;
   } catch (err: unknown) {
     const code = (err as { code?: number }).code;

@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import express, { type Express, type Request, type Response } from "express";
@@ -8,7 +9,7 @@ import type { CallGraphStore } from "../code/callGraph.js";
 import { listGitBranches, resolveTrackedBranches } from "../code/gitObjects.js";
 import type { RepoRegistry } from "../code/repoRegistry.js";
 import type { ScipIndexStore } from "../code/scipStore.js";
-import { loadRepoConfigs, type AppConfig } from "../config.js";
+import { assertSafeRepoId, loadRepoConfigs, type AppConfig } from "../config.js";
 import { createCodeMcpServer } from "../mcp/createMcpServer.js";
 import type { SearchService } from "../search/searchService.js";
 import { writeReposConfigAtomic } from "../sync/discover.js";
@@ -35,7 +36,18 @@ export interface AppDependencies {
 type AuthenticatedRequest = Request & { auth?: AuthInfo };
 
 const RepoUpsertSchema = z.object({
-  id: z.string().min(1).transform((s) => s.replace(/^\/+|\/+$/g, "")),
+  id: z
+    .string()
+    .min(1)
+    .transform((s) => s.trim().replace(/^\/+|\/+$/g, ""))
+    .refine((s) => {
+      try {
+        assertSafeRepoId(s);
+        return true;
+      } catch {
+        return false;
+      }
+    }, "Invalid repository ID (only alphanumeric, '.', '_', '-', '/' allowed; no '..')"),
   provider: z.enum(["gitlab", "github", "local"]).default("gitlab"),
   providerPath: z.string().optional(),
   remoteUrl: z.string().optional(),
@@ -45,7 +57,13 @@ const RepoUpsertSchema = z.object({
   languages: z.array(z.string()).optional(),
   visibility: z.enum(["private", "internal", "public"]).default("private"),
   description: z.string().optional(),
-  wikiUrl: z.string().optional(),
+  wikiUrl: z
+    .string()
+    .optional()
+    .refine(
+      (u) => !u || /^https?:\/\/.+/i.test(u.trim()),
+      "wikiUrl must start with http:// or https://"
+    ),
   enabled: z.boolean().default(true),
   refreshNow: z.boolean().optional(),
 });
@@ -62,14 +80,28 @@ function extractBearerToken(req: Request): string | undefined {
   return undefined;
 }
 
-function verifyAdminSecret(req: Request, expected?: string): boolean {
+function timingSafeMatch(a: string, b: string): boolean {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function verifyAdminSecret(
+  req: Request,
+  expected?: string,
+  options: { allowQueryToken?: boolean } = {}
+): boolean {
   if (!expected) return true;
   const provided =
     (req.headers["x-admin-token"] as string | undefined) ??
     (req.headers["x-webhook-secret"] as string | undefined) ??
     (req.headers["x-gitlab-token"] as string | undefined) ??
-    (typeof req.query.token === "string" ? req.query.token : undefined);
-  return provided === expected;
+    (options.allowQueryToken && typeof req.query.token === "string"
+      ? req.query.token
+      : undefined);
+  if (!provided) return false;
+  return timingSafeMatch(provided, expected);
 }
 
 function normalizeRepoInput(parsed: z.infer<typeof RepoUpsertSchema>): RepoConfig {
@@ -203,8 +235,9 @@ export function createApp(deps: AppDependencies): Express {
   });
 
   // Real-time SSE stream of refresh job progress for the Admin UI
+  // Browser EventSource cannot set custom headers, so query ?token= is permitted ONLY on this SSE endpoint.
   app.get("/admin/api/events", (req: Request, res: Response) => {
-    if (!verifyAdminSecret(req, deps.config.adminToken)) {
+    if (!verifyAdminSecret(req, deps.config.adminToken, { allowQueryToken: true })) {
       res.status(401).json({ error: "Invalid admin token" });
       return;
     }
@@ -318,6 +351,8 @@ export function createApp(deps: AppDependencies): Express {
     writeReposConfigAtomic(deps.config.reposConfigPath, updated);
     deps.registry.reload(updated);
     deps.callGraphStore?.removeRepo(repoId);
+    deps.scipStore?.removeRepo(repoId);
+    deps.refreshManager?.removeRepo(repoId);
     deps.authService.invalidateCache();
     deps.refreshManager?.notifyReposChanged();
 
@@ -406,11 +441,14 @@ export function createApp(deps: AppDependencies): Express {
 
   // Prometheus scrape endpoint
   app.get("/metrics", (_req: Request, res: Response) => {
+    const totals = deps.callGraphStore?.getTotals();
     res.setHeader("Content-Type", "text/plain; version=0.0.4; charset=utf-8");
     res.send(
       metrics.renderPrometheus({
         configuredRepos: deps.registry.getAllConfigs().length,
         scipIndexedRepos: deps.scipStore?.listIndexedRepos().length ?? 0,
+        indexedBranches: totals?.totalBranches ?? 0,
+        callGraphEdges: totals?.totalCallEdges ?? 0,
       })
     );
   });

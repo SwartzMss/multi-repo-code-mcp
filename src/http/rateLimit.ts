@@ -12,6 +12,7 @@ export class UserRateLimiter {
   private readonly windows = new Map<string, number[]>();
   private readonly maxPerMinute: number;
   private readonly windowMs = 60_000;
+  private readonly pruneThreshold = 2000;
 
   constructor(maxPerMinute: number) {
     this.maxPerMinute = maxPerMinute;
@@ -23,6 +24,14 @@ export class UserRateLimiter {
     }
 
     const cutoff = now - this.windowMs;
+    if (this.windows.size > this.pruneThreshold) {
+      for (const [uid, times] of this.windows.entries()) {
+        if (times.length === 0 || times[times.length - 1] <= cutoff) {
+          this.windows.delete(uid);
+        }
+      }
+    }
+
     const timestamps = (this.windows.get(userId) ?? []).filter((t) => t > cutoff);
 
     if (timestamps.length >= this.maxPerMinute) {

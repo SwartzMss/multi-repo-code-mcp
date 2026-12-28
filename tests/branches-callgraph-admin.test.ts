@@ -189,7 +189,7 @@ describe("Multi-branch support, call-graph refresh pipeline, and Admin Web Conso
       targetRepos: ["trade/order-service"],
       branch: "release/2.0",
     });
-    expect(q).toBe('r:^(trade/order-service)$ b:^release/2\\.0$ "checkRiskV2"');
+    expect(q).toBe('r:^(trade/order-service)$ b:^release/2\\.0$ c:"checkRiskV2"');
   });
 
   it("refreshes multi-branch code knowledge & call graph, tracks progress, and exposes Admin UI", async () => {

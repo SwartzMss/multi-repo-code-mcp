@@ -57,6 +57,7 @@ export async function discoverGitLabGroupRepos(
           Authorization: `Bearer ${token}`,
           Accept: "application/json",
         },
+        signal: AbortSignal.timeout(15_000),
       });
       if (!res.ok) {
         throw new Error(`GitLab group discovery failed for "${group}" (${res.status})`);
@@ -111,6 +112,7 @@ export async function discoverGitHubOrgRepos(
           "X-GitHub-Api-Version": "2022-11-28",
           "User-Agent": "multi-repo-code-mcp",
         },
+        signal: AbortSignal.timeout(15_000),
       });
       if (!res.ok) {
         throw new Error(`GitHub org discovery failed for "${org}" (${res.status})`);
@@ -168,9 +170,14 @@ export function mergeRepoConfigs(
     } else {
       merged.set(id, {
         ...fresh,
-        // Preserve manual enrichments
+        // Preserve manual enrichments, tracked branches, and enabled flag
         wikiUrl: prev.wikiUrl ?? fresh.wikiUrl,
         localPath: prev.localPath ?? fresh.localPath,
+        trackedBranches:
+          prev.trackedBranches && prev.trackedBranches.length > 0
+            ? [...new Set([fresh.defaultBranch ?? prev.defaultBranch ?? "main", ...prev.trackedBranches])]
+            : [fresh.defaultBranch ?? "main"],
+        enabled: prev.enabled ?? true,
         description: prev.description || fresh.description,
         languages:
           prev.languages && prev.languages.length > 0

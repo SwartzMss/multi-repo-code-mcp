@@ -9,8 +9,9 @@
       "trackedBranches": ["main", "develop", "release/*"],
       "languages": ["java"],
       "visibility": "private",
-      "description": "Core order lifecycle microservice (Spring Boot)",
-      "wikiUrl": "https://wiki.example.com/repos/trade-order-service"
+      "description": "订单生命周期核心微服务（Spring Boot）",
+      "wikiUrl": "https://wiki.example.com/repos/trade-order-service",
+      "enabled": true
     },
     {
       "id": "gateway/cpp-edge-proxy",
@@ -18,9 +19,11 @@
       "providerPath": "gateway/cpp-edge-proxy",
       "remoteUrl": "https://gitlab.example.com/gateway/cpp-edge-proxy.git",
       "defaultBranch": "main",
+      "trackedBranches": ["main", "release/*"],
       "languages": ["cpp"],
       "visibility": "private",
-      "description": "High-throughput C++20 gRPC/HTTP edge proxy"
+      "description": "高吞吐 C++20 gRPC/HTTP 边缘接入代理",
+      "enabled": true
     },
     {
       "id": "org/shared-proto",
@@ -28,9 +31,11 @@
       "providerPath": "org/shared-proto",
       "remoteUrl": "https://github.com/org/shared-proto.git",
       "defaultBranch": "main",
+      "trackedBranches": ["main"],
       "languages": ["proto", "java", "cpp"],
       "visibility": "private",
-      "description": "Shared Protobuf IDL definitions across Java and C++ services"
+      "description": "Java 与 C++ 服务共享的 Protobuf 接口契约定义库",
+      "enabled": true
     }
   ]
 }

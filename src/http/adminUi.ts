@@ -330,6 +330,12 @@ function esc(str) {
   return String(str ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
 
+function safeHttpUrl(raw) {
+  if (!raw) return '';
+  const trimmed = String(raw).trim();
+  return /^https?:\/\/.+/i.test(trimmed) ? trimmed : '';
+}
+
 async function loadOverview() {
   try {
     state = await api('/admin/api/overview');
@@ -415,6 +421,7 @@ function renderRepos() {
         '</tr>';
     }).join('');
 
+    const wikiHref = safeHttpUrl(r.wikiUrl);
     return '<tr class="repo-row">' +
       '<td>' +
         '<div style="font-weight:600;">' + esc(r.id) + (r.enabled === false ? ' <span class="badge failed">已停用</span>' : '') + '</div>' +
@@ -425,14 +432,14 @@ function renderRepos() {
           (r.languages || []).map(l => '<span class="tag">' + esc(l) + '</span>').join('') +
         '</div>' +
         (r.description ? '<div class="muted" style="font-size:12px;margin-top:4px;">' + esc(r.description) + '</div>' : '') +
-        (r.wikiUrl ? '<div style="font-size:12px;margin-top:2px;"><a href="' + esc(r.wikiUrl) + '" target="_blank">Wiki 文档 ↗</a></div>' : '') +
+        (wikiHref ? '<div style="font-size:12px;margin-top:2px;"><a href="' + esc(wikiHref) + '" target="_blank" rel="noopener noreferrer">Wiki 文档 ↗</a></div>' : '') +
       '</td>' +
       '<td>' +
         '<div><strong>' + r.branchCount + ' 个分支</strong> <span class="muted">(已索引 ' + r.indexedBranches.length + ')</span></div>' +
         '<div style="margin-top:4px;">' +
           (r.trackedBranches || []).slice(0, 4).map(b => '<span class="tag">' + esc(b) + '</span>').join('') +
         '</div>' +
-        '<div style="margin-top:4px;"><button class="sm" onclick="toggleExpand(\'' + esc(r.id) + '\')">' + (isExpanded ? '收起分支明细 ▲' : '查看各分支详情 ▼') + '</button></div>' +
+        '<div style="margin-top:4px;"><button class="sm" data-action="toggle" data-repo-id="' + esc(r.id) + '">' + (isExpanded ? '收起分支明细 ▲' : '查看各分支详情 ▼') + '</button></div>' +
       '</td>' +
       '<td>' +
         '<div class="progress-wrap">' +
@@ -448,10 +455,10 @@ function renderRepos() {
       '</td>' +
       '<td>' +
         '<div class="row" style="gap:6px;">' +
-          '<button class="sm primary" onclick="triggerRefresh(\'' + esc(r.id) + '\', false)">刷新</button>' +
-          '<button class="sm" onclick="triggerRefresh(\'' + esc(r.id) + '\', true)">强刷</button>' +
-          '<button class="sm" onclick="openRepoModal(\'' + esc(r.id) + '\')">编辑</button>' +
-          '<button class="sm danger" onclick="deleteRepo(\'' + esc(r.id) + '\')">删除</button>' +
+          '<button class="sm primary" data-action="refresh" data-repo-id="' + esc(r.id) + '">刷新</button>' +
+          '<button class="sm" data-action="force-refresh" data-repo-id="' + esc(r.id) + '">强刷</button>' +
+          '<button class="sm" data-action="edit" data-repo-id="' + esc(r.id) + '">编辑</button>' +
+          '<button class="sm danger" data-action="delete" data-repo-id="' + esc(r.id) + '">删除</button>' +
         '</div>' +
       '</td>' +
     '</tr>' +
@@ -611,6 +618,20 @@ async function saveSchedule() {
     alert(err.message);
   }
 }
+
+// Delegated click handler avoids inline JS attribute interpolation
+document.getElementById('reposTbody').addEventListener('click', (ev) => {
+  const btn = ev.target.closest('button[data-action]');
+  if (!btn) return;
+  const repoId = btn.dataset.repoId;
+  const action = btn.dataset.action;
+  if (!repoId) return;
+  if (action === 'toggle') toggleExpand(repoId);
+  else if (action === 'refresh') triggerRefresh(repoId, false);
+  else if (action === 'force-refresh') triggerRefresh(repoId, true);
+  else if (action === 'edit') openRepoModal(repoId);
+  else if (action === 'delete') deleteRepo(repoId);
+});
 
 loadOverview();
 connectSse();

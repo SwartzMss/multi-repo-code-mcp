@@ -1,6 +1,6 @@
-# Example GitHub Actions workflow to generate & upload SCIP indexes
-# for Java (scip-java) or C++ (scip-clang) repositories on push to main.
-name: Upload SCIP Index to Code MCP
+# GitHub Actions 模板：在默认分支推送时自动生成 Java（scip-java）或 C++（scip-clang）
+# 的 L2 SCIP 符号索引并上传至 multi-repo-code-mcp。
+name: 上传 SCIP 符号索引至 Code MCP
 
 on:
   push:
@@ -16,17 +16,17 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - name: Generate SCIP index
+      - name: 生成 Java SCIP 索引
         run: |
           curl -fL https://github.com/coursier/launchers/raw/master/cs-x86_64-pc-linux.gz | gzip -d > cs
           chmod +x cs
           ./cs launch com.sourcegraph:scip-java_2.13:latest.release -- index --output index.scip
-      - name: Upload to Code MCP
+      - name: 上传索引至 Code MCP
         env:
           CODE_MCP_URL: ${{ secrets.CODE_MCP_URL }}
           CODE_MCP_ADMIN_TOKEN: ${{ secrets.CODE_MCP_ADMIN_TOKEN }}
         run: |
-          curl --fail-with-body -X POST \
+          curl -fsS -X POST \
             -H "Content-Type: application/octet-stream" \
             -H "X-Admin-Token: ${CODE_MCP_ADMIN_TOKEN}" \
             --data-binary "@index.scip" \
@@ -37,16 +37,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Generate compile_commands.json & SCIP index
+      - name: 生成 compile_commands.json 与 C++ SCIP 索引
         run: |
           cmake -S . -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
           scip-clang --compdb-path=build/compile_commands.json --index-output-path=index.scip
-      - name: Upload to Code MCP
+      - name: 上传索引至 Code MCP
         env:
           CODE_MCP_URL: ${{ secrets.CODE_MCP_URL }}
           CODE_MCP_ADMIN_TOKEN: ${{ secrets.CODE_MCP_ADMIN_TOKEN }}
         run: |
-          curl --fail-with-body -X POST \
+          curl -fsS -X POST \
             -H "Content-Type: application/octet-stream" \
             -H "X-Admin-Token: ${CODE_MCP_ADMIN_TOKEN}" \
             --data-binary "@index.scip" \

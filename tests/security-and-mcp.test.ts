@@ -68,7 +68,7 @@ describe("Zoekt permission pushdown & fs guards", () => {
       targetRepos: ["trade/order-service", "org/shared.proto"],
       fileGlob: "*.java",
     });
-    expect(q).toBe('r:^(trade/order-service|org/shared\\.proto)$ f:([^/]*\\.java)$ "createOrder"');
+    expect(q).toBe('r:^(trade/order-service|org/shared\\.proto)$ f:([^/]*\\.java)$ c:"createOrder"');
   });
 
   it("blocks path traversal and sensitive files", () => {

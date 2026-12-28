@@ -9,6 +9,15 @@ import type { SearchHit } from "../types.js";
 import type { SearchBackend, SearchOptions } from "./zoektBackend.js";
 
 const execFileAsync = promisify(execFile);
+const MAX_REGEX_LENGTH = 500;
+const RG_TIMEOUT_MS = 15_000;
+
+function compileSafeRegex(pattern: string): RegExp {
+  if (pattern.length > MAX_REGEX_LENGTH) {
+    throw new Error(`Regex query exceeds max length of ${MAX_REGEX_LENGTH} characters`);
+  }
+  return new RegExp(pattern);
+}
 
 /**
  * Local scoped search backend (ripgrep if available, pure Node.js walk fallback).
@@ -24,6 +33,9 @@ export class LocalSearchBackend implements SearchBackend {
   }
 
   async search(options: SearchOptions): Promise<SearchHit[]> {
+    if (options.isRegex) {
+      compileSafeRegex(options.query);
+    }
     const maxResults = Math.min(Math.max(options.maxResults ?? 30, 1), 100);
     const hits: SearchHit[] = [];
 
@@ -98,13 +110,18 @@ export class LocalSearchBackend implements SearchBackend {
       const res = await execFileAsync("rg", args, {
         cwd: repoRoot,
         maxBuffer: 4 * 1024 * 1024,
+        timeout: RG_TIMEOUT_MS,
       });
       stdout = res.stdout;
     } catch (err: unknown) {
+      const execErr = err as { code?: number | string; stderr?: string };
       // ripgrep exits with status 1 when there are 0 matches
-      const code = (err as { code?: number }).code;
-      if (code === 1) return [];
-      // Fall back to Node walker on unexpected rg failure
+      if (execErr.code === 1) return [];
+      // Exit code 2 indicates invalid regex/glob syntax — surface directly instead of masking
+      if (execErr.code === 2) {
+        throw new Error(`Invalid search pattern: ${(execErr.stderr ?? "").trim() || options.query}`);
+      }
+      // Fall back to Node walker only on operational/environment failure
       return this.searchRepoInNode(repoId, repoRoot, headSha, options, limit, defaultBranch);
     }
 
@@ -147,7 +164,7 @@ export class LocalSearchBackend implements SearchBackend {
   ): SearchHit[] {
     const hits: SearchHit[] = [];
     const matcher = options.isRegex
-      ? new RegExp(options.query)
+      ? compileSafeRegex(options.query)
       : undefined;
     const globRegex = options.fileGlob ? compileSimpleGlob(options.fileGlob) : undefined;
 

@@ -1,6 +1,8 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { formatCitation, isSensitivePath } from "./fsGuard.js";
+import { sanitizeGitRelPath } from "./gitObjects.js";
 import {
   decodeScipBinary,
   extractScipSymbolTerms,
@@ -46,7 +48,9 @@ export interface ScipQueryHit {
 }
 
 function repoFileName(repoId: string): string {
-  return `${repoId.replace(/[^A-Za-z0-9._-]/g, "__")}.scip.json`;
+  const hash = crypto.createHash("sha256").update(repoId).digest("hex").slice(0, 8);
+  const safe = repoId.replace(/[^A-Za-z0-9._-]/g, "__");
+  return `${safe}__${hash}.scip.json`;
 }
 
 /**
@@ -77,6 +81,14 @@ export class ScipIndexStore {
     return this.repos.has(repoId);
   }
 
+  removeRepo(repoId: string): void {
+    this.repos.delete(repoId);
+    const file = path.join(this.scipDir, repoFileName(repoId));
+    if (fs.existsSync(file)) {
+      fs.rmSync(file, { force: true });
+    }
+  }
+
   listIndexedRepos(): Array<{ repoId: string; commitSha: string; symbolCount: number; importedAt: string }> {
     const out: Array<{ repoId: string; commitSha: string; symbolCount: number; importedAt: string }> = [];
     for (const [repoId, entry] of this.repos.entries()) {
@@ -104,7 +116,13 @@ export class ScipIndexStore {
     const infoMap = new Map<string, { displayName?: string; documentation?: string }>();
 
     for (const doc of parsed.documents) {
-      if (isSensitivePath(doc.relativePath)) continue;
+      let safePath: string;
+      try {
+        safePath = sanitizeGitRelPath(doc.relativePath);
+      } catch {
+        continue;
+      }
+      if (!safePath || isSensitivePath(safePath)) continue;
       for (const info of doc.symbols) {
         if (info.symbol.startsWith("local ")) continue;
         infoMap.set(info.symbol, {
@@ -116,7 +134,13 @@ export class ScipIndexStore {
 
     let occurrenceCount = 0;
     for (const doc of parsed.documents) {
-      if (isSensitivePath(doc.relativePath)) continue;
+      let safePath: string;
+      try {
+        safePath = sanitizeGitRelPath(doc.relativePath);
+      } catch {
+        continue;
+      }
+      if (!safePath || isSensitivePath(safePath)) continue;
       for (const occ of doc.occurrences) {
         if (occ.symbol.startsWith("local ")) continue;
         const info = infoMap.get(occ.symbol);
@@ -137,7 +161,7 @@ export class ScipIndexStore {
 
         const isDef = (occ.symbolRoles & SCIP_ROLE_DEFINITION) !== 0;
         const storedOcc: StoredScipOccurrence = {
-          path: doc.relativePath,
+          path: safePath,
           line: occ.line,
           col: occ.col,
           role: isDef ? "definition" : "reference",

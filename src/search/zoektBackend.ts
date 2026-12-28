@@ -1,5 +1,5 @@
-import type { RepoRegistry } from "../code/repoRegistry.js";
 import { formatCitation, isSensitivePath } from "../code/fsGuard.js";
+import type { RepoRegistry } from "../code/repoRegistry.js";
 import type { SearchHit } from "../types.js";
 
 export interface SearchOptions {
@@ -16,13 +16,33 @@ export interface SearchBackend {
   search(options: SearchOptions): Promise<SearchHit[]>;
 }
 
+const MAX_REGEX_LENGTH = 500;
+
 export function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 /**
- * Builds a Zoekt query that enforces repository ACLs at query time ("permission pushdown").
- * Unauthorized repositories are never matched or scored by Zoekt.
+ * Escapes slashes inside a user regex so it can be wrapped safely inside a Zoekt
+ * `c:/.../` content-regex atom, preventing Zoekt operator/clause injection (e.g. `OR r:secret`).
+ */
+function formatZoektRegexAtom(pattern: string): string {
+  if (pattern.length > MAX_REGEX_LENGTH) {
+    throw new Error(`Regex query exceeds max length of ${MAX_REGEX_LENGTH} characters`);
+  }
+  // Reject newlines/NUL which could break query parsing
+  if (/[\r\n\0]/.test(pattern)) {
+    throw new Error("Regex query must be single-line");
+  }
+  // Validate regex syntax before forwarding
+  new RegExp(pattern);
+  const escapedSlashes = pattern.replace(/(^|[^\\])\//g, "$1\\/");
+  return `c:/${escapedSlashes}/`;
+}
+
+/**
+ * Builds a Zoekt query that enforces repository ACLs (and optional branch filter)
+ * at query time ("permission pushdown"). Unauthorized repositories are never matched.
  */
 export function buildZoektQuery(options: SearchOptions): string {
   const repoPattern = options.targetRepos.map(escapeRegex).join("|");
@@ -37,7 +57,9 @@ export function buildZoektQuery(options: SearchOptions): string {
     clauses.push(`f:${fileRegex}`);
   }
 
-  const term = options.isRegex ? options.query : JSON.stringify(options.query);
+  const term = options.isRegex
+    ? formatZoektRegexAtom(options.query)
+    : `c:${JSON.stringify(options.query)}`;
   clauses.push(term);
   return clauses.join(" ");
 }
@@ -59,6 +81,7 @@ interface ZoektLineMatch {
 interface ZoektFileMatch {
   Repository?: string;
   FileName?: string;
+  Branches?: string[];
   Version?: string;
   LineMatches?: ZoektLineMatch[];
 }
@@ -74,11 +97,18 @@ export class ZoektSearchBackend implements SearchBackend {
   private readonly zoektUrl: string;
   private readonly registry: RepoRegistry;
   private readonly fetchImpl: typeof fetch;
+  private readonly timeoutMs: number;
 
-  constructor(zoektUrl: string, registry: RepoRegistry, fetchImpl: typeof fetch = fetch) {
+  constructor(
+    zoektUrl: string,
+    registry: RepoRegistry,
+    fetchImpl: typeof fetch = fetch,
+    timeoutMs = 15_000
+  ) {
     this.zoektUrl = zoektUrl.replace(/\/+$/, "");
     this.registry = registry;
     this.fetchImpl = fetchImpl;
+    this.timeoutMs = timeoutMs;
   }
 
   async isHealthy(): Promise<boolean> {
@@ -101,6 +131,7 @@ export class ZoektSearchBackend implements SearchBackend {
     const res = await this.fetchImpl(`${this.zoektUrl}/api/search`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(this.timeoutMs),
       body: JSON.stringify({
         Q: zoektQuery,
         Opts: {
@@ -127,6 +158,7 @@ export class ZoektSearchBackend implements SearchBackend {
 
       const meta = this.registry.getMetadata(repoId);
       const sha = file.Version?.slice(0, 8) || meta?.headSha || "unknown";
+      const branch = options.branch ?? file.Branches?.[0] ?? meta?.defaultBranch;
 
       for (const match of file.LineMatches ?? []) {
         if (hits.length >= maxResults) return hits;
@@ -136,11 +168,12 @@ export class ZoektSearchBackend implements SearchBackend {
           : "";
         hits.push({
           repo: repoId,
+          branch,
           commitSha: sha,
           path: fileName,
           line: lineNum,
           preview: decoded.slice(0, 300),
-          citation: formatCitation(repoId, sha, fileName, lineNum),
+          citation: formatCitation(repoId, sha, fileName, lineNum, undefined, branch),
         });
       }
     }

@@ -15,6 +15,7 @@ interface GitHubRepo {
 
 export interface GitHubProviderOptions {
   apiUrl: string;
+  timeoutMs?: number;
   fetchImpl?: typeof fetch;
 }
 
@@ -25,16 +26,19 @@ export interface GitHubProviderOptions {
 export class GitHubProvider implements GitAuthProvider {
   readonly name = "github" as const;
   private readonly apiUrl: string;
+  private readonly timeoutMs: number;
   private readonly fetchImpl: typeof fetch;
 
   constructor(options: GitHubProviderOptions) {
     this.apiUrl = options.apiUrl.replace(/\/+$/, "");
+    this.timeoutMs = options.timeoutMs ?? 10_000;
     this.fetchImpl = options.fetchImpl ?? fetch;
   }
 
   async authenticate(token: string, configuredRepos: RepoConfig[]): Promise<AuthContext | null> {
     const userRes = await this.fetchImpl(`${this.apiUrl}/user`, {
       headers: this.headers(token),
+      signal: AbortSignal.timeout(this.timeoutMs),
     });
     if (!userRes.ok) return null;
     const user = (await userRes.json()) as GitHubUser;
@@ -93,8 +97,13 @@ export class GitHubProvider implements GitAuthProvider {
 
     while (page <= 20) {
       const url = `${this.apiUrl}/user/repos?per_page=${perPage}&page=${page}&affiliation=owner,collaborator,organization_member`;
-      const res = await this.fetchImpl(url, { headers: this.headers(token) });
-      if (!res.ok) break;
+      const res = await this.fetchImpl(url, {
+        headers: this.headers(token),
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+      if (!res.ok) {
+        throw new Error(`GitHub repos query failed (${res.status})`);
+      }
 
       const items = (await res.json()) as GitHubRepo[];
       for (const item of items) {

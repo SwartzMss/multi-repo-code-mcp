@@ -5,6 +5,7 @@ interface GitLabUser {
   id: number;
   username: string;
   state?: string;
+  external?: boolean;
 }
 
 interface GitLabProject {
@@ -15,6 +16,7 @@ interface GitLabProject {
 
 export interface GitLabProviderOptions {
   baseUrl: string;
+  timeoutMs?: number;
   fetchImpl?: typeof fetch;
 }
 
@@ -24,15 +26,18 @@ export interface GitLabProviderOptions {
  *
  * Security model:
  * - The user's token is ONLY used to resolve identity + readable project list.
+ * - External GitLab users (user.external === true) are NOT granted implicit access to "internal" repos.
  * - Repository cloning/indexing runs separately with a read-only deploy token.
  */
 export class GitLabProvider implements GitAuthProvider {
   readonly name = "gitlab" as const;
   private readonly baseUrl: string;
+  private readonly timeoutMs: number;
   private readonly fetchImpl: typeof fetch;
 
   constructor(options: GitLabProviderOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, "");
+    this.timeoutMs = options.timeoutMs ?? 10_000;
     this.fetchImpl = options.fetchImpl ?? fetch;
   }
 
@@ -44,15 +49,15 @@ export class GitLabProvider implements GitAuthProvider {
 
     const gitlabRepos = configuredRepos.filter((r) => r.provider === "gitlab");
     const allowedRepos = new Set<string>();
+    const isExternalUser = Boolean(user.external);
 
-    // Public/internal repos configured on this GitLab instance are visible to any active authenticated GitLab user
+    // Public repos are visible to all authenticated users; internal repos only to non-external members
     for (const repo of gitlabRepos) {
-      if (repo.visibility === "public" || repo.visibility === "internal") {
+      if (repo.visibility === "public" || (repo.visibility === "internal" && !isExternalUser)) {
         allowedRepos.add(repo.id);
       }
     }
 
-    // Also include local public repos if any
     for (const repo of configuredRepos) {
       if (repo.provider === "local" && repo.visibility === "public") {
         allowedRepos.add(repo.id);
@@ -85,22 +90,28 @@ export class GitLabProvider implements GitAuthProvider {
   }
 
   private buildHeaders(token: string): Record<string, string> {
-    // GitLab supports Authorization: Bearer for OAuth tokens & PATs (GitLab 15+);
-    // PRIVATE-TOKEN header is only needed if an older GitLab rejects Bearer for PATs.
     return {
       Authorization: `Bearer ${token}`,
       Accept: "application/json",
     };
   }
 
+  private async fetchWithTimeout(url: string, headers: Record<string, string>): Promise<Response> {
+    return this.fetchImpl(url, {
+      headers,
+      signal: AbortSignal.timeout(this.timeoutMs),
+    });
+  }
+
   private async fetchCurrentUser(token: string): Promise<GitLabUser | null> {
     const url = `${this.baseUrl}/api/v4/user`;
-    let res = await this.fetchImpl(url, { headers: this.buildHeaders(token) });
+    let res = await this.fetchWithTimeout(url, this.buildHeaders(token));
 
     // Compatibility fallback for older self-hosted GitLab PATs
     if (res.status === 401) {
-      res = await this.fetchImpl(url, {
-        headers: { "PRIVATE-TOKEN": token, Accept: "application/json" },
+      res = await this.fetchWithTimeout(url, {
+        "PRIVATE-TOKEN": token,
+        Accept: "application/json",
       });
     }
 
@@ -116,20 +127,26 @@ export class GitLabProvider implements GitAuthProvider {
 
     while (page <= 20) {
       const url = `${this.baseUrl}/api/v4/projects?membership=true&simple=true&per_page=${perPage}&page=${page}`;
-      let res = await this.fetchImpl(url, {
-        headers: usePrivateTokenHeader
+      let res = await this.fetchWithTimeout(
+        url,
+        usePrivateTokenHeader
           ? { "PRIVATE-TOKEN": token, Accept: "application/json" }
-          : this.buildHeaders(token),
-      });
+          : this.buildHeaders(token)
+      );
 
       if (res.status === 401 && !usePrivateTokenHeader) {
         usePrivateTokenHeader = true;
-        res = await this.fetchImpl(url, {
-          headers: { "PRIVATE-TOKEN": token, Accept: "application/json" },
+        res = await this.fetchWithTimeout(url, {
+          "PRIVATE-TOKEN": token,
+          Accept: "application/json",
         });
       }
 
-      if (!res.ok) break;
+      // Throw on upstream API errors so we never cache a partial/broken ACL snapshot
+      if (!res.ok) {
+        throw new Error(`GitLab projects query failed (${res.status})`);
+      }
+
       const items = (await res.json()) as GitLabProject[];
       for (const item of items) {
         if (item.path_with_namespace) {
@@ -137,9 +154,10 @@ export class GitLabProvider implements GitAuthProvider {
         }
       }
 
-      const nextPage = res.headers.get("x-next-page");
-      if (!nextPage || items.length < perPage) break;
-      page = Number(nextPage);
+      const nextPageHeader = res.headers.get("x-next-page");
+      const nextPage = nextPageHeader ? Number(nextPageHeader) : NaN;
+      if (!Number.isFinite(nextPage) || nextPage <= page || items.length < perPage) break;
+      page = nextPage;
     }
 
     return paths;

@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type {
@@ -99,9 +100,14 @@ export interface CallGraphQueryResult {
 }
 
 function graphFileName(repoId: string, branch: string): string {
+  const hash = crypto
+    .createHash("sha256")
+    .update(`${repoId}\0${branch}`)
+    .digest("hex")
+    .slice(0, 8);
   const safeRepo = repoId.replace(/[^A-Za-z0-9._-]/g, "__");
   const safeBranch = branch.replace(/[^A-Za-z0-9._-]/g, "__");
-  return `${safeRepo}___${safeBranch}.graph.json`;
+  return `${safeRepo}___${safeBranch}__${hash}.graph.json`;
 }
 
 function walkLocalSourceFiles(repoRoot: string): string[] {

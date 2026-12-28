@@ -1,21 +1,21 @@
-# Reusable GitLab CI templates to push L2 compiler-accurate SCIP indexes
-# into multi-repo-code-mcp without running heavy LSPs on the MCP server.
+# 可复用的 GitLab CI 模板：在各仓库原有编译环境中生成 L2 编译器级 SCIP 索引
+# 并推送至 multi-repo-code-mcp，避免在 MCP 服务端常驻大量重型 LSP 进程。
 #
-# Required GitLab CI/CD Group Variables:
-#   CODE_MCP_URL          e.g. https://code-mcp.internal.example.com
-#   CODE_MCP_ADMIN_TOKEN  matches ADMIN_TOKEN (or WEBHOOK_SECRET) on code-mcp
+# 需要在 GitLab Group / 项目 CI/CD 变量中配置：
+#   CODE_MCP_URL          例如 https://code-mcp.internal.example.com
+#   CODE_MCP_ADMIN_TOKEN  与服务端 ADMIN_TOKEN（或 WEBHOOK_SECRET）一致
 
 .scip_upload_snippet: &scip_upload
   - |
     if [ -f index.scip ]; then
-      curl --fail-with-body -X POST \
+      curl -fsS -X POST \
         -H "Content-Type: application/octet-stream" \
         -H "X-Admin-Token: ${CODE_MCP_ADMIN_TOKEN}" \
         --data-binary "@index.scip" \
         "${CODE_MCP_URL}/admin/scip/upload?repo=${CI_PROJECT_PATH}&sha=${CI_COMMIT_SHORT_SHA}"
     fi
 
-# 1. Java (Maven / Gradle) — runs inside your existing JDK build image
+# 1. Java（Maven / Gradle）—— 复用项目现有的 JDK 编译镜像
 scip_index_java:
   stage: test
   image: maven:3.9-eclipse-temurin-17
@@ -26,15 +26,15 @@ scip_index_java:
     - cs launch com.sourcegraph:scip-java_2.13:latest.release -- index --output index.scip
     - *scip_upload
 
-# 2. C++ (CMake / Ninja) — reuses compile_commands.json produced by your C++ build
+# 2. C++（CMake / Ninja）—— 复用构建产出的 compile_commands.json
 scip_index_cpp:
   stage: test
   image: ubuntu:24.04
   rules:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
   script:
-    # Step A: Generate compile_commands.json via your normal CMake preset / flags
+    # 第一步：按项目常规 CMake 参数生成 compile_commands.json
     - cmake -S . -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
-    # Step B: Run scip-clang (pre-install in your internal C++ CI base image for speed)
+    # 第二步：执行 scip-clang 生成索引（建议预装在企业内部 C++ CI 基础镜像中提速）
     - scip-clang --compdb-path=build/compile_commands.json --index-output-path=index.scip
     - *scip_upload

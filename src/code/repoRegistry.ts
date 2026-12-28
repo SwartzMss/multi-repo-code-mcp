@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { assertSafeRepoId } from "../config.js";
 import type { RepoConfig, RepoMetadata } from "../types.js";
 
 export class RepoRegistry {
@@ -32,7 +33,13 @@ export class RepoRegistry {
     if (cfg.localPath) {
       return path.resolve(cfg.localPath);
     }
-    return path.resolve(this.reposDir, ...cfg.id.split("/"));
+    const safeId = assertSafeRepoId(cfg.id);
+    const resolved = path.resolve(this.reposDir, ...safeId.split("/"));
+    const rel = path.relative(this.reposDir, resolved);
+    if (rel.startsWith("..") || path.isAbsolute(rel)) {
+      throw new Error(`Repository path escapes REPOS_DIR: ${cfg.id}`);
+    }
+    return resolved;
   }
 
   getHeadSha(absPath: string): string {

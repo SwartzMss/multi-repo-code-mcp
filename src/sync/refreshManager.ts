@@ -92,6 +92,10 @@ export class RefreshManager extends EventEmitter {
     this.emit("repos_changed");
   }
 
+  removeRepo(repoId: string): void {
+    this.lastJobByRepo.delete(repoId);
+  }
+
   /**
    * Starts (or awaits) a multi-branch refresh pipeline for a single repository:
    * 1. Git multi-branch fetch/sync (if remoteUrl is configured)

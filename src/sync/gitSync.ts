@@ -2,11 +2,13 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import type { AppConfig } from "../config.js";
+import { assertValidRefName } from "../code/gitObjects.js";
 import type { RepoRegistry } from "../code/repoRegistry.js";
+import type { AppConfig } from "../config.js";
 import type { RepoConfig } from "../types.js";
 
 const execFileAsync = promisify(execFile);
+const GIT_SYNC_TIMEOUT_MS = 120_000;
 
 export interface SyncResult {
   repo: string;
@@ -15,24 +17,46 @@ export interface SyncResult {
 }
 
 /**
- * Injects read-only deploy credentials into HTTPS clone URLs for server-side indexing.
- * Credentials are passed only to git subprocesses and never logged.
+ * Strips any embedded userinfo from an HTTPS remote URL so credentials are never written to `.git/config`.
  */
-function buildAuthenticatedUrl(repo: RepoConfig, config: AppConfig): string | undefined {
-  if (!repo.remoteUrl) return undefined;
-  if (!repo.remoteUrl.startsWith("https://") && !repo.remoteUrl.startsWith("http://")) {
-    return repo.remoteUrl; // SSH URL
+function stripUrlCredentials(rawUrl: string): string {
+  if (!rawUrl.startsWith("https://") && !rawUrl.startsWith("http://")) {
+    return rawUrl;
+  }
+  const parsed = new URL(rawUrl);
+  parsed.username = "";
+  parsed.password = "";
+  return parsed.toString();
+}
+
+/**
+ * Injects read-only deploy credentials via ephemeral Git environment config
+ * (`GIT_CONFIG_COUNT` + `http.extraHeader`) so secrets NEVER touch `.git/config`
+ * on disk and never appear in `ps` process arguments.
+ */
+function buildGitAuthEnv(repo: RepoConfig, config: AppConfig): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+  if (!repo.remoteUrl || (!repo.remoteUrl.startsWith("https://") && !repo.remoteUrl.startsWith("http://"))) {
+    return env;
   }
 
-  const parsed = new URL(repo.remoteUrl);
+  let username = "";
+  let password = "";
   if (repo.provider === "gitlab" && config.gitlabDeployToken) {
-    parsed.username = config.gitlabDeployUser ?? "oauth2";
-    parsed.password = config.gitlabDeployToken;
+    username = config.gitlabDeployUser ?? "oauth2";
+    password = config.gitlabDeployToken;
   } else if (repo.provider === "github" && config.githubDeployToken) {
-    parsed.username = "x-access-token";
-    parsed.password = config.githubDeployToken;
+    username = "x-access-token";
+    password = config.githubDeployToken;
   }
-  return parsed.toString();
+
+  if (password) {
+    const basic = Buffer.from(`${username}:${password}`, "utf8").toString("base64");
+    env.GIT_CONFIG_COUNT = "1";
+    env.GIT_CONFIG_KEY_0 = "http.extraHeader";
+    env.GIT_CONFIG_VALUE_0 = `Authorization: Basic ${basic}`;
+  }
+  return env;
 }
 
 export async function syncRepository(
@@ -45,39 +69,40 @@ export async function syncRepository(
   }
 
   const absPath = registry.getRepoAbsPath(repo);
-  const authUrl = buildAuthenticatedUrl(repo, config);
-  if (!authUrl) {
-    return { repo: repo.id, status: "skipped" };
-  }
-
-  const branch = repo.defaultBranch ?? "main";
-  const env = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+  const cleanUrl = stripUrlCredentials(repo.remoteUrl);
+  const branch = assertValidRefName(repo.defaultBranch ?? "main");
+  const env = buildGitAuthEnv(repo, config);
 
   try {
     if (!fs.existsSync(path.join(absPath, ".git"))) {
       fs.mkdirSync(path.dirname(absPath), { recursive: true });
-      // Clone with multi-branch refspec so tracked branches (main/develop/release/*) are available
       await execFileAsync(
         "git",
-        ["clone", "--depth", "50", "--no-single-branch", "--branch", branch, authUrl, absPath],
-        { env }
+        ["clone", "--depth", "50", "--no-single-branch", "--branch", branch, cleanUrl, absPath],
+        { env, timeout: GIT_SYNC_TIMEOUT_MS }
       );
       return { repo: repo.id, status: "cloned" };
     }
 
-    await execFileAsync("git", ["-C", absPath, "remote", "set-url", "origin", authUrl], { env });
-    // Fetch all remote branches (pruning deleted ones) so multi-branch indexing stays up-to-date
+    await execFileAsync("git", ["-C", absPath, "remote", "set-url", "origin", cleanUrl], {
+      env,
+      timeout: GIT_SYNC_TIMEOUT_MS,
+    });
     await execFileAsync(
       "git",
       ["-C", absPath, "fetch", "--prune", "--depth", "50", "origin", "+refs/heads/*:refs/remotes/origin/*"],
-      { env }
+      { env, timeout: GIT_SYNC_TIMEOUT_MS }
     );
-    await execFileAsync("git", ["-C", absPath, "checkout", "-B", branch, `origin/${branch}`], { env });
+    await execFileAsync("git", ["-C", absPath, "checkout", "-B", branch, `origin/${branch}`], {
+      env,
+      timeout: GIT_SYNC_TIMEOUT_MS,
+    });
     return { repo: repo.id, status: "updated" };
   } catch (err: unknown) {
     const rawMsg = err instanceof Error ? err.message : String(err);
-    // Redact any embedded credentials before surfacing error
-    const safeMsg = rawMsg.replace(/https?:\/\/[^@\s]+@/g, "https://***@");
+    const safeMsg = rawMsg
+      .replace(/https?:\/\/[^@\s]+@/g, "https://***@")
+      .replace(/Basic\s+[A-Za-z0-9+/=]+/gi, "Basic ***");
     return { repo: repo.id, status: "error", message: safeMsg };
   }
 }

@@ -13,49 +13,53 @@ export interface StaticTokenRule {
 export interface AppConfig {
   port: number;
   host: string;
-  /** Base directory where synced git repositories live */
   reposDir: string;
-  /** Directory where imported SCIP symbol indexes are persisted */
   scipDir: string;
-  /** Directory where per-branch code knowledge & call graph snapshots are persisted */
   graphsDir: string;
-  /** Path to repos JSON registry */
   reposConfigPath: string;
-  /** Search backend: "zoekt" | "ripgrep" | "auto" */
   searchBackend: "zoekt" | "ripgrep" | "auto";
-  /** Zoekt webserver URL, e.g. http://localhost:6070 */
   zoektUrl: string;
-  /** Enabled auth providers in priority order, e.g. ["gitlab", "github", "static"] */
   authProviders: Array<"gitlab" | "github" | "static">;
-  /** GitLab base URL (self-hosted or https://gitlab.com) */
   gitlabUrl: string;
-  /** Optional GitLab deploy token / PAT for server-side git clone/fetch */
   gitlabDeployToken?: string;
   gitlabDeployUser?: string;
-  /** GitHub API base URL (https://api.github.com or GHES https://github.corp/api/v3) */
   githubApiUrl: string;
-  /** Optional GitHub deploy token for server-side git clone/fetch */
   githubDeployToken?: string;
-  /** Optional path to static tokens JSON (for local dev or internal service testing) */
   staticTokensPath?: string;
-  /** Optional webhook secret for POST /webhooks/git */
   webhookSecret?: string;
-  /** Admin token for /admin/* endpoints (defaults to webhookSecret) */
   adminToken?: string;
-  /** Per-user rate limit in requests per minute (0 disables) */
   rateLimitRpm: number;
-  /** Permission cache TTL in milliseconds */
   permissionCacheTtlMs: number;
-  /** Max lines returned per read_file call */
   maxReadLines: number;
-  /** Optional OAuth authorization server issuer URL for RFC 9728 metadata */
   oauthAuthorizationServer?: string;
-  /** Public base URL of this MCP server (for RFC 9728 resource URL) */
   publicBaseUrl?: string;
-  /** Sync interval in minutes (0 disables background sync loop) */
   syncIntervalMinutes: number;
-  /** Scheduled knowledge/call-graph refresh interval in minutes (0 disables) */
   refreshIntervalMinutes: number;
+}
+
+const SAFE_REPO_ID_RE = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/;
+
+/**
+ * Validates and normalizes a canonical repository ID (e.g. "trade/order-service").
+ * Rejects path traversal (".."), backslashes, control characters, or empty segments.
+ */
+export function assertSafeRepoId(rawId: string): string {
+  const cleaned = rawId.trim().replace(/^\/+|\/+$/g, "");
+  if (!cleaned || cleaned.length > 200 || !SAFE_REPO_ID_RE.test(cleaned)) {
+    throw new Error(`Invalid repository ID: ${rawId}`);
+  }
+  const segments = cleaned.split("/");
+  if (segments.some((s) => s === "." || s === "..")) {
+    throw new Error(`Invalid repository ID (path traversal rejected): ${rawId}`);
+  }
+  return cleaned;
+}
+
+function parseIntWithDefault(raw: string | undefined, fallback: number, min = 0, max = Number.MAX_SAFE_INTEGER): number {
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(Math.max(Math.floor(n), min), max);
 }
 
 export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
@@ -69,35 +73,48 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
         s === "gitlab" || s === "github" || s === "static"
     );
 
+  const searchRaw = (env.SEARCH_BACKEND ?? "auto").trim().toLowerCase();
+  const searchBackend: AppConfig["searchBackend"] =
+    searchRaw === "zoekt" || searchRaw === "ripgrep" || searchRaw === "auto"
+      ? searchRaw
+      : "auto";
+
+  const syncIntervalMinutes = parseIntWithDefault(env.SYNC_INTERVAL_MINUTES, 0, 0, 1440);
+
   return {
-    port: Number(env.PORT ?? 3100),
-    host: env.HOST ?? "0.0.0.0",
-    reposDir: path.resolve(env.REPOS_DIR ?? path.join(cwd, "data", "repos")),
-    scipDir: path.resolve(env.SCIP_DIR ?? path.join(cwd, "data", "scip")),
-    graphsDir: path.resolve(env.GRAPHS_DIR ?? path.join(cwd, "data", "graphs")),
+    port: parseIntWithDefault(env.PORT, 3100, 0, 65535),
+    host: env.HOST?.trim() || "0.0.0.0",
+    reposDir: path.resolve(env.REPOS_DIR?.trim() || path.join(cwd, "data", "repos")),
+    scipDir: path.resolve(env.SCIP_DIR?.trim() || path.join(cwd, "data", "scip")),
+    graphsDir: path.resolve(env.GRAPHS_DIR?.trim() || path.join(cwd, "data", "graphs")),
     reposConfigPath: path.resolve(
-      env.REPOS_CONFIG_PATH ?? path.join(cwd, "config", "repos.json")
+      env.REPOS_CONFIG_PATH?.trim() || path.join(cwd, "config", "repos.json")
     ),
-    searchBackend: (env.SEARCH_BACKEND as AppConfig["searchBackend"]) ?? "auto",
-    zoektUrl: (env.ZOEKT_URL ?? "http://127.0.0.1:6070").replace(/\/+$/, ""),
+    searchBackend,
+    zoektUrl: (env.ZOEKT_URL?.trim() || "http://127.0.0.1:6070").replace(/\/+$/, ""),
     authProviders: authProviders.length > 0 ? authProviders : ["gitlab", "github"],
-    gitlabUrl: (env.GITLAB_URL ?? "https://gitlab.com").replace(/\/+$/, ""),
-    gitlabDeployToken: env.GITLAB_DEPLOY_TOKEN || undefined,
-    gitlabDeployUser: env.GITLAB_DEPLOY_USER || "oauth2",
-    githubApiUrl: (env.GITHUB_API_URL ?? "https://api.github.com").replace(/\/+$/, ""),
-    githubDeployToken: env.GITHUB_DEPLOY_TOKEN || undefined,
-    staticTokensPath: env.STATIC_TOKENS_PATH
-      ? path.resolve(env.STATIC_TOKENS_PATH)
+    gitlabUrl: (env.GITLAB_URL?.trim() || "https://gitlab.com").replace(/\/+$/, ""),
+    gitlabDeployToken: env.GITLAB_DEPLOY_TOKEN?.trim() || undefined,
+    gitlabDeployUser: env.GITLAB_DEPLOY_USER?.trim() || "oauth2",
+    githubApiUrl: (env.GITHUB_API_URL?.trim() || "https://api.github.com").replace(/\/+$/, ""),
+    githubDeployToken: env.GITHUB_DEPLOY_TOKEN?.trim() || undefined,
+    staticTokensPath: env.STATIC_TOKENS_PATH?.trim()
+      ? path.resolve(env.STATIC_TOKENS_PATH.trim())
       : undefined,
-    webhookSecret: env.WEBHOOK_SECRET || undefined,
-    adminToken: env.ADMIN_TOKEN || env.WEBHOOK_SECRET || undefined,
-    rateLimitRpm: Number(env.RATE_LIMIT_RPM ?? 120),
-    permissionCacheTtlMs: Number(env.PERMISSION_CACHE_TTL_MS ?? 5 * 60 * 1000),
-    maxReadLines: Math.min(Math.max(Number(env.MAX_READ_LINES ?? 300), 20), 1000),
-    oauthAuthorizationServer: env.OAUTH_AUTHORIZATION_SERVER || undefined,
-    publicBaseUrl: env.PUBLIC_BASE_URL || undefined,
-    syncIntervalMinutes: Number(env.SYNC_INTERVAL_MINUTES ?? 0),
-    refreshIntervalMinutes: Number(env.REFRESH_INTERVAL_MINUTES ?? env.SYNC_INTERVAL_MINUTES ?? 0),
+    webhookSecret: env.WEBHOOK_SECRET?.trim() || undefined,
+    adminToken: env.ADMIN_TOKEN?.trim() || env.WEBHOOK_SECRET?.trim() || undefined,
+    rateLimitRpm: parseIntWithDefault(env.RATE_LIMIT_RPM, 120, 0, 100_000),
+    permissionCacheTtlMs: parseIntWithDefault(env.PERMISSION_CACHE_TTL_MS, 5 * 60 * 1000, 1000, 24 * 60 * 60 * 1000),
+    maxReadLines: parseIntWithDefault(env.MAX_READ_LINES, 300, 20, 1000),
+    oauthAuthorizationServer: env.OAUTH_AUTHORIZATION_SERVER?.trim() || undefined,
+    publicBaseUrl: env.PUBLIC_BASE_URL?.trim() || undefined,
+    syncIntervalMinutes,
+    refreshIntervalMinutes: parseIntWithDefault(
+      env.REFRESH_INTERVAL_MINUTES,
+      syncIntervalMinutes,
+      0,
+      1440
+    ),
   };
 }
 
@@ -109,15 +126,16 @@ export function loadRepoConfigs(configPath: string): RepoConfig[] {
   const parsed = JSON.parse(raw) as { repos?: RepoConfig[] } | RepoConfig[];
   const list = Array.isArray(parsed) ? parsed : parsed.repos ?? [];
   return list.map((r) => {
-    const defaultBranch = r.defaultBranch ?? "main";
+    const id = assertSafeRepoId(r.id);
+    const defaultBranch = r.defaultBranch?.trim() || "main";
     const trackedBranches =
       r.trackedBranches && r.trackedBranches.length > 0
         ? [...new Set([defaultBranch, ...r.trackedBranches.map((b) => b.trim()).filter(Boolean)])]
         : [defaultBranch];
     return {
       ...r,
-      id: r.id.replace(/^\/+|\/+$/g, ""),
-      providerPath: (r.providerPath ?? r.id).replace(/^\/+|\/+$/g, ""),
+      id,
+      providerPath: (r.providerPath ?? id).trim().replace(/^\/+|\/+$/g, ""),
       defaultBranch,
       trackedBranches,
       languages: r.languages ?? [],

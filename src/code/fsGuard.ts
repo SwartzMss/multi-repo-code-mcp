@@ -123,6 +123,8 @@ export interface ReadFileSliceResult {
   content: string;
 }
 
+const MAX_READ_FILE_BYTES = 5 * 1024 * 1024;
+
 export function sliceTextLines(
   repoId: string,
   commitSha: string,
@@ -133,11 +135,15 @@ export function sliceTextLines(
   maxLines = 300,
   branch?: string
 ): ReadFileSliceResult {
+  if (raw.includes("\0")) {
+    throw new Error(`Binary file cannot be read as text: ${normalizedRelPath}`);
+  }
   const lines = raw.split(/\r?\n/);
   const totalLines = lines.length;
 
   const safeStart = Math.max(1, Math.min(startLine, totalLines || 1));
-  const requestedEnd = endLine ?? safeStart + maxLines - 1;
+  const rawEnd = endLine ?? safeStart + maxLines - 1;
+  const requestedEnd = Math.max(safeStart, rawEnd);
   const cappedEnd = Math.min(totalLines, requestedEnd, safeStart + maxLines - 1);
   const truncated = requestedEnd > cappedEnd || cappedEnd < totalLines;
 
@@ -169,8 +175,15 @@ export function readFileSlice(
   branch?: string
 ): ReadFileSliceResult {
   const { absPath, normalizedRelPath } = resolveSafeRepoPath(repoRoot, relPath);
-  if (!fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) {
+  if (!fs.existsSync(absPath)) {
     throw new Error(`File not found: ${normalizedRelPath}`);
+  }
+  const stat = fs.statSync(absPath);
+  if (!stat.isFile()) {
+    throw new Error(`File not found: ${normalizedRelPath}`);
+  }
+  if (stat.size > MAX_READ_FILE_BYTES) {
+    throw new Error(`File exceeds ${MAX_READ_FILE_BYTES} bytes safety limit: ${normalizedRelPath}`);
   }
 
   const raw = fs.readFileSync(absPath, "utf8");

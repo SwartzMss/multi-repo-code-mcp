@@ -20,7 +20,12 @@ export class MetricsRegistry {
     this.authDecisions.set(key, (this.authDecisions.get(key) ?? 0) + 1);
   }
 
-  renderPrometheus(gauges: { configuredRepos: number; scipIndexedRepos: number }): string {
+  renderPrometheus(gauges: {
+    configuredRepos: number;
+    scipIndexedRepos: number;
+    indexedBranches?: number;
+    callGraphEdges?: number;
+  }): string {
     const lines: string[] = [
       "# HELP code_mcp_repos_configured Total configured repositories",
       "# TYPE code_mcp_repos_configured gauge",
@@ -28,6 +33,12 @@ export class MetricsRegistry {
       "# HELP code_mcp_scip_indexed_repos Repositories with L2 SCIP symbol index loaded",
       "# TYPE code_mcp_scip_indexed_repos gauge",
       `code_mcp_scip_indexed_repos ${gauges.scipIndexedRepos}`,
+      "# HELP code_mcp_indexed_branches Total branches indexed in call-graph store",
+      "# TYPE code_mcp_indexed_branches gauge",
+      `code_mcp_indexed_branches ${gauges.indexedBranches ?? 0}`,
+      "# HELP code_mcp_call_graph_edges Total call-graph edges across all indexed branches",
+      "# TYPE code_mcp_call_graph_edges gauge",
+      `code_mcp_call_graph_edges ${gauges.callGraphEdges ?? 0}`,
       "# HELP code_mcp_auth_total Authentication and rate-limit outcomes",
       "# TYPE code_mcp_auth_total counter",
     ];
@@ -67,5 +78,5 @@ export class MetricsRegistry {
 }
 
 function escapeLabel(v: string): string {
-  return v.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  return v.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\r?\n/g, "\\n");
 }

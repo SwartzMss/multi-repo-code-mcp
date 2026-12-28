@@ -15,7 +15,7 @@ services:
       SEARCH_BACKEND: "auto"
       ZOEKT_URL: "http://zoekt-webserver:6070"
     volumes:
-      # Writable so manual repo onboarding & edits in /admin persist to config/repos.json
+      # 保持可写，确保在 /admin 管理台手动录入/编辑的仓库持久化到 config/repos.json
       - ./config:/app/config
       - repo_data:/data/repos
       - scip_data:/data/scip
@@ -36,7 +36,7 @@ services:
       - zoekt_index:/data/index:ro
     restart: unless-stopped
 
-  # Periodically re-indexes all 50+ synced git repositories for Zoekt
+  # 定时为所有已同步的多分支 Git 仓库增量构建 Zoekt 索引
   zoekt-indexer:
     image: ghcr.io/sourcegraph/zoekt-git-index:latest
     entrypoint: ["/bin/sh", "-c"]

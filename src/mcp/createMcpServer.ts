@@ -12,6 +12,7 @@ import {
 } from "../code/fsGuard.js";
 import {
   buildCompactTreeFromGitRef,
+  findCppPairedFileAtRef,
   hasGitRepo,
   listGitBranches,
   readGitFileAtRef,
@@ -368,7 +369,7 @@ export function createCodeMcpServer(deps: McpServerDeps): McpServer {
           result = {
             repo: meta.id,
             path: safePath,
-            pairedCppFile: findCppPairedFile(meta.absPath, safePath),
+            pairedCppFile: findCppPairedFileAtRef(meta.absPath, refInfo.ref, safePath),
             symbols: extractSymbolsFromContent(safePath, content),
           };
         } else {

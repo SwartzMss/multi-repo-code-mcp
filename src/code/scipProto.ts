@@ -86,12 +86,14 @@ class ProtoReader {
         this.readVarint();
         break;
       case 1: // 64-bit
+        if (this.pos + 8 > this.buf.length) throw new Error("Truncated protobuf 64-bit field");
         this.pos += 8;
         break;
       case 2: // length-delimited
         this.readBytes();
         break;
       case 5: // 32-bit
+        if (this.pos + 4 > this.buf.length) throw new Error("Truncated protobuf 32-bit field");
         this.pos += 4;
         break;
       default:
