@@ -11,6 +11,7 @@ import { RepoRegistry } from "../src/code/repoRegistry.js";
 import { encodeScipBinary, SCIP_ROLE_DEFINITION } from "../src/code/scipProto.js";
 import { ScipIndexStore } from "../src/code/scipStore.js";
 import { assertSafeRepoId, loadAppConfig } from "../src/config.js";
+import { renderAdminUiHtml } from "../src/http/adminUi.js";
 import { createApp } from "../src/http/createApp.js";
 import { GitLabProvider } from "../src/providers/gitlabProvider.js";
 import { StaticAuthProvider } from "../src/providers/staticProvider.js";
@@ -21,6 +22,14 @@ import { mergeRepoConfigs } from "../src/sync/discover.js";
 import type { RepoConfig } from "../src/types.js";
 
 describe("Code review security & edge-case regressions", () => {
+  it("renders syntactically valid client-side JavaScript in Admin UI", () => {
+    const html = renderAdminUiHtml(true);
+    const match = /<script>([\s\S]*?)<\/script>/.exec(html);
+    expect(match).toBeTruthy();
+    // Parse rendered JS with V8 Function constructor to catch any template-literal escaping bugs
+    expect(() => new Function(match![1])).not.toThrow();
+  });
+
   it("prevents Zoekt query operator injection when isRegex is true", () => {
     const q = buildZoektQuery({
       query: "foo OR r:secret/repo",

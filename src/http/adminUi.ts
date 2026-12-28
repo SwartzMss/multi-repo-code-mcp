@@ -333,7 +333,8 @@ function esc(str) {
 function safeHttpUrl(raw) {
   if (!raw) return '';
   const trimmed = String(raw).trim();
-  return /^https?:\/\/.+/i.test(trimmed) ? trimmed : '';
+  const lower = trimmed.toLowerCase();
+  return (lower.startsWith('http://') || lower.startsWith('https://')) ? trimmed : '';
 }
 
 async function loadOverview() {
