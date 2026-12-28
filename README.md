@@ -49,21 +49,69 @@ npm run dev    # 启动服务：MCP 位于 http://localhost:3100/mcp，管理台
 
 ---
 
-## 生产部署（Docker Compose + Zoekt）
+## 生产部署（纯 Node.js 原生部署，无需 Docker）
+
+服务为有状态常驻 Node.js 进程（需在磁盘持久化 50+ Git 仓库与分支调用图），推荐直接部署在普通内网 Linux / Windows 服务器上，**零容器依赖**：
+
+### 1. 环境准备
+- **Node.js 20+**（推荐 Node.js 22 LTS）
+- **Git 2.31+**（用于多分支同步与 `GIT_CONFIG_COUNT` 无落盘鉴权）
+- **ripgrep (`rg`)**（可选，推荐安装以获得极速本地搜索；未安装时会自动回退到纯 Node 遍历）
+- **Zoekt 单二进制**（可选，50+ 大仓库推荐直接用 `go install` 或预编译二进制运行 `zoekt-webserver` 与 `zoekt-git-index`；未运行 Zoekt 时 `SEARCH_BACKEND=auto` 会自动无缝降级为本地 `rg` / `git grep`）
+
+### 2. 安装与构建
 
 ```bash
+git clone https://github.com/SwartzMss/multi-repo-code-mcp.git
+cd multi-repo-code-mcp
+npm ci
+npm run build
+
 cp .env.example .env
 cp config/repos.example.json config/repos.json
 # 编辑 .env，填入 GITLAB_URL、GITLAB_DEPLOY_TOKEN、ADMIN_TOKEN 等配置
-docker compose up -d --build
 ```
 
-- 首次可在 `/admin` 管理台点击「全量增量刷新」或开启定时刷新（`REFRESH_INTERVAL_MINUTES=30`），也可命令行批量发现后同步：
+### 3. 进程守护启动（任选 PM2 或 systemd）
+
+**方式 A：PM2 启动（跨平台，最省事）**
+```bash
+npm i -g pm2
+pm2 start dist/index.js --name multi-repo-code-mcp
+pm2 save
+```
+
+**方式 B：Linux systemd 服务**
+```ini
+# /etc/systemd/system/multi-repo-code-mcp.service
+[Unit]
+Description=Multi-Repo Code MCP Server
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/multi-repo-code-mcp
+ExecStart=/usr/bin/node /opt/multi-repo-code-mcp/dist/index.js
+Restart=always
+RestartSec=5
+Environment=NODE_ENV=production
+
+[Install]
+WantedBy=multi-user.target
+```
 
 ```bash
-# 可选：按 GitLab Group / GitHub Org 批量导入仓库到 config/repos.json（保留已有手工配置）
-docker compose exec code-mcp node dist/sync/discoverCli.js
-docker compose exec code-mcp node dist/sync/cli.js
+sudo systemctl daemon-reload
+sudo systemctl enable --now multi-repo-code-mcp
+```
+
+### 4. 初始化仓库与 Webhook
+- 打开浏览器访问 `http://<服务器IP>:3100/admin`，输入 `ADMIN_TOKEN` 后可手动录入仓库、点击「全量增量刷新」或在右上角设置定时刷新周期（如 `30` 分钟）。
+- 如需按 GitLab Group / GitHub Org 批量导入后再同步，可执行：
+
+```bash
+npm run discover
+npm run sync
 ```
 
 - 建议将 GitLab / GitHub 的 Push 与成员变更 Webhook 指向 `POST /webhooks/git`（携带 `X-Webhook-Secret` 或 `X-Gitlab-Token`），实现代码推送自动增量刷新与成员权限变更即时失效缓存。
