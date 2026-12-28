@@ -1,0 +1,22 @@
+{
+  "tokens": [
+    {
+      "token": "dev-alice-token",
+      "userId": "dev:alice",
+      "username": "alice",
+      "repos": ["trade/order-service", "org/shared-proto"]
+    },
+    {
+      "token": "dev-bob-token",
+      "userId": "dev:bob",
+      "username": "bob",
+      "repos": ["gateway/cpp-edge-proxy", "org/shared-proto"]
+    },
+    {
+      "token": "dev-admin-token",
+      "userId": "dev:admin",
+      "username": "admin",
+      "repos": ["*"]
+    }
+  ]
+}

@@ -1,0 +1,614 @@
+import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import express, { type Express, type Request, type Response } from "express";
+import { z } from "zod";
+import type { AuditLogger } from "../auth/audit.js";
+import type { AuthService } from "../auth/authService.js";
+import type { CallGraphStore } from "../code/callGraph.js";
+import { listGitBranches, resolveTrackedBranches } from "../code/gitObjects.js";
+import type { RepoRegistry } from "../code/repoRegistry.js";
+import type { ScipIndexStore } from "../code/scipStore.js";
+import { loadRepoConfigs, type AppConfig } from "../config.js";
+import { createCodeMcpServer } from "../mcp/createMcpServer.js";
+import type { SearchService } from "../search/searchService.js";
+import { writeReposConfigAtomic } from "../sync/discover.js";
+import { syncAllRepositories, syncRepository } from "../sync/gitSync.js";
+import type { RefreshManager } from "../sync/refreshManager.js";
+import type { RefreshJobProgress, RepoConfig } from "../types.js";
+import { renderAdminUiHtml } from "./adminUi.js";
+import { MetricsRegistry } from "./metrics.js";
+import { UserRateLimiter } from "./rateLimit.js";
+
+export interface AppDependencies {
+  config: AppConfig;
+  registry: RepoRegistry;
+  authService: AuthService;
+  searchService: SearchService;
+  audit: AuditLogger;
+  scipStore?: ScipIndexStore;
+  callGraphStore?: CallGraphStore;
+  refreshManager?: RefreshManager;
+  metrics?: MetricsRegistry;
+  rateLimiter?: UserRateLimiter;
+}
+
+type AuthenticatedRequest = Request & { auth?: AuthInfo };
+
+const RepoUpsertSchema = z.object({
+  id: z.string().min(1).transform((s) => s.replace(/^\/+|\/+$/g, "")),
+  provider: z.enum(["gitlab", "github", "local"]).default("gitlab"),
+  providerPath: z.string().optional(),
+  remoteUrl: z.string().optional(),
+  localPath: z.string().optional(),
+  defaultBranch: z.string().min(1).default("main"),
+  trackedBranches: z.array(z.string()).optional(),
+  languages: z.array(z.string()).optional(),
+  visibility: z.enum(["private", "internal", "public"]).default("private"),
+  description: z.string().optional(),
+  wikiUrl: z.string().optional(),
+  enabled: z.boolean().default(true),
+  refreshNow: z.boolean().optional(),
+});
+
+function extractBearerToken(req: Request): string | undefined {
+  const header = req.headers.authorization;
+  if (header && /^Bearer\s+/i.test(header)) {
+    return header.replace(/^Bearer\s+/i, "").trim();
+  }
+  const privateToken = req.headers["private-token"];
+  if (typeof privateToken === "string" && privateToken.trim()) {
+    return privateToken.trim();
+  }
+  return undefined;
+}
+
+function verifyAdminSecret(req: Request, expected?: string): boolean {
+  if (!expected) return true;
+  const provided =
+    (req.headers["x-admin-token"] as string | undefined) ??
+    (req.headers["x-webhook-secret"] as string | undefined) ??
+    (req.headers["x-gitlab-token"] as string | undefined) ??
+    (typeof req.query.token === "string" ? req.query.token : undefined);
+  return provided === expected;
+}
+
+function normalizeRepoInput(parsed: z.infer<typeof RepoUpsertSchema>): RepoConfig {
+  const defaultBranch = parsed.defaultBranch.trim() || "main";
+  const tracked =
+    parsed.trackedBranches && parsed.trackedBranches.length > 0
+      ? [...new Set([defaultBranch, ...parsed.trackedBranches.map((s) => s.trim()).filter(Boolean)])]
+      : [defaultBranch];
+
+  return {
+    id: parsed.id,
+    provider: parsed.provider,
+    providerPath: (parsed.providerPath ?? parsed.id).replace(/^\/+|\/+$/g, ""),
+    remoteUrl: parsed.remoteUrl || undefined,
+    localPath: parsed.localPath || undefined,
+    defaultBranch,
+    trackedBranches: tracked,
+    languages: parsed.languages ?? [],
+    visibility: parsed.visibility,
+    description: parsed.description ?? "",
+    wikiUrl: parsed.wikiUrl || undefined,
+    enabled: parsed.enabled,
+  };
+}
+
+export function createApp(deps: AppDependencies): Express {
+  const app = express();
+  const metrics = deps.metrics ?? new MetricsRegistry();
+  const rateLimiter = deps.rateLimiter ?? new UserRateLimiter(deps.config.rateLimitRpm);
+
+  // Raw binary body parser exclusively for CI .scip artifact uploads
+  app.post(
+    "/admin/scip/upload",
+    express.raw({ type: "application/octet-stream", limit: "100mb" }),
+    (req: Request, res: Response) => {
+      if (!verifyAdminSecret(req, deps.config.adminToken)) {
+        res.status(401).json({ error: "Invalid admin token" });
+        return;
+      }
+      if (!deps.scipStore) {
+        res.status(501).json({ error: "SCIP index store not enabled" });
+        return;
+      }
+
+      const repoId = typeof req.query.repo === "string" ? req.query.repo.trim() : "";
+      const commitSha = typeof req.query.sha === "string" ? req.query.sha.trim() : "unknown";
+      if (!repoId || !deps.registry.getConfig(repoId)) {
+        res.status(400).json({ error: "Missing or unknown ?repo=<repo_id>" });
+        return;
+      }
+      if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+        res.status(400).json({ error: "Empty application/octet-stream SCIP payload" });
+        return;
+      }
+
+      try {
+        const result = deps.scipStore.importScipBuffer(repoId, req.body, commitSha);
+        deps.refreshManager?.notifyReposChanged();
+        res.json({ ok: true, ...result });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Failed to decode SCIP payload",
+        });
+      }
+    }
+  );
+
+  app.use(express.json({ limit: "2mb" }));
+
+  // --- Built-in Admin Web Console ---
+  app.get("/admin", (_req: Request, res: Response) => {
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.send(renderAdminUiHtml(Boolean(deps.config.adminToken)));
+  });
+
+  // Live overview for Admin UI (repos + branch counts + branch details + live progress + audit)
+  app.get("/admin/api/overview", (req: Request, res: Response) => {
+    if (!verifyAdminSecret(req, deps.config.adminToken)) {
+      res.status(401).json({ error: "Invalid admin token" });
+      return;
+    }
+
+    const configs = deps.registry.getAllConfigs().sort((a, b) => a.id.localeCompare(b.id));
+    const repos = configs.map((cfg) => {
+      const meta = deps.registry.getMetadata(cfg.id)!;
+      const gitBranches = meta.exists ? listGitBranches(meta.absPath, meta.defaultBranch) : [];
+      const trackedSet = new Set(
+        meta.exists
+          ? resolveTrackedBranches(meta.absPath, meta.defaultBranch, meta.trackedBranches).map(
+              (b) => b.name
+            )
+          : (meta.trackedBranches ?? [meta.defaultBranch ?? "main"])
+      );
+      const indexedBranches = deps.callGraphStore?.getRepoBranchSummaries(cfg.id) ?? [];
+
+      return {
+        ...cfg,
+        headSha: meta.headSha,
+        synced: meta.exists,
+        hasScipIndex: deps.scipStore?.hasIndex(cfg.id) ?? false,
+        branchCount: Math.max(gitBranches.length, indexedBranches.length),
+        branches: gitBranches.map((b) => ({
+          ...b,
+          isTracked: trackedSet.has(b.name),
+        })),
+        indexedBranches,
+        latestJob: deps.refreshManager?.getLatestJob(cfg.id),
+      };
+    });
+
+    const totals = deps.callGraphStore?.getTotals() ?? {
+      totalBranches: 0,
+      totalSymbols: 0,
+      totalCallEdges: 0,
+    };
+
+    res.json({
+      summary: {
+        totalRepos: repos.length,
+        totalIndexedBranches: totals.totalBranches,
+        totalSymbols: totals.totalSymbols,
+        totalCallEdges: totals.totalCallEdges,
+        activeJobs: deps.refreshManager?.getActiveJobCount() ?? 0,
+        scipIndexedRepos: deps.scipStore?.listIndexedRepos().length ?? 0,
+      },
+      schedule: deps.refreshManager?.getScheduleInfo() ?? { intervalMinutes: 0 },
+      repos,
+      jobs: deps.refreshManager?.getRecentJobs(30) ?? [],
+      audit: deps.audit.getRecent(50),
+    });
+  });
+
+  // Real-time SSE stream of refresh job progress for the Admin UI
+  app.get("/admin/api/events", (req: Request, res: Response) => {
+    if (!verifyAdminSecret(req, deps.config.adminToken)) {
+      res.status(401).json({ error: "Invalid admin token" });
+      return;
+    }
+
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Connection", "keep-alive");
+    res.flushHeaders();
+
+    const send = (event: string, data: unknown) => {
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+
+    const onProgress = (job: RefreshJobProgress) => send("progress", job);
+    const onFinished = (job: RefreshJobProgress) => send("job_finished", job);
+    const onReposChanged = () => send("repos_changed", { ts: Date.now() });
+
+    deps.refreshManager?.on("progress", onProgress);
+    deps.refreshManager?.on("job_finished", onFinished);
+    deps.refreshManager?.on("repos_changed", onReposChanged);
+
+    const keepalive = setInterval(() => {
+      res.write(": ping\n\n");
+    }, 20_000);
+    keepalive.unref();
+
+    req.on("close", () => {
+      clearInterval(keepalive);
+      deps.refreshManager?.off("progress", onProgress);
+      deps.refreshManager?.off("job_finished", onFinished);
+      deps.refreshManager?.off("repos_changed", onReposChanged);
+    });
+  });
+
+  // Manual repo onboarding (POST) — persists to repos.json & hot-reloads immediately
+  app.post("/admin/api/repos", (req: Request, res: Response) => {
+    if (!verifyAdminSecret(req, deps.config.adminToken)) {
+      res.status(401).json({ error: "Invalid admin token" });
+      return;
+    }
+    const parsed = RepoUpsertSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues.map((i) => i.message).join("; ") });
+      return;
+    }
+
+    const repoCfg = normalizeRepoInput(parsed.data);
+    if (deps.registry.getConfig(repoCfg.id)) {
+      res.status(409).json({ error: `Repository already exists: ${repoCfg.id}` });
+      return;
+    }
+
+    const updated = [...deps.registry.getAllConfigs(), repoCfg].sort((a, b) =>
+      a.id.localeCompare(b.id)
+    );
+    writeReposConfigAtomic(deps.config.reposConfigPath, updated);
+    deps.registry.reload(updated);
+    deps.authService.invalidateCache();
+    deps.refreshManager?.notifyReposChanged();
+
+    if (parsed.data.refreshNow && deps.refreshManager) {
+      void deps.refreshManager.refreshRepo(repoCfg.id, { trigger: "onboard", force: false });
+    }
+
+    res.status(201).json({ ok: true, repo: repoCfg, totalRepos: updated.length });
+  });
+
+  // Edit existing repo & tracked branches (PUT) — hot-applied immediately
+  app.put("/admin/api/repos", (req: Request, res: Response) => {
+    if (!verifyAdminSecret(req, deps.config.adminToken)) {
+      res.status(401).json({ error: "Invalid admin token" });
+      return;
+    }
+    const parsed = RepoUpsertSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues.map((i) => i.message).join("; ") });
+      return;
+    }
+
+    const repoCfg = normalizeRepoInput(parsed.data);
+    if (!deps.registry.getConfig(repoCfg.id)) {
+      res.status(404).json({ error: `Repository not found: ${repoCfg.id}` });
+      return;
+    }
+
+    const updated = deps.registry
+      .getAllConfigs()
+      .map((r) => (r.id === repoCfg.id ? repoCfg : r))
+      .sort((a, b) => a.id.localeCompare(b.id));
+    writeReposConfigAtomic(deps.config.reposConfigPath, updated);
+    deps.registry.reload(updated);
+    deps.authService.invalidateCache();
+    deps.refreshManager?.notifyReposChanged();
+
+    res.json({ ok: true, repo: repoCfg });
+  });
+
+  // Remove a repo (DELETE ?id=...) — hot-applied immediately
+  app.delete("/admin/api/repos", (req: Request, res: Response) => {
+    if (!verifyAdminSecret(req, deps.config.adminToken)) {
+      res.status(401).json({ error: "Invalid admin token" });
+      return;
+    }
+    const repoId = typeof req.query.id === "string" ? req.query.id.trim() : "";
+    if (!repoId || !deps.registry.getConfig(repoId)) {
+      res.status(404).json({ error: "Repository not found" });
+      return;
+    }
+
+    const updated = deps.registry.getAllConfigs().filter((r) => r.id !== repoId);
+    writeReposConfigAtomic(deps.config.reposConfigPath, updated);
+    deps.registry.reload(updated);
+    deps.callGraphStore?.removeRepo(repoId);
+    deps.authService.invalidateCache();
+    deps.refreshManager?.notifyReposChanged();
+
+    res.json({ ok: true, removed: repoId, totalRepos: updated.length });
+  });
+
+  // Trigger manual refresh for one repo or all repos (pass ?wait=true to await completion)
+  app.post("/admin/api/refresh", async (req: Request, res: Response) => {
+    if (!verifyAdminSecret(req, deps.config.adminToken)) {
+      res.status(401).json({ error: "Invalid admin token" });
+      return;
+    }
+    if (!deps.refreshManager) {
+      res.status(501).json({ error: "Refresh manager not enabled" });
+      return;
+    }
+
+    const body = req.body as { repoId?: string; all?: boolean; force?: boolean };
+    const wait = req.query.wait === "true";
+
+    if (body?.all) {
+      const promise = deps.refreshManager.refreshAll({
+        trigger: "manual",
+        force: Boolean(body.force),
+      });
+      if (wait) {
+        const jobs = await promise;
+        res.json({ ok: true, jobs });
+      } else {
+        void promise;
+        res.status(202).json({ ok: true, started: "all" });
+      }
+      return;
+    }
+
+    if (!body?.repoId || !deps.registry.getConfig(body.repoId)) {
+      res.status(400).json({ error: "Missing or unknown repoId" });
+      return;
+    }
+
+    const promise = deps.refreshManager.refreshRepo(body.repoId, {
+      trigger: "manual",
+      force: Boolean(body.force),
+    });
+    if (wait) {
+      const job = await promise;
+      res.json({ ok: true, job });
+    } else {
+      void promise;
+      res.status(202).json({ ok: true, started: body.repoId });
+    }
+  });
+
+  // Update scheduled refresh interval live without restarting
+  app.put("/admin/api/scheduler", (req: Request, res: Response) => {
+    if (!verifyAdminSecret(req, deps.config.adminToken)) {
+      res.status(401).json({ error: "Invalid admin token" });
+      return;
+    }
+    if (!deps.refreshManager) {
+      res.status(501).json({ error: "Refresh manager not enabled" });
+      return;
+    }
+    const minutes = Number((req.body as { intervalMinutes?: number })?.intervalMinutes ?? 0);
+    if (!Number.isFinite(minutes) || minutes < 0) {
+      res.status(400).json({ error: "intervalMinutes must be a non-negative number" });
+      return;
+    }
+    deps.refreshManager.setScheduleMinutes(minutes);
+    res.json({ ok: true, schedule: deps.refreshManager.getScheduleInfo() });
+  });
+
+  // Health probe
+  app.get("/healthz", (_req: Request, res: Response) => {
+    const totals = deps.callGraphStore?.getTotals();
+    res.json({
+      status: "ok",
+      configuredRepos: deps.registry.getAllConfigs().length,
+      indexedBranches: totals?.totalBranches ?? 0,
+      scipIndexedRepos: deps.scipStore?.listIndexedRepos().length ?? 0,
+      activeRefreshJobs: deps.refreshManager?.getActiveJobCount() ?? 0,
+      searchBackend: deps.config.searchBackend,
+      authProviders: deps.config.authProviders,
+    });
+  });
+
+  // Prometheus scrape endpoint
+  app.get("/metrics", (_req: Request, res: Response) => {
+    res.setHeader("Content-Type", "text/plain; version=0.0.4; charset=utf-8");
+    res.send(
+      metrics.renderPrometheus({
+        configuredRepos: deps.registry.getAllConfigs().length,
+        scipIndexedRepos: deps.scipStore?.listIndexedRepos().length ?? 0,
+      })
+    );
+  });
+
+  // Hot-reload repos.json from disk without restarting
+  app.post("/admin/reload", (req: Request, res: Response) => {
+    if (!verifyAdminSecret(req, deps.config.adminToken)) {
+      res.status(401).json({ error: "Invalid admin token" });
+      return;
+    }
+    const fresh = loadRepoConfigs(deps.config.reposConfigPath);
+    deps.registry.reload(fresh);
+    deps.authService.invalidateCache();
+    deps.refreshManager?.notifyReposChanged();
+    res.json({ ok: true, configuredRepos: fresh.length, cacheInvalidated: true });
+  });
+
+  // RFC 9728 OAuth 2.1 Protected Resource Metadata
+  app.get("/.well-known/oauth-protected-resource", (req: Request, res: Response) => {
+    const baseUrl =
+      deps.config.publicBaseUrl ?? `${req.protocol}://${req.get("host") ?? "localhost"}`;
+    const authServers = deps.config.oauthAuthorizationServer
+      ? [deps.config.oauthAuthorizationServer]
+      : [deps.config.gitlabUrl];
+
+    res.json({
+      resource: `${baseUrl.replace(/\/+$/, "")}/mcp`,
+      authorization_servers: authServers,
+      bearer_methods_supported: ["header"],
+      scopes_supported: ["read_api", "code:read"],
+    });
+  });
+
+  // GitLab / GitHub webhook: invalidates permission cache & triggers multi-branch refresh
+  app.post("/webhooks/git", async (req: Request, res: Response) => {
+    if (!verifyAdminSecret(req, deps.config.webhookSecret)) {
+      res.status(401).json({ error: "Invalid webhook secret" });
+      return;
+    }
+
+    deps.authService.invalidateCache();
+
+    const body = req.body as {
+      project?: { path_with_namespace?: string };
+      repository?: { full_name?: string };
+      repoId?: string;
+      syncAll?: boolean;
+    };
+
+    const targetPath = (
+      body?.repoId ??
+      body?.project?.path_with_namespace ??
+      body?.repository?.full_name
+    )?.toLowerCase();
+
+    if (body?.syncAll) {
+      if (deps.refreshManager) {
+        void deps.refreshManager.refreshAll({ trigger: "webhook" });
+      } else {
+        void syncAllRepositories(deps.registry, deps.config);
+      }
+      res.json({ ok: true, cacheInvalidated: true, syncing: "all" });
+      return;
+    }
+
+    if (targetPath) {
+      const matched = deps.registry
+        .getAllConfigs()
+        .find(
+          (r) =>
+            r.id.toLowerCase() === targetPath ||
+            (r.providerPath ?? "").toLowerCase() === targetPath
+        );
+      if (matched) {
+        if (deps.refreshManager) {
+          void deps.refreshManager.refreshRepo(matched.id, { trigger: "webhook" });
+        } else {
+          void syncRepository(matched, deps.registry, deps.config);
+        }
+        res.json({ ok: true, cacheInvalidated: true, syncing: matched.id });
+        return;
+      }
+    }
+
+    res.json({ ok: true, cacheInvalidated: true });
+  });
+
+  // Stateless Streamable HTTP MCP Endpoint
+  app.post("/mcp", async (req: AuthenticatedRequest, res: Response) => {
+    const token = extractBearerToken(req);
+    if (!token) {
+      metrics.recordAuth("none", "unauthorized");
+      const baseUrl =
+        deps.config.publicBaseUrl ?? `${req.protocol}://${req.get("host") ?? "localhost"}`;
+      res.setHeader(
+        "WWW-Authenticate",
+        `Bearer resource_metadata="${baseUrl.replace(/\/+$/, "")}/.well-known/oauth-protected-resource"`
+      );
+      res.status(401).json({
+        jsonrpc: "2.0",
+        error: { code: -32001, message: "Missing Authorization: Bearer <token>" },
+        id: null,
+      });
+      return;
+    }
+
+    const providerHint =
+      typeof req.headers["x-git-provider"] === "string"
+        ? req.headers["x-git-provider"]
+        : undefined;
+
+    const authContext = await deps.authService.authenticate(token, providerHint);
+    if (!authContext) {
+      metrics.recordAuth(providerHint ?? "auto", "unauthorized");
+      res.status(401).json({
+        jsonrpc: "2.0",
+        error: { code: -32001, message: "Invalid or expired token" },
+        id: null,
+      });
+      return;
+    }
+
+    const limitCheck = rateLimiter.check(authContext.userId);
+    if (!limitCheck.allowed) {
+      metrics.recordAuth(authContext.provider, "rate_limited");
+      res.setHeader("Retry-After", String(limitCheck.retryAfterSeconds));
+      res.status(429).json({
+        jsonrpc: "2.0",
+        error: {
+          code: -32002,
+          message: `Rate limit exceeded; retry after ${limitCheck.retryAfterSeconds}s`,
+        },
+        id: null,
+      });
+      return;
+    }
+
+    metrics.recordAuth(authContext.provider, "ok");
+
+    req.auth = {
+      token,
+      clientId: authContext.userId,
+      scopes: ["code:read"],
+      extra: { authContext },
+    };
+
+    const mcpServer = createCodeMcpServer({
+      registry: deps.registry,
+      searchService: deps.searchService,
+      audit: deps.audit,
+      maxReadLines: deps.config.maxReadLines,
+      scipStore: deps.scipStore,
+      callGraphStore: deps.callGraphStore,
+      refreshManager: deps.refreshManager,
+      metrics,
+    });
+
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+    });
+
+    res.on("close", () => {
+      void transport.close();
+      void mcpServer.close();
+    });
+
+    try {
+      await mcpServer.connect(transport);
+      await transport.handleRequest(req, res, req.body);
+    } catch (err) {
+      if (!res.headersSent) {
+        res.status(500).json({
+          jsonrpc: "2.0",
+          error: {
+            code: -32603,
+            message: err instanceof Error ? err.message : "Internal server error",
+          },
+          id: null,
+        });
+      }
+    }
+  });
+
+  app.get("/mcp", (_req: Request, res: Response) => {
+    res.status(405).json({
+      jsonrpc: "2.0",
+      error: { code: -32000, message: "Method not allowed in stateless Streamable HTTP mode" },
+      id: null,
+    });
+  });
+
+  app.delete("/mcp", (_req: Request, res: Response) => {
+    res.status(405).json({
+      jsonrpc: "2.0",
+      error: { code: -32000, message: "Method not allowed in stateless Streamable HTTP mode" },
+      id: null,
+    });
+  });
+
+  return app;
+}

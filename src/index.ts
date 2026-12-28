@@ -1,0 +1,100 @@
+import "dotenv/config";
+import { AuditLogger } from "./auth/audit.js";
+import { AuthService } from "./auth/authService.js";
+import { PermissionCache } from "./auth/permissionCache.js";
+import { CallGraphStore } from "./code/callGraph.js";
+import { RepoRegistry } from "./code/repoRegistry.js";
+import { ScipIndexStore } from "./code/scipStore.js";
+import { loadAppConfig, loadRepoConfigs, loadStaticTokens } from "./config.js";
+import { createApp } from "./http/createApp.js";
+import { MetricsRegistry } from "./http/metrics.js";
+import { UserRateLimiter } from "./http/rateLimit.js";
+import { GitHubProvider } from "./providers/githubProvider.js";
+import { GitLabProvider } from "./providers/gitlabProvider.js";
+import type { GitAuthProvider } from "./providers/gitProvider.js";
+import { StaticAuthProvider } from "./providers/staticProvider.js";
+import { LocalSearchBackend } from "./search/localBackend.js";
+import { SearchService } from "./search/searchService.js";
+import { ZoektSearchBackend } from "./search/zoektBackend.js";
+import { RefreshManager } from "./sync/refreshManager.js";
+
+function buildProviders(config: ReturnType<typeof loadAppConfig>): GitAuthProvider[] {
+  const providers: GitAuthProvider[] = [];
+  for (const name of config.authProviders) {
+    if (name === "gitlab") {
+      providers.push(new GitLabProvider({ baseUrl: config.gitlabUrl }));
+    } else if (name === "github") {
+      providers.push(new GitHubProvider({ apiUrl: config.githubApiUrl }));
+    } else if (name === "static") {
+      const rules = loadStaticTokens(config.staticTokensPath);
+      if (rules.length > 0) {
+        providers.push(new StaticAuthProvider(rules));
+      }
+    }
+  }
+  return providers;
+}
+
+async function main(): Promise<void> {
+  const config = loadAppConfig();
+  const repoConfigs = loadRepoConfigs(config.reposConfigPath);
+  const registry = new RepoRegistry(config.reposDir, repoConfigs);
+  const scipStore = new ScipIndexStore(config.scipDir);
+  const callGraphStore = new CallGraphStore(config.graphsDir);
+  const refreshManager = new RefreshManager(registry, callGraphStore, config);
+
+  const providers = buildProviders(config);
+  const permissionCache = new PermissionCache(config.permissionCacheTtlMs);
+  const authService = new AuthService(
+    providers,
+    () => registry.getAllConfigs(),
+    permissionCache
+  );
+
+  const zoekt = new ZoektSearchBackend(config.zoektUrl, registry);
+  const local = new LocalSearchBackend(registry);
+  const searchService = new SearchService(config.searchBackend, zoekt, local);
+  const audit = new AuditLogger();
+  const metrics = new MetricsRegistry();
+  const rateLimiter = new UserRateLimiter(config.rateLimitRpm);
+
+  const app = createApp({
+    config,
+    registry,
+    authService,
+    searchService,
+    audit,
+    scipStore,
+    callGraphStore,
+    refreshManager,
+    metrics,
+    rateLimiter,
+  });
+
+  const server = app.listen(config.port, config.host, () => {
+    const totals = callGraphStore.getTotals();
+    console.log(
+      `[multi-repo-code-mcp] MCP: http://${config.host}:${config.port}/mcp | ` +
+        `Admin UI: http://${config.host}:${config.port}/admin ` +
+        `(repos=${repoConfigs.length}, branches=${totals.totalBranches}, ` +
+        `scip=${scipStore.listIndexedRepos().length}, schedule=${refreshManager.getScheduleInfo().intervalMinutes}m)`
+    );
+  });
+
+  const shutdown = (signal: string) => {
+    console.log(`[multi-repo-code-mcp] received ${signal}, shutting down gracefully...`);
+    refreshManager.stop();
+    server.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(1), 10_000).unref();
+  };
+
+  process.on("SIGINT", () => shutdown("SIGINT"));
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+}
+
+main().catch((err) => {
+  console.error("[multi-repo-code-mcp] fatal:", err);
+  process.exit(1);
+});

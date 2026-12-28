@@ -1,0 +1,36 @@
+{
+  "repos": [
+    {
+      "id": "trade/order-service",
+      "provider": "gitlab",
+      "providerPath": "trade/order-service",
+      "remoteUrl": "https://gitlab.example.com/trade/order-service.git",
+      "defaultBranch": "main",
+      "trackedBranches": ["main", "develop", "release/*"],
+      "languages": ["java"],
+      "visibility": "private",
+      "description": "Core order lifecycle microservice (Spring Boot)",
+      "wikiUrl": "https://wiki.example.com/repos/trade-order-service"
+    },
+    {
+      "id": "gateway/cpp-edge-proxy",
+      "provider": "gitlab",
+      "providerPath": "gateway/cpp-edge-proxy",
+      "remoteUrl": "https://gitlab.example.com/gateway/cpp-edge-proxy.git",
+      "defaultBranch": "main",
+      "languages": ["cpp"],
+      "visibility": "private",
+      "description": "High-throughput C++20 gRPC/HTTP edge proxy"
+    },
+    {
+      "id": "org/shared-proto",
+      "provider": "github",
+      "providerPath": "org/shared-proto",
+      "remoteUrl": "https://github.com/org/shared-proto.git",
+      "defaultBranch": "main",
+      "languages": ["proto", "java", "cpp"],
+      "visibility": "private",
+      "description": "Shared Protobuf IDL definitions across Java and C++ services"
+    }
+  ]
+}

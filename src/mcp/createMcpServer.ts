@@ -1,0 +1,700 @@
+import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+import { AuditLogger } from "../auth/audit.js";
+import { assertRepoAccess, resolveAuthorizedRepos } from "../auth/authService.js";
+import type { CallGraphStore } from "../code/callGraph.js";
+import {
+  buildCompactRepoTree,
+  findCppPairedFile,
+  readFileSlice,
+  sliceTextLines,
+} from "../code/fsGuard.js";
+import {
+  buildCompactTreeFromGitRef,
+  hasGitRepo,
+  listGitBranches,
+  readGitFileAtRef,
+  resolveGitRef,
+  resolveTrackedBranches,
+  sanitizeGitRelPath,
+} from "../code/gitObjects.js";
+import { getGitLog } from "../code/gitTools.js";
+import type { RepoRegistry } from "../code/repoRegistry.js";
+import type { ScipIndexStore } from "../code/scipStore.js";
+import { extractSymbolsFromContent, getFileSymbols } from "../code/symbols.js";
+import type { MetricsRegistry } from "../http/metrics.js";
+import type { SearchService } from "../search/searchService.js";
+import type { RefreshManager } from "../sync/refreshManager.js";
+import type { AuthContext } from "../types.js";
+
+export interface McpServerDeps {
+  registry: RepoRegistry;
+  searchService: SearchService;
+  audit: AuditLogger;
+  maxReadLines: number;
+  scipStore?: ScipIndexStore;
+  callGraphStore?: CallGraphStore;
+  refreshManager?: RefreshManager;
+  metrics?: MetricsRegistry;
+}
+
+function getAuthContext(authInfo?: AuthInfo): AuthContext | undefined {
+  return authInfo?.extra?.authContext as AuthContext | undefined;
+}
+
+function jsonContent(data: unknown) {
+  return {
+    content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }],
+  };
+}
+
+function errorContent(message: string) {
+  return {
+    isError: true as const,
+    content: [{ type: "text" as const, text: message }],
+  };
+}
+
+export function createCodeMcpServer(deps: McpServerDeps): McpServer {
+  const server = new McpServer({
+    name: "multi-repo-code-mcp",
+    version: "0.2.0",
+  });
+
+  // 1. list_repos (now includes defaultBranch, trackedBranches, branchCount, indexed branch summaries & refresh state)
+  server.registerTool(
+    "list_repos",
+    {
+      title: "List Authorized Repositories",
+      description:
+        "List repositories the authenticated user can read, including branch counts, default/tracked branches, HEAD commit SHAs, SCIP status, and code knowledge refresh state.",
+      inputSchema: {
+        query: z
+          .string()
+          .optional()
+          .describe("Optional substring filter matched against repo id, description, or language"),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ query }, extra) => {
+      const start = Date.now();
+      const auth = getAuthContext(extra.authInfo);
+      try {
+        const allowedIds = resolveAuthorizedRepos(auth);
+        const q = query?.trim().toLowerCase();
+
+        const repos = allowedIds
+          .map((id) => deps.registry.getMetadata(id))
+          .filter((m): m is NonNullable<typeof m> => Boolean(m))
+          .filter((m) => {
+            if (!q) return true;
+            return (
+              m.id.toLowerCase().includes(q) ||
+              (m.description ?? "").toLowerCase().includes(q) ||
+              (m.languages ?? []).some((l) => l.toLowerCase().includes(q))
+            );
+          })
+          .map((m) => {
+            const indexedBranches = deps.callGraphStore?.getRepoBranchSummaries(m.id) ?? [];
+            const gitBranches = m.exists ? listGitBranches(m.absPath, m.defaultBranch) : [];
+            const latestJob = deps.refreshManager?.getLatestJob(m.id);
+
+            return {
+              id: m.id,
+              provider: m.provider,
+              defaultBranch: m.defaultBranch ?? "main",
+              trackedBranches: m.trackedBranches ?? [m.defaultBranch ?? "main"],
+              headSha: m.headSha,
+              synced: m.exists,
+              hasScipIndex: deps.scipStore?.hasIndex(m.id) ?? false,
+              branchCount: Math.max(gitBranches.length, indexedBranches.length),
+              indexedBranches: indexedBranches.map((b) => ({
+                branch: b.branch,
+                headSha: b.headSha,
+                symbolCount: b.symbolCount,
+                callEdgeCount: b.callEdgeCount,
+                indexedAt: b.indexedAt,
+              })),
+              refreshStatus: latestJob
+                ? { state: latestJob.state, percent: latestJob.percent, step: latestJob.currentStep }
+                : undefined,
+              languages: m.languages ?? [],
+              description: m.description ?? "",
+              wikiUrl: m.wikiUrl,
+            };
+          });
+
+        deps.audit.log(auth, "list_repos", repos.map((r) => r.id), true, Date.now() - start, repos.length);
+        deps.metrics?.recordToolCall("list_repos", true, Date.now() - start);
+        return jsonContent({ count: repos.length, repos });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        deps.audit.log(auth, "list_repos", [], false, Date.now() - start, 0, { error: msg });
+        deps.metrics?.recordToolCall("list_repos", false, Date.now() - start);
+        return errorContent(msg);
+      }
+    }
+  );
+
+  // 2. list_branches (NEW: inspect all branches & knowledge index status of a repo)
+  server.registerTool(
+    "list_branches",
+    {
+      title: "List Repository Branches",
+      description:
+        "List available Git branches and indexed code-knowledge/call-graph status for an authorized repository.",
+      inputSchema: {
+        repo: z.string().describe("Canonical repository ID, e.g. trade/order-service"),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ repo }, extra) => {
+      const start = Date.now();
+      const auth = getAuthContext(extra.authInfo);
+      try {
+        assertRepoAccess(auth, repo);
+        const meta = deps.registry.getMetadata(repo);
+        if (!meta || !meta.exists) {
+          throw new Error("Repository not synced locally yet");
+        }
+
+        const gitBranches = listGitBranches(meta.absPath, meta.defaultBranch);
+        const trackedSet = new Set(
+          resolveTrackedBranches(meta.absPath, meta.defaultBranch, meta.trackedBranches).map(
+            (b) => b.name
+          )
+        );
+        const indexedByName = new Map(
+          (deps.callGraphStore?.getRepoBranchSummaries(meta.id) ?? []).map((s) => [s.branch, s])
+        );
+
+        const branches = gitBranches.map((b) => {
+          const idx = indexedByName.get(b.name);
+          return {
+            name: b.name,
+            sha: b.sha,
+            date: b.date,
+            subject: b.subject,
+            isDefault: b.isDefault,
+            isTracked: trackedSet.has(b.name),
+            knowledgeIndexed: Boolean(idx),
+            fileCount: idx?.fileCount,
+            symbolCount: idx?.symbolCount,
+            callEdgeCount: idx?.callEdgeCount,
+            indexedAt: idx?.indexedAt,
+          };
+        });
+
+        deps.audit.log(auth, "list_branches", [repo], true, Date.now() - start, branches.length);
+        deps.metrics?.recordToolCall("list_branches", true, Date.now() - start);
+        return jsonContent({
+          repo: meta.id,
+          defaultBranch: meta.defaultBranch ?? "main",
+          branchCount: branches.length,
+          branches,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        deps.audit.log(auth, "list_branches", [repo], false, Date.now() - start, 0, { error: msg });
+        deps.metrics?.recordToolCall("list_branches", false, Date.now() - start);
+        return errorContent(msg);
+      }
+    }
+  );
+
+  // 3. get_repo_tree (branch-aware)
+  server.registerTool(
+    "get_repo_tree",
+    {
+      title: "Get Compact Repository Tree",
+      description:
+        "Return a compact directory tree for a repository on its default branch or a specified branch (filters target/build/third_party and compresses single-child Java package paths).",
+      inputSchema: {
+        repo: z.string().describe("Canonical repository ID, e.g. trade/order-service"),
+        branch: z.string().optional().describe("Optional branch name or commit ref (defaults to defaultBranch)"),
+        subdir: z.string().optional().describe("Optional relative subdirectory to inspect"),
+        depth: z.number().int().min(1).max(8).optional().describe("Max depth (default 4)"),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ repo, branch, subdir, depth }, extra) => {
+      const start = Date.now();
+      const auth = getAuthContext(extra.authInfo);
+      try {
+        assertRepoAccess(auth, repo);
+        const meta = deps.registry.getMetadata(repo);
+        if (!meta || !meta.exists) {
+          throw new Error("Repository not synced locally yet");
+        }
+
+        let tree: string[];
+        let resolvedBranch = meta.defaultBranch ?? "main";
+        let resolvedSha = meta.headSha;
+
+        if (branch && hasGitRepo(meta.absPath)) {
+          const refInfo = resolveGitRef(meta.absPath, branch);
+          resolvedBranch = refInfo.branchName;
+          resolvedSha = refInfo.sha;
+          tree = buildCompactTreeFromGitRef(meta.absPath, refInfo.ref, subdir ?? "", depth ?? 4);
+        } else {
+          tree = buildCompactRepoTree(meta.absPath, subdir ?? "", depth ?? 4);
+        }
+
+        deps.audit.log(auth, "get_repo_tree", [repo], true, Date.now() - start, tree.length, {
+          branch: resolvedBranch,
+          subdir,
+        });
+        deps.metrics?.recordToolCall("get_repo_tree", true, Date.now() - start);
+        return jsonContent({
+          repo: meta.id,
+          branch: resolvedBranch,
+          commitSha: resolvedSha,
+          subdir: subdir ?? ".",
+          tree,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        deps.audit.log(auth, "get_repo_tree", [repo], false, Date.now() - start, 0, {
+          branch,
+          error: msg,
+        });
+        deps.metrics?.recordToolCall("get_repo_tree", false, Date.now() - start);
+        return errorContent(msg);
+      }
+    }
+  );
+
+  // 4. search_code (branch-aware Zoekt pushdown + local git grep)
+  server.registerTool(
+    "search_code",
+    {
+      title: "Search Code Across Authorized Repos",
+      description:
+        "Search source code across one or more authorized repositories (optionally scoped to a specific branch) using Zoekt with query-level ACL/branch pushdown or scoped local search.",
+      inputSchema: {
+        query: z.string().min(1).describe("Literal substring or regex query"),
+        repos: z
+          .array(z.string())
+          .optional()
+          .describe("Optional repo IDs to search; defaults to all repos the user can access"),
+        branch: z
+          .string()
+          .optional()
+          .describe("Optional branch name (e.g. release/2.4); defaults to each repo's defaultBranch"),
+        fileGlob: z
+          .string()
+          .optional()
+          .describe("Optional file glob filter, e.g. *.java, *.hpp, *.proto"),
+        isRegex: z.boolean().optional().describe("Interpret query as regex (default false)"),
+        maxResults: z.number().int().min(1).max(100).optional().describe("Max hits (default 30)"),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ query, repos, branch, fileGlob, isRegex, maxResults }, extra) => {
+      const start = Date.now();
+      const auth = getAuthContext(extra.authInfo);
+      try {
+        const targetRepos = resolveAuthorizedRepos(auth, repos);
+        const { backend, hits } = await deps.searchService.search({
+          query,
+          targetRepos,
+          branch,
+          fileGlob,
+          isRegex,
+          maxResults: maxResults ?? 30,
+        });
+
+        deps.audit.log(auth, "search_code", targetRepos, true, Date.now() - start, hits.length, {
+          backend,
+          branch,
+          fileGlob,
+          isRegex: Boolean(isRegex),
+        });
+        deps.metrics?.recordToolCall("search_code", true, Date.now() - start);
+        return jsonContent({
+          backend,
+          branch: branch ?? "default",
+          searchedRepos: targetRepos.length,
+          count: hits.length,
+          hits,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        deps.audit.log(auth, "search_code", repos ?? [], false, Date.now() - start, 0, {
+          branch,
+          error: msg,
+        });
+        deps.metrics?.recordToolCall("search_code", false, Date.now() - start);
+        return errorContent(msg);
+      }
+    }
+  );
+
+  // 5. get_file_symbols (branch-aware)
+  server.registerTool(
+    "get_file_symbols",
+    {
+      title: "Get File Symbol Outline",
+      description:
+        "Extract classes, interfaces, structs, namespaces, methods, functions, and line numbers from a file on the default or specified branch (with C++ paired .h/.cpp hint).",
+      inputSchema: {
+        repo: z.string().describe("Canonical repository ID"),
+        path: z.string().describe("Relative file path inside the repository"),
+        branch: z.string().optional().describe("Optional branch name or commit ref"),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ repo, path: relPath, branch }, extra) => {
+      const start = Date.now();
+      const auth = getAuthContext(extra.authInfo);
+      try {
+        assertRepoAccess(auth, repo);
+        const meta = deps.registry.getMetadata(repo);
+        if (!meta || !meta.exists) {
+          throw new Error("Repository not synced locally yet");
+        }
+
+        let resolvedBranch = meta.defaultBranch ?? "main";
+        let resolvedSha = meta.headSha;
+        let result;
+
+        if (branch && hasGitRepo(meta.absPath)) {
+          const refInfo = resolveGitRef(meta.absPath, branch);
+          resolvedBranch = refInfo.branchName;
+          resolvedSha = refInfo.sha;
+          const safePath = sanitizeGitRelPath(relPath);
+          const content = readGitFileAtRef(meta.absPath, refInfo.ref, safePath);
+          result = {
+            repo: meta.id,
+            path: safePath,
+            pairedCppFile: findCppPairedFile(meta.absPath, safePath),
+            symbols: extractSymbolsFromContent(safePath, content),
+          };
+        } else {
+          result = getFileSymbols(meta.id, meta.absPath, relPath);
+        }
+
+        deps.audit.log(auth, "get_file_symbols", [repo], true, Date.now() - start, result.symbols.length, {
+          branch: resolvedBranch,
+          path: result.path,
+        });
+        deps.metrics?.recordToolCall("get_file_symbols", true, Date.now() - start);
+        return jsonContent({
+          ...result,
+          branch: resolvedBranch,
+          commitSha: resolvedSha,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        deps.audit.log(auth, "get_file_symbols", [repo], false, Date.now() - start, 0, {
+          branch,
+          path: relPath,
+          error: msg,
+        });
+        deps.metrics?.recordToolCall("get_file_symbols", false, Date.now() - start);
+        return errorContent(msg);
+      }
+    }
+  );
+
+  // 6. find_symbol (SCIP L2 + branch-aware L1 fallback)
+  server.registerTool(
+    "find_symbol",
+    {
+      title: "Find Symbol Definitions or References",
+      description:
+        "Locate symbol definitions or usages across one or more authorized repositories (uses L2 SCIP index when available, falls back to branch-aware search).",
+      inputSchema: {
+        symbol: z.string().min(1).describe("Symbol name, e.g. OrderService or EdgeProxy::handle"),
+        repos: z
+          .array(z.string())
+          .optional()
+          .describe("Optional repo IDs to scope the lookup; defaults to all authorized repos"),
+        branch: z.string().optional().describe("Optional branch name for branch-scoped lookup"),
+        mode: z
+          .enum(["definition", "references", "all"])
+          .optional()
+          .describe("Lookup mode (default: all)"),
+        maxResults: z.number().int().min(1).max(100).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ symbol, repos, branch, mode, maxResults }, extra) => {
+      const start = Date.now();
+      const auth = getAuthContext(extra.authInfo);
+      try {
+        const targetRepos = resolveAuthorizedRepos(auth, repos);
+        const lookupMode = mode ?? "all";
+        const limit = maxResults ?? 30;
+
+        // L2 SCIP applies when querying default branch (or unspecified branch)
+        const scipResult =
+          deps.scipStore && !branch
+            ? deps.scipStore.querySymbol(targetRepos, symbol, lookupMode, limit)
+            : { hits: [], coveredRepos: [], missingRepos: targetRepos };
+
+        let fallbackBackend: string | undefined;
+        let fallbackHits: Array<Record<string, unknown>> = [];
+        const remaining = limit - scipResult.hits.length;
+        if (scipResult.missingRepos.length > 0 && remaining > 0) {
+          const escaped = symbol.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          const query =
+            lookupMode === "definition"
+              ? `(class|interface|enum|struct|record|service|message|void|int|long|bool|auto|String|Result|Status)\\s+${escaped}\\b|\\b${escaped}\\s*\\(`
+              : `\\b${escaped}\\b`;
+
+          const searchRes = await deps.searchService.search({
+            query,
+            targetRepos: scipResult.missingRepos,
+            branch,
+            isRegex: true,
+            maxResults: remaining,
+          });
+          fallbackBackend = searchRes.backend;
+          fallbackHits = searchRes.hits.map((h) => ({ ...h, source: searchRes.backend }));
+        }
+
+        const combinedHits = [...scipResult.hits, ...fallbackHits];
+        deps.audit.log(auth, "find_symbol", targetRepos, true, Date.now() - start, combinedHits.length, {
+          symbol,
+          branch,
+          mode: lookupMode,
+          scipRepos: scipResult.coveredRepos.length,
+          fallbackBackend,
+        });
+        deps.metrics?.recordToolCall("find_symbol", true, Date.now() - start);
+        return jsonContent({
+          symbol,
+          branch: branch ?? "default",
+          mode: lookupMode,
+          scipRepos: scipResult.coveredRepos,
+          fallbackRepos: scipResult.missingRepos,
+          fallbackBackend,
+          count: combinedHits.length,
+          hits: combinedHits,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        deps.audit.log(auth, "find_symbol", repos ?? [], false, Date.now() - start, 0, {
+          symbol,
+          branch,
+          error: msg,
+        });
+        deps.metrics?.recordToolCall("find_symbol", false, Date.now() - start);
+        return errorContent(msg);
+      }
+    }
+  );
+
+  // 7. get_call_graph (NEW: branch-level callers / callees / dependencies from refreshed knowledge graph)
+  server.registerTool(
+    "get_call_graph",
+    {
+      title: "Query Branch Call Graph & Dependencies",
+      description:
+        "Query incoming callers, outgoing callees, and file dependencies for a class/method/function on a specific branch of an authorized repository.",
+      inputSchema: {
+        repo: z.string().describe("Canonical repository ID"),
+        symbol: z.string().min(1).describe("Method, function, or class name (e.g. createOrder or OrderService.createOrder)"),
+        branch: z.string().optional().describe("Optional branch name (defaults to defaultBranch)"),
+        direction: z
+          .enum(["callers", "callees", "both"])
+          .optional()
+          .describe("Graph traversal direction (default: both)"),
+        maxResults: z.number().int().min(1).max(100).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ repo, symbol, branch, direction, maxResults }, extra) => {
+      const start = Date.now();
+      const auth = getAuthContext(extra.authInfo);
+      try {
+        assertRepoAccess(auth, repo);
+        const meta = deps.registry.getMetadata(repo);
+        if (!meta || !meta.exists) {
+          throw new Error("Repository not synced locally yet");
+        }
+        if (!deps.callGraphStore) {
+          throw new Error("Call graph knowledge store is not enabled");
+        }
+
+        const targetBranch = branch ?? meta.defaultBranch ?? "main";
+        // Auto-index on first query if this branch has never been indexed yet
+        if (!deps.callGraphStore.getSnapshot(meta.id, targetBranch)) {
+          const refInfo = resolveGitRef(meta.absPath, branch);
+          deps.callGraphStore.indexBranch(meta.id, meta.absPath, {
+            name: targetBranch,
+            sha: refInfo.sha,
+            date: new Date().toISOString(),
+            subject: "",
+            isDefault: targetBranch === (meta.defaultBranch ?? "main"),
+          });
+        }
+
+        const result = deps.callGraphStore.queryCallGraph(
+          meta.id,
+          targetBranch,
+          symbol,
+          direction ?? "both",
+          maxResults ?? 40
+        );
+        if (!result) {
+          throw new Error(`No call graph index found for ${meta.id}@${targetBranch}`);
+        }
+
+        deps.audit.log(
+          auth,
+          "get_call_graph",
+          [repo],
+          true,
+          Date.now() - start,
+          result.callers.length + result.callees.length,
+          { symbol, branch: targetBranch, direction: direction ?? "both" }
+        );
+        deps.metrics?.recordToolCall("get_call_graph", true, Date.now() - start);
+        return jsonContent(result);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        deps.audit.log(auth, "get_call_graph", [repo], false, Date.now() - start, 0, {
+          symbol,
+          branch,
+          error: msg,
+        });
+        deps.metrics?.recordToolCall("get_call_graph", false, Date.now() - start);
+        return errorContent(msg);
+      }
+    }
+  );
+
+  // 8. read_file (branch-aware, zero extra disk checkout)
+  server.registerTool(
+    "read_file",
+    {
+      title: "Read File Slice",
+      description:
+        "Read a line-bounded slice of a source file on the default or specified branch with exact repo@branch(sha):path#Lstart-Lend citation. Blocks sensitive files (.env, keys, secrets).",
+      inputSchema: {
+        repo: z.string().describe("Canonical repository ID"),
+        path: z.string().describe("Relative file path inside the repository"),
+        branch: z.string().optional().describe("Optional branch name or commit ref"),
+        startLine: z.number().int().min(1).optional().describe("1-based start line (default 1)"),
+        endLine: z
+          .number()
+          .int()
+          .min(1)
+          .optional()
+          .describe("1-based inclusive end line (capped by server MAX_READ_LINES)"),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ repo, path: relPath, branch, startLine, endLine }, extra) => {
+      const start = Date.now();
+      const auth = getAuthContext(extra.authInfo);
+      try {
+        assertRepoAccess(auth, repo);
+        const meta = deps.registry.getMetadata(repo);
+        if (!meta || !meta.exists) {
+          throw new Error("Repository not synced locally yet");
+        }
+
+        let slice;
+        if (branch && hasGitRepo(meta.absPath)) {
+          const refInfo = resolveGitRef(meta.absPath, branch);
+          const safePath = sanitizeGitRelPath(relPath);
+          const raw = readGitFileAtRef(meta.absPath, refInfo.ref, safePath);
+          slice = sliceTextLines(
+            meta.id,
+            refInfo.sha,
+            safePath,
+            raw,
+            startLine ?? 1,
+            endLine,
+            deps.maxReadLines,
+            refInfo.branchName
+          );
+        } else {
+          slice = readFileSlice(
+            meta.id,
+            meta.absPath,
+            meta.headSha,
+            relPath,
+            startLine ?? 1,
+            endLine,
+            deps.maxReadLines,
+            meta.defaultBranch ?? "main"
+          );
+        }
+
+        deps.audit.log(auth, "read_file", [repo], true, Date.now() - start, slice.endLine - slice.startLine + 1, {
+          branch: slice.branch,
+          path: slice.path,
+          startLine: slice.startLine,
+          endLine: slice.endLine,
+        });
+        deps.metrics?.recordToolCall("read_file", true, Date.now() - start);
+        return jsonContent(slice);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        deps.audit.log(auth, "read_file", [repo], false, Date.now() - start, 0, {
+          branch,
+          path: relPath,
+          error: msg,
+        });
+        deps.metrics?.recordToolCall("read_file", false, Date.now() - start);
+        return errorContent(msg);
+      }
+    }
+  );
+
+  // 9. git_log (branch-aware)
+  server.registerTool(
+    "git_log",
+    {
+      title: "Inspect Recent Git History",
+      description: "Return recent commits for a repository or file path on the default or specified branch.",
+      inputSchema: {
+        repo: z.string().describe("Canonical repository ID"),
+        branch: z.string().optional().describe("Optional branch name or commit ref"),
+        path: z.string().optional().describe("Optional relative file or folder path"),
+        limit: z.number().int().min(1).max(50).optional().describe("Number of commits (default 15)"),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ repo, branch, path: relPath, limit }, extra) => {
+      const start = Date.now();
+      const auth = getAuthContext(extra.authInfo);
+      try {
+        assertRepoAccess(auth, repo);
+        const meta = deps.registry.getMetadata(repo);
+        if (!meta || !meta.exists) {
+          throw new Error("Repository not synced locally yet");
+        }
+        const refInfo = branch && hasGitRepo(meta.absPath) ? resolveGitRef(meta.absPath, branch) : undefined;
+        const commits = await getGitLog(meta.absPath, relPath, limit ?? 15, refInfo?.ref);
+        deps.audit.log(auth, "git_log", [repo], true, Date.now() - start, commits.length, {
+          branch: refInfo?.branchName ?? meta.defaultBranch,
+          path: relPath,
+        });
+        deps.metrics?.recordToolCall("git_log", true, Date.now() - start);
+        return jsonContent({
+          repo: meta.id,
+          branch: refInfo?.branchName ?? meta.defaultBranch ?? "main",
+          path: relPath ?? ".",
+          commits,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        deps.audit.log(auth, "git_log", [repo], false, Date.now() - start, 0, {
+          branch,
+          path: relPath,
+          error: msg,
+        });
+        deps.metrics?.recordToolCall("git_log", false, Date.now() - start);
+        return errorContent(msg);
+      }
+    }
+  );
+
+  return server;
+}

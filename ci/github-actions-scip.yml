@@ -1,0 +1,53 @@
+# Example GitHub Actions workflow to generate & upload SCIP indexes
+# for Java (scip-java) or C++ (scip-clang) repositories on push to main.
+name: Upload SCIP Index to Code MCP
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  scip-java:
+    if: hashFiles('pom.xml', 'build.gradle', 'build.gradle.kts') != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Generate SCIP index
+        run: |
+          curl -fL https://github.com/coursier/launchers/raw/master/cs-x86_64-pc-linux.gz | gzip -d > cs
+          chmod +x cs
+          ./cs launch com.sourcegraph:scip-java_2.13:latest.release -- index --output index.scip
+      - name: Upload to Code MCP
+        env:
+          CODE_MCP_URL: ${{ secrets.CODE_MCP_URL }}
+          CODE_MCP_ADMIN_TOKEN: ${{ secrets.CODE_MCP_ADMIN_TOKEN }}
+        run: |
+          curl --fail-with-body -X POST \
+            -H "Content-Type: application/octet-stream" \
+            -H "X-Admin-Token: ${CODE_MCP_ADMIN_TOKEN}" \
+            --data-binary "@index.scip" \
+            "${CODE_MCP_URL}/admin/scip/upload?repo=${GITHUB_REPOSITORY}&sha=${GITHUB_SHA::8}"
+
+  scip-cpp:
+    if: hashFiles('CMakeLists.txt') != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate compile_commands.json & SCIP index
+        run: |
+          cmake -S . -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          scip-clang --compdb-path=build/compile_commands.json --index-output-path=index.scip
+      - name: Upload to Code MCP
+        env:
+          CODE_MCP_URL: ${{ secrets.CODE_MCP_URL }}
+          CODE_MCP_ADMIN_TOKEN: ${{ secrets.CODE_MCP_ADMIN_TOKEN }}
+        run: |
+          curl --fail-with-body -X POST \
+            -H "Content-Type: application/octet-stream" \
+            -H "X-Admin-Token: ${CODE_MCP_ADMIN_TOKEN}" \
+            --data-binary "@index.scip" \
+            "${CODE_MCP_URL}/admin/scip/upload?repo=${GITHUB_REPOSITORY}&sha=${GITHUB_SHA::8}"

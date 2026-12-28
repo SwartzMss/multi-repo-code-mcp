@@ -1,0 +1,274 @@
+import crypto from "node:crypto";
+import { EventEmitter } from "node:events";
+import type { CallGraphStore } from "../code/callGraph.js";
+import { resolveTrackedBranches } from "../code/gitObjects.js";
+import type { RepoRegistry } from "../code/repoRegistry.js";
+import type { AppConfig } from "../config.js";
+import type { RefreshJobProgress } from "../types.js";
+import { syncRepository } from "./gitSync.js";
+
+export interface RefreshManagerEvents {
+  progress: (job: RefreshJobProgress) => void;
+  job_finished: (job: RefreshJobProgress) => void;
+  repos_changed: () => void;
+}
+
+/**
+ * Orchestrates per-repo multi-branch Git sync + code knowledge/call-graph refresh
+ * with live progress tracking, deduplication, history, and runtime-configurable scheduling.
+ */
+export class RefreshManager extends EventEmitter {
+  private readonly registry: RepoRegistry;
+  private readonly callGraphStore: CallGraphStore;
+  private readonly config: AppConfig;
+  private readonly activeJobs = new Map<string, RefreshJobProgress>();
+  private readonly lastJobByRepo = new Map<string, RefreshJobProgress>();
+  private readonly recentJobs: RefreshJobProgress[] = [];
+  private scheduleMinutes = 0;
+  private scheduleTimer: NodeJS.Timeout | undefined;
+  private nextScheduledAt: string | undefined;
+
+  constructor(registry: RepoRegistry, callGraphStore: CallGraphStore, config: AppConfig) {
+    super();
+    this.registry = registry;
+    this.callGraphStore = callGraphStore;
+    this.config = config;
+    if (config.refreshIntervalMinutes > 0) {
+      this.setScheduleMinutes(config.refreshIntervalMinutes);
+    }
+  }
+
+  getScheduleInfo(): { intervalMinutes: number; nextRunAt?: string } {
+    return {
+      intervalMinutes: this.scheduleMinutes,
+      nextRunAt: this.nextScheduledAt,
+    };
+  }
+
+  setScheduleMinutes(minutes: number): void {
+    const clean = Math.max(0, Math.min(Math.floor(minutes), 24 * 60));
+    this.scheduleMinutes = clean;
+    if (this.scheduleTimer) {
+      clearInterval(this.scheduleTimer);
+      this.scheduleTimer = undefined;
+    }
+    this.nextScheduledAt = undefined;
+
+    if (clean > 0) {
+      const intervalMs = clean * 60 * 1000;
+      this.nextScheduledAt = new Date(Date.now() + intervalMs).toISOString();
+      this.scheduleTimer = setInterval(() => {
+        this.nextScheduledAt = new Date(Date.now() + intervalMs).toISOString();
+        void this.refreshAll({ trigger: "scheduled", force: false });
+      }, intervalMs);
+      this.scheduleTimer.unref();
+    }
+  }
+
+  stop(): void {
+    if (this.scheduleTimer) {
+      clearInterval(this.scheduleTimer);
+      this.scheduleTimer = undefined;
+    }
+  }
+
+  getActiveJob(repoId: string): RefreshJobProgress | undefined {
+    return this.activeJobs.get(repoId);
+  }
+
+  getLatestJob(repoId: string): RefreshJobProgress | undefined {
+    return this.activeJobs.get(repoId) ?? this.lastJobByRepo.get(repoId);
+  }
+
+  getRecentJobs(limit = 30): RefreshJobProgress[] {
+    return this.recentJobs.slice(0, limit);
+  }
+
+  getActiveJobCount(): number {
+    return this.activeJobs.size;
+  }
+
+  notifyReposChanged(): void {
+    this.emit("repos_changed");
+  }
+
+  /**
+   * Starts (or awaits) a multi-branch refresh pipeline for a single repository:
+   * 1. Git multi-branch fetch/sync (if remoteUrl is configured)
+   * 2. Resolve tracked branches (defaultBranch + trackedBranches globs)
+   * 3. Incrementally build/refresh per-branch code knowledge & call graph
+   */
+  async refreshRepo(
+    repoId: string,
+    options: {
+      trigger?: RefreshJobProgress["trigger"];
+      force?: boolean;
+    } = {}
+  ): Promise<RefreshJobProgress> {
+    const existing = this.activeJobs.get(repoId);
+    if (existing) {
+      return existing;
+    }
+
+    const repo = this.registry.getConfig(repoId);
+    if (!repo) {
+      throw new Error(`Repository not found: ${repoId}`);
+    }
+
+    const job: RefreshJobProgress = {
+      jobId: crypto.randomUUID().slice(0, 8),
+      repoId,
+      trigger: options.trigger ?? "manual",
+      force: Boolean(options.force),
+      state: "queued",
+      currentStep: "等待开始刷新...",
+      completedBranches: 0,
+      totalBranches: 0,
+      processedFiles: 0,
+      totalFiles: 0,
+      percent: 0,
+      startedAt: new Date().toISOString(),
+      logs: [],
+    };
+
+    this.activeJobs.set(repoId, job);
+    this.pushRecentJob(job);
+    this.logStep(job, `开始刷新任务 [${job.trigger}${job.force ? ", force" : ""}]`);
+
+    try {
+      // Step 1: Sync remote git repo if remoteUrl is provided
+      job.state = "syncing_git";
+      job.currentStep = "正在同步 Git 多分支代码...";
+      job.percent = 10;
+      this.emitProgress(job);
+
+      if (repo.provider !== "local" && repo.remoteUrl) {
+        const syncRes = await syncRepository(repo, this.registry, this.config);
+        if (syncRes.status === "error") {
+          throw new Error(`Git sync failed: ${syncRes.message ?? "unknown error"}`);
+        }
+        this.logStep(job, `Git 同步完成 (${syncRes.status})`);
+      } else {
+        this.logStep(job, "本地目录仓库，跳过远端 Git 同步");
+      }
+
+      const meta = this.registry.getMetadata(repoId);
+      if (!meta || !meta.exists) {
+        throw new Error(`Repository directory does not exist: ${meta?.absPath ?? repoId}`);
+      }
+
+      // Step 2: Discover tracked branches
+      const branches = resolveTrackedBranches(
+        meta.absPath,
+        meta.defaultBranch ?? "main",
+        meta.trackedBranches
+      );
+      job.state = "indexing_branches";
+      job.totalBranches = branches.length;
+      job.percent = 25;
+      job.currentStep = `发现 ${branches.length} 个追踪分支，准备解析代码知识与调用关系...`;
+      this.logStep(job, `追踪分支 (${branches.length}): ${branches.map((b) => `${b.name}@${b.sha}`).join(", ")}`);
+
+      // Step 3: Build/update call graph per tracked branch
+      for (let idx = 0; idx < branches.length; idx++) {
+        const br = branches[idx];
+        job.currentBranch = br.name;
+        job.processedFiles = 0;
+        job.totalFiles = 0;
+        job.currentStep = `正在解析分支 ${br.name} (${idx + 1}/${branches.length}) 的符号与调用关系...`;
+        this.emitProgress(job);
+
+        const basePercent = 25 + Math.floor((idx / Math.max(branches.length, 1)) * 70);
+        const branchSpan = Math.floor(70 / Math.max(branches.length, 1));
+
+        const res = this.callGraphStore.indexBranch(repoId, meta.absPath, br, {
+          force: job.force,
+          onProgress: (processed, total) => {
+            job.processedFiles = processed;
+            job.totalFiles = total;
+            job.percent = Math.min(
+              95,
+              basePercent + Math.floor((processed / Math.max(total, 1)) * branchSpan)
+            );
+            job.currentStep = `解析分支 ${br.name}: ${processed}/${total} 文件`;
+            this.emitProgress(job);
+          },
+        });
+
+        job.completedBranches = idx + 1;
+        job.percent = Math.min(95, 25 + Math.floor(((idx + 1) / Math.max(branches.length, 1)) * 70));
+        if (res.skipped) {
+          this.logStep(job, `分支 ${br.name}@${br.sha} 无变更，增量跳过 (${res.summary.symbolCount} 符号 / ${res.summary.callEdgeCount} 调用边)`);
+        } else {
+          this.logStep(
+            job,
+            `分支 ${br.name}@${br.sha} 刷新完成: ${res.summary.fileCount} 文件, ${res.summary.symbolCount} 符号, ${res.summary.callEdgeCount} 调用边`
+          );
+        }
+      }
+
+      job.state = "completed";
+      job.currentBranch = undefined;
+      job.percent = 100;
+      job.currentStep = `全部 ${branches.length} 个分支刷新完成`;
+      job.finishedAt = new Date().toISOString();
+      this.logStep(job, "刷新任务完成");
+    } catch (err) {
+      job.state = "failed";
+      job.error = err instanceof Error ? err.message : String(err);
+      job.currentStep = `刷新失败: ${job.error}`;
+      job.finishedAt = new Date().toISOString();
+      this.logStep(job, `错误: ${job.error}`);
+    } finally {
+      this.activeJobs.delete(repoId);
+      this.lastJobByRepo.set(repoId, { ...job, logs: [...job.logs] });
+      this.emit("job_finished", { ...job, logs: [...job.logs] });
+    }
+
+    return job;
+  }
+
+  async refreshAll(
+    options: { trigger?: RefreshJobProgress["trigger"]; force?: boolean; concurrency?: number } = {}
+  ): Promise<RefreshJobProgress[]> {
+    const enabledRepos = this.registry
+      .getAllConfigs()
+      .filter((r) => r.enabled !== false);
+    const results: RefreshJobProgress[] = [];
+    let cursor = 0;
+    const concurrency = Math.max(1, Math.min(options.concurrency ?? 3, enabledRepos.length || 1));
+
+    const worker = async () => {
+      while (cursor < enabledRepos.length) {
+        const repo = enabledRepos[cursor++];
+        results.push(
+          await this.refreshRepo(repo.id, {
+            trigger: options.trigger ?? "manual",
+            force: options.force,
+          })
+        );
+      }
+    };
+
+    await Promise.all(Array.from({ length: concurrency }, worker));
+    return results;
+  }
+
+  private logStep(job: RefreshJobProgress, message: string): void {
+    const line = `[${new Date().toISOString().slice(11, 19)}] ${message}`;
+    job.logs.push(line);
+    if (job.logs.length > 50) job.logs.shift();
+    this.emitProgress(job);
+  }
+
+  private emitProgress(job: RefreshJobProgress): void {
+    this.emit("progress", { ...job, logs: [...job.logs] });
+  }
+
+  private pushRecentJob(job: RefreshJobProgress): void {
+    this.recentJobs.unshift(job);
+    if (this.recentJobs.length > 50) {
+      this.recentJobs.pop();
+    }
+  }
+}
