@@ -457,5 +457,9 @@ describe("Multi-branch support, call-graph refresh pipeline, and Admin Web Conso
     expect(overview.summary.totalDiscoveredBranches).toBe(3);
     expect(overview.summary.totalTrackedBranches).toBe(2);
     expect(overview.summary.totalTrackedIndexedBranches).toBe(2);
+    expect(overview.repos[0].branches.map((b: any) => b.name).sort()).toEqual([
+      "main",
+      "release/2.0",
+    ]);
   });
 });

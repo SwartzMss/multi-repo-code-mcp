@@ -328,6 +328,7 @@ export function createApp(deps: AppDependencies): Express {
   // --- Built-in Admin Web Console ---
   app.get("/admin", (_req: Request, res: Response) => {
     res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.setHeader("Cache-Control", "no-store");
     res.send(renderAdminUiHtml(false));
   });
 
@@ -368,12 +369,14 @@ export function createApp(deps: AppDependencies): Express {
           trackedIndexedCount,
           totalSymbols,
           totalCallEdges,
-          branches: gitBranches.map((b) => ({
-            ...b,
-            isTracked: trackedSet.has(b.name),
-            scipIndexed: deps.scipStore?.hasIndex(cfg.id, b.name) ?? false,
-            scipVariants: deps.scipStore?.listRepoVariants(cfg.id, b.name) ?? [],
-          })),
+          branches: gitBranches
+            .map((b) => ({
+              ...b,
+              isTracked: trackedSet.has(b.name),
+              scipIndexed: deps.scipStore?.hasIndex(cfg.id, b.name) ?? false,
+              scipVariants: deps.scipStore?.listRepoVariants(cfg.id, b.name) ?? [],
+            }))
+            .filter((b) => b.isTracked || indexedBranchSet.has(b.name) || b.scipIndexed),
           indexedBranches,
           latestJob: deps.refreshManager?.getLatestJob(cfg.id),
         };
