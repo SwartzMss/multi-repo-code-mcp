@@ -133,22 +133,6 @@ export function renderAdminUiHtml(_requiresAdminToken = false): string {
       background: var(--surface-low); border: 1px solid var(--border);
       display: flex; flex-direction: column; gap: 6px;
     }
-    .role-card {
-      padding: 12px; border-radius: var(--radius-md);
-      background: var(--surface-low); border: 1px solid var(--border);
-      display: flex; flex-direction: column; gap: 8px;
-      margin-bottom: 10px;
-    }
-    .role-card.admin { background: #F4F7FF; border-color: var(--primary-border); }
-    .role-head { display: flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 600; color: var(--text); }
-    .role-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; background: #94A3B8; }
-    .role-card.admin .role-dot { background: #16A34A; }
-    .role-sub { font-size: 11px; color: var(--text-muted); line-height: 16px; }
-    .role-warn {
-      font-size: 11px; line-height: 15px; color: var(--warning);
-      background: var(--warning-bg); border: 1px solid var(--warning-border);
-      padding: 5px 8px; border-radius: var(--radius-xs);
-    }
     .role-pill {
       display: inline-flex; align-items: center; gap: 5px;
       padding: 3px 10px; border-radius: 9999px;
@@ -865,27 +849,15 @@ export function renderAdminUiHtml(_requiresAdminToken = false): string {
         </div>
       </div>
 
-      <div>
-        <div id="roleCard" class="role-card">
-          <div class="role-head">
-            <span class="role-dot"></span>
-            <span id="roleCardTitle">游客视角 · 只读</span>
-          </div>
-          <div id="roleCardSub" class="role-sub">免登浏览总览、知识图谱与接入指南</div>
-          <button type="button" class="btn-xs accent" id="btnRailLogin" style="width:100%;">管理员登录</button>
-          <button type="button" class="btn-xs subtle hidden" id="btnRailLogout" style="width:100%;">退出管理模式</button>
+      <div class="engine-card">
+        <div class="engine-row">
+          <span style="color:var(--text-secondary);font-weight:500;">索引引擎</span>
+          <span class="engine-ver">v0.1.0</span>
         </div>
-
-        <div class="engine-card">
-          <div class="engine-row">
-            <span style="color:var(--text-secondary);font-weight:500;">索引引擎</span>
-            <span class="engine-ver">v0.1.0</span>
-          </div>
-          <div id="railRepoCount" style="font-size:12px;color:var(--text);">0 个仓库在线托管 · SQLite WAL</div>
-          <div class="engine-links">
-            <a href="/healthz" target="_blank" rel="noopener noreferrer">Healthz</a>
-            <a href="/metrics" target="_blank" rel="noopener noreferrer">Metrics</a>
-          </div>
+        <div id="railRepoCount" style="font-size:12px;color:var(--text);">0 个仓库在线托管 · SQLite WAL</div>
+        <div class="engine-links">
+          <a href="/healthz" target="_blank" rel="noopener noreferrer">Healthz</a>
+          <a href="/metrics" target="_blank" rel="noopener noreferrer">Metrics</a>
         </div>
       </div>
     </aside>
@@ -1650,16 +1622,7 @@ function renderRoleChrome() {
   badge.classList.toggle('admin', admin);
   badge.textContent = admin ? ('管理员 · ' + (auth.username || 'admin')) : '游客只读';
 
-  const roleCard = document.getElementById('roleCard');
-  roleCard.classList.toggle('admin', admin);
-  document.getElementById('roleCardTitle').textContent = admin
-    ? ('管理员 · ' + (auth.username || 'admin'))
-    : '游客视角 · 只读';
-  document.getElementById('roleCardSub').textContent = admin
-    ? '已解锁仓库运维、调度与权限审计'
-    : '免登浏览总览、知识图谱与接入指南';
-  document.getElementById('btnRailLogin').classList.toggle('hidden', admin || auth.authEnabled === false);
-  document.getElementById('btnRailLogout').classList.toggle('hidden', !admin || auth.authEnabled === false);
+  document.getElementById('btnTopLogin').classList.toggle('hidden', admin || auth.authEnabled === false);
   document.getElementById('btnTopLogout').classList.toggle('hidden', !admin || auth.authEnabled === false);
 
   const goBtn = document.getElementById('btnGoReposFromOverview');
@@ -3301,9 +3264,7 @@ document.getElementById('btnGoReposFromOverview').addEventListener('click', () =
 document.getElementById('btnEmptyGoRepos').addEventListener('click', () => switchView('repos'));
 document.getElementById('btnQuickConnect').addEventListener('click', () => switchView('connect'));
 document.getElementById('btnTopLogin').addEventListener('click', openLoginModal);
-document.getElementById('btnRailLogin').addEventListener('click', openLoginModal);
 document.getElementById('btnTopLogout').addEventListener('click', performLogout);
-document.getElementById('btnRailLogout').addEventListener('click', performLogout);
 document.getElementById('btnCloseLoginModal').addEventListener('click', closeLoginModal);
 document.getElementById('btnCancelLoginModal').addEventListener('click', closeLoginModal);
 document.getElementById('btnSubmitLogin').addEventListener('click', submitLogin);
