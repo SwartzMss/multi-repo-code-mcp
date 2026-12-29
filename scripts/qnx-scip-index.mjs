@@ -590,6 +590,8 @@ function parseCliArgs(argv) {
     projectRoot: ".",
     branch: "main",
     token: process.env.CODE_MCP_ADMIN_TOKEN,
+    adminUser: process.env.CODE_MCP_ADMIN_USER || "admin",
+    adminPassword: process.env.CODE_MCP_ADMIN_PASSWORD,
     extraArgs: [],
     noProbe: false,
     convertOnly: false,
@@ -620,6 +622,8 @@ function parseCliArgs(argv) {
     else if (a === "--variant" || a === "--platform") opts.variant = next();
     else if (a === "--sha") opts.sha = next();
     else if (a === "--token") opts.token = next();
+    else if (a === "--admin-user") opts.adminUser = next();
+    else if (a === "--admin-password") opts.adminPassword = next();
     else if (a === "-h" || a === "--help") opts.help = true;
     else throw new Error(`未知参数: ${a}`);
   }
@@ -648,7 +652,9 @@ function printHelp() {
   --branch <branch>      上传目标分支名（默认 main）
   --variant <platform>   平台/构建变体标识（如 qnx / android / tbox，留空自动识别）
   --sha <commit_sha>     Commit SHA（留空自动读取 git HEAD）
-  --token <admin_token>  MCP ADMIN_TOKEN（默认读取 CODE_MCP_ADMIN_TOKEN）`);
+  --admin-user <user>    MCP 管理员账号（默认 admin，或环境变量 CODE_MCP_ADMIN_USER）
+  --admin-password <pw>  MCP 管理员密码（或环境变量 CODE_MCP_ADMIN_PASSWORD，走 Basic 鉴权）
+  --token <admin_token>  可选：MCP ADMIN_TOKEN（默认读取 CODE_MCP_ADMIN_TOKEN）`);
 }
 
 function detectGitSha(projectRoot) {
@@ -756,7 +762,12 @@ async function main() {
     const url = `${opts.mcpUrl.replace(/\/+$/, "")}/admin/scip/upload?${qs}`;
     console.log(`[3/3] 正在上传 ${path.basename(outScip)} 至 ${url}...`);
     const headers = { "Content-Type": "application/octet-stream" };
-    if (opts.token) headers["X-Admin-Token"] = opts.token;
+    if (opts.token) {
+      headers["X-Admin-Token"] = opts.token;
+    } else if (opts.adminPassword) {
+      headers["Authorization"] =
+        "Basic " + Buffer.from(`${opts.adminUser}:${opts.adminPassword}`, "utf8").toString("base64");
+    }
     const resp = await fetch(url, {
       method: "POST",
       headers,

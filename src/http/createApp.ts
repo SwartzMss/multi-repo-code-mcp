@@ -3,6 +3,14 @@ import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import express, { type Express, type Request, type Response } from "express";
 import { z } from "zod";
+import {
+  clearAdminSessionCookie,
+  createSignedSessionToken,
+  IpAttemptLimiter,
+  resolveWebSession,
+  safeTextEqual,
+  setAdminSessionCookie,
+} from "../auth/adminSession.js";
 import type { AuditLogger } from "../auth/audit.js";
 import type { AuthService } from "../auth/authService.js";
 import type { LruCache } from "../cache/lruCache.js";
@@ -280,12 +288,36 @@ export function createApp(deps: AppDependencies): Express {
   const app = express();
   const metrics = deps.metrics ?? new MetricsRegistry();
   const rateLimiter = deps.rateLimiter ?? new UserRateLimiter(deps.config.rateLimitRpm);
+  const loginLimiter = new IpAttemptLimiter(10, 5 * 60_000);
+  const tokenTestLimiter = new IpAttemptLimiter(30, 60_000);
+
+  function getClientIp(req: Request): string {
+    return (
+      (typeof req.headers["x-forwarded-for"] === "string"
+        ? req.headers["x-forwarded-for"].split(",")[0].trim()
+        : undefined) ||
+      req.ip ||
+      req.socket.remoteAddress ||
+      "unknown"
+    );
+  }
+
+  function requireAdmin(req: Request, res: Response): boolean {
+    const session = resolveWebSession(req, deps.config);
+    if (session.role === "admin") return true;
+    res.status(401).json({
+      error: "需要管理员登录才能执行此操作",
+      code: "ADMIN_AUTH_REQUIRED",
+    });
+    return false;
+  }
 
   // Raw binary body parser exclusively for CI .scip artifact uploads
   app.post(
     "/admin/scip/upload",
     express.raw({ type: "application/octet-stream", limit: "100mb" }),
     (req: Request, res: Response) => {
+      if (!requireAdmin(req, res)) return;
       if (!deps.scipStore) {
         res.status(501).json({ error: "SCIP index store not enabled" });
         return;
@@ -325,15 +357,140 @@ export function createApp(deps: AppDependencies): Express {
 
   app.use(express.json({ limit: "2mb" }));
 
-  // --- Built-in Admin Web Console ---
-  app.get("/admin", (_req: Request, res: Response) => {
+  // --- Built-in Code MCP Web Service Portal (Guest Read-Only + Admin Console) ---
+  const servePortalHtml = (_req: Request, res: Response) => {
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     res.setHeader("Cache-Control", "no-store");
-    res.send(renderAdminUiHtml(false));
+    res.send(renderAdminUiHtml());
+  };
+  app.get("/", servePortalHtml);
+  app.get("/admin", servePortalHtml);
+
+  // Web session inspection & login / logout (HttpOnly signed HMAC cookie)
+  app.get("/api/auth/me", (req: Request, res: Response) => {
+    const session = resolveWebSession(req, deps.config);
+    const isAdmin = session.role === "admin";
+    res.json({
+      role: session.role,
+      username: session.username,
+      authEnabled: deps.config.adminAuthEnabled,
+      usingDefaultPassword: isAdmin ? deps.config.usingDefaultAdminPassword : false,
+      authProviders: deps.config.authProviders,
+      gitlabUrl: deps.config.gitlabUrl,
+    });
   });
 
-  // Live overview for Admin UI (non-blocking async + TTL-cached Git snapshots)
-  app.get("/admin/api/overview", async (_req: Request, res: Response) => {
+  app.post("/api/auth/login", (req: Request, res: Response) => {
+    if (!deps.config.adminPassword) {
+      res.status(400).json({ error: "服务端未启用管理员账号密码登录" });
+      return;
+    }
+
+    const ip = getClientIp(req);
+    const limit = loginLimiter.check(ip);
+    if (!limit.allowed) {
+      res.setHeader("Retry-After", String(limit.retryAfterSec));
+      res.status(429).json({
+        error: `登录尝试过于频繁，请 ${limit.retryAfterSec} 秒后重试`,
+      });
+      return;
+    }
+
+    const body = req.body as { username?: string; password?: string };
+    const username = typeof body?.username === "string" ? body.username.trim() : "";
+    const password = typeof body?.password === "string" ? body.password : "";
+
+    if (
+      !username ||
+      !password ||
+      !safeTextEqual(username, deps.config.adminUsername) ||
+      !safeTextEqual(password, deps.config.adminPassword)
+    ) {
+      loginLimiter.record(ip);
+      res.status(401).json({ error: "管理员用户名或密码错误" });
+      return;
+    }
+
+    loginLimiter.reset(ip);
+    const token = createSignedSessionToken(deps.config.adminUsername, deps.config.adminSessionSecret);
+    setAdminSessionCookie(req, res, token);
+    res.json({
+      ok: true,
+      role: "admin",
+      username: deps.config.adminUsername,
+      usingDefaultPassword: deps.config.usingDefaultAdminPassword,
+    });
+  });
+
+  app.post("/api/auth/logout", (_req: Request, res: Response) => {
+    clearAdminSessionCookie(res);
+    res.json({ ok: true, role: "guest" });
+  });
+
+  // Self-service MCP Token permission checker for engineers (never persists or logs the raw token)
+  app.post("/api/mcp/test-token", async (req: Request, res: Response) => {
+    const ip = getClientIp(req);
+    const limit = tokenTestLimiter.check(ip);
+    if (!limit.allowed) {
+      res.setHeader("Retry-After", String(limit.retryAfterSec));
+      res.status(429).json({
+        ok: false,
+        error: `检测过于频繁，请 ${limit.retryAfterSec} 秒后重试`,
+      });
+      return;
+    }
+    tokenTestLimiter.record(ip);
+
+    const body = req.body as { token?: string };
+    const rawHeader = req.headers.authorization;
+    const headerToken =
+      typeof rawHeader === "string" && rawHeader.startsWith("Bearer ")
+        ? rawHeader.slice(7).trim()
+        : "";
+    const token = (typeof body?.token === "string" ? body.token.trim() : "") || headerToken;
+
+    if (!token) {
+      res.status(400).json({ ok: false, error: "请先粘贴您的个人访问令牌（GitLab / GitHub PAT 或静态 Token）" });
+      return;
+    }
+
+    const identity = await deps.authService.authenticate(token);
+    if (!identity) {
+      res.status(401).json({
+        ok: false,
+        error: "Token 鉴权未通过：请确认 Token 未过期、具备只读 API 权限（如 GitLab read_api），并与当前服务配置的认证源匹配",
+      });
+      return;
+    }
+
+    const enabledRepos = deps.registry.getAllConfigs().filter((r) => r.enabled !== false);
+    const allowedRepos = enabledRepos
+      .filter((r) => identity.allowedRepos.has(r.id))
+      .map((r) => r.id)
+      .sort();
+
+    res.json({
+      ok: true,
+      userId: identity.userId,
+      username: identity.username,
+      provider: identity.provider,
+      allowedCount: allowedRepos.length,
+      totalRepos: enabledRepos.length,
+      deniedCount: Math.max(0, enabledRepos.length - allowedRepos.length),
+      allowedRepos,
+    });
+  });
+
+  // Admin-only dedicated audit log endpoint
+  app.get("/admin/api/audit", (req: Request, res: Response) => {
+    if (!requireAdmin(req, res)) return;
+    res.json({ audit: deps.audit.getRecent(200) });
+  });
+
+  // Live overview for Portal UI (Guest gets read-only overview without audit logs; Admin gets full data)
+  app.get("/admin/api/overview", async (req: Request, res: Response) => {
+    const session = resolveWebSession(req, deps.config);
+    const isAdmin = session.role === "admin";
     const configs = deps.registry.getAllConfigs().sort((a, b) => a.id.localeCompare(b.id));
     const repos = await Promise.all(
       configs.map(async (cfg) => {
@@ -378,7 +535,11 @@ export function createApp(deps: AppDependencies): Express {
             }))
             .filter((b) => b.isTracked || indexedBranchSet.has(b.name) || b.scipIndexed),
           indexedBranches,
-          latestJob: deps.refreshManager?.getLatestJob(cfg.id),
+          latestJob: (() => {
+            const job = deps.refreshManager?.getLatestJob(cfg.id);
+            if (!job) return undefined;
+            return isAdmin ? job : { ...job, logs: [] };
+          })(),
         };
       })
     );
@@ -395,6 +556,14 @@ export function createApp(deps: AppDependencies): Express {
     const totalTrackedIndexedBranches = repos.reduce((sum, r) => sum + (r.trackedIndexedCount || 0), 0);
 
     res.json({
+      auth: {
+        role: session.role,
+        username: session.username,
+        authEnabled: deps.config.adminAuthEnabled,
+        usingDefaultPassword: isAdmin ? deps.config.usingDefaultAdminPassword : false,
+        authProviders: deps.config.authProviders,
+        gitlabUrl: deps.config.gitlabUrl,
+      },
       summary: {
         totalRepos: repos.length,
         totalDiscoveredBranches,
@@ -415,8 +584,8 @@ export function createApp(deps: AppDependencies): Express {
       },
       schedule: deps.refreshManager?.getScheduleInfo() ?? { intervalMinutes: 0 },
       repos,
-      jobs: deps.refreshManager?.getRecentJobs(30) ?? [],
-      audit: deps.audit.getRecent(100),
+      jobs: isAdmin ? (deps.refreshManager?.getRecentJobs(30) ?? []) : [],
+      audit: isAdmin ? deps.audit.getRecent(100) : [],
     });
   });
 
@@ -506,6 +675,7 @@ export function createApp(deps: AppDependencies): Express {
 
   // Auto-detect remote defaultBranch and branch list via `git ls-remote --symref --heads` (zero clone)
   app.post("/admin/api/detect-branches", async (req: Request, res: Response) => {
+    if (!requireAdmin(req, res)) return;
     const body = req.body as { remoteUrl?: string; repoId?: string };
     const normalizedUrl = normalizeRemoteUrl(body?.remoteUrl);
     const repoId = typeof body?.repoId === "string" ? body.repoId.trim() : "";
@@ -581,6 +751,7 @@ export function createApp(deps: AppDependencies): Express {
 
   // Manual repo onboarding (POST) — auto-detects real remote defaultBranch if omitted, persists & hot-reloads
   app.post("/admin/api/repos", async (req: Request, res: Response) => {
+    if (!requireAdmin(req, res)) return;
     const parsed = RepoUpsertSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.issues.map((i) => i.message).join("; ") });
@@ -635,6 +806,7 @@ export function createApp(deps: AppDependencies): Express {
 
   // Edit existing repo & tracked branches (PUT) — hot-applied immediately
   app.put("/admin/api/repos", (req: Request, res: Response) => {
+    if (!requireAdmin(req, res)) return;
     const parsed = RepoUpsertSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.issues.map((i) => i.message).join("; ") });
@@ -667,6 +839,7 @@ export function createApp(deps: AppDependencies): Express {
 
   // Remove a repo (DELETE ?id=...) — hot-applied immediately
   app.delete("/admin/api/repos", (req: Request, res: Response) => {
+    if (!requireAdmin(req, res)) return;
     const repoId = typeof req.query.id === "string" ? req.query.id.trim() : "";
     if (!repoId || !deps.registry.getConfig(repoId)) {
       res.status(404).json({ error: "Repository not found" });
@@ -690,6 +863,7 @@ export function createApp(deps: AppDependencies): Express {
 
   // Trigger manual refresh for one repo or all repos (pass ?wait=true to await completion)
   app.post("/admin/api/refresh", async (req: Request, res: Response) => {
+    if (!requireAdmin(req, res)) return;
     if (!deps.refreshManager) {
       res.status(501).json({ error: "Refresh manager not enabled" });
       return;
@@ -733,6 +907,7 @@ export function createApp(deps: AppDependencies): Express {
 
   // Update scheduled refresh interval live without restarting
   app.put("/admin/api/scheduler", (req: Request, res: Response) => {
+    if (!requireAdmin(req, res)) return;
     if (!deps.refreshManager) {
       res.status(501).json({ error: "Refresh manager not enabled" });
       return;
@@ -783,7 +958,8 @@ export function createApp(deps: AppDependencies): Express {
   });
 
   // Hot-reload repos.json from disk without restarting
-  app.post("/admin/reload", (_req: Request, res: Response) => {
+  app.post("/admin/reload", (req: Request, res: Response) => {
+    if (!requireAdmin(req, res)) return;
     const fresh = loadRepoConfigs(deps.config.reposConfigPath);
     deps.registry.reload(fresh);
     deps.authService.invalidateCache();

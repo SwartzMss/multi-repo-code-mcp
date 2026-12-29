@@ -1,10 +1,13 @@
 /**
- * Self-contained 4-view Admin Workbench (Clean Light Theme, zero external CDN dependencies):
- *  1. 总览大盘 (overview): 6 KPIs + Repo Knowledge Bar Chart + Coverage Donuts + Symbol Breakdown + Concurrency Health
- *  2. 仓库与分支 (repos): Dedicated multi-branch repo catalog, live SSE progress, one-click Jump to Knowledge Graph
- *  3. 代码知识图谱 (graph): Interactive force-directed Call Graph & File Dependency Graph (pan/zoom/drag/inspect/focus)
- *  4. MCP 权限审计 (audit): Dedicated security audit analytics, tool distribution & filterable request logs
- * Served at GET /admin.
+ * Self-contained Code MCP Web Service Portal (Clean Light Theme, zero external CDN dependencies):
+ *  - Guest Read-Only Portal (default at `/` & `/admin`):
+ *      1. 总览大盘 (overview): 6 KPIs + Normalized Repo Scale + Coverage/Health Donuts + SCIP L2 + Symbol Breakdown
+ *      2. 仓库与分支 (repos): Read-only multi-branch catalog, live SSE progress, Jump to Knowledge Graph
+ *      3. 代码知识图谱 (graph): Interactive Layered Code-Card Call Graph & File Dependency Graph
+ *      4. MCP 接入指南 (connect): Self-service IDE/Agent config generator + Live Token ACL Tester + Tool Catalog
+ *  - Admin Console (unlocked via HttpOnly Session Cookie login):
+ *      - Unlocks repo onboarding/editing/deletion, manual/batch refresh, scheduler, logs
+ *      5. MCP 权限审计 (audit): Admin-only security audit analytics & filterable request logs
  */
 export function renderAdminUiHtml(_requiresAdminToken = false): string {
   return `<!doctype html>
@@ -12,7 +15,7 @@ export function renderAdminUiHtml(_requiresAdminToken = false): string {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>Code MCP 管理台 · 研发知识工作台</title>
+  <title>Code MCP 服务台 · 多仓库代码知识与接入平台</title>
   <style>
     :root {
       --surface: #F6F7FB;
@@ -129,6 +132,37 @@ export function renderAdminUiHtml(_requiresAdminToken = false): string {
       padding: 12px; border-radius: var(--radius-md);
       background: var(--surface-low); border: 1px solid var(--border);
       display: flex; flex-direction: column; gap: 6px;
+    }
+    .role-card {
+      padding: 12px; border-radius: var(--radius-md);
+      background: var(--surface-low); border: 1px solid var(--border);
+      display: flex; flex-direction: column; gap: 8px;
+      margin-bottom: 10px;
+    }
+    .role-card.admin { background: #F4F7FF; border-color: var(--primary-border); }
+    .role-head { display: flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 600; color: var(--text); }
+    .role-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; background: #94A3B8; }
+    .role-card.admin .role-dot { background: #16A34A; }
+    .role-sub { font-size: 11px; color: var(--text-muted); line-height: 16px; }
+    .role-warn {
+      font-size: 11px; line-height: 15px; color: var(--warning);
+      background: var(--warning-bg); border: 1px solid var(--warning-border);
+      padding: 5px 8px; border-radius: var(--radius-xs);
+    }
+    .role-pill {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 3px 10px; border-radius: 9999px;
+      font-size: 11px; font-weight: 600;
+      background: var(--surface-subtle); border: 1px solid var(--border); color: var(--text-secondary);
+    }
+    .role-pill.admin {
+      background: var(--primary-soft); border-color: var(--primary-border); color: var(--primary);
+    }
+    .nav-divider { height: 1px; background: var(--border); margin: 12px 4px; }
+    .nav-tag {
+      margin-left: auto; font-size: 10px; font-weight: 600;
+      padding: 1px 6px; border-radius: 9999px;
+      background: var(--primary-soft); color: var(--primary); border: 1px solid var(--primary-border);
     }
     .engine-row { display: flex; align-items: center; justify-content: space-between; font-size: 12px; }
     .engine-ver {
@@ -692,11 +726,83 @@ export function renderAdminUiHtml(_requiresAdminToken = false): string {
     .toast-close { background: transparent; border: none; color: var(--text-muted); cursor: pointer; font-size: 15px; line-height: 1; padding: 0 2px; }
     .toast-close:hover { color: var(--text); }
     @keyframes toastIn { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: translateY(0); } }
+
+    /* MCP Self-Service Onboarding View */
+    .connect-hero {
+      background: linear-gradient(135deg, #FFFFFF 0%, #F4F7FF 100%);
+      border: 1px solid var(--primary-border); border-radius: var(--radius-md);
+      padding: 16px 20px; box-shadow: var(--shadow-sm);
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px;
+    }
+    .connect-endpoint-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+    .endpoint-pill {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 6px 12px; border-radius: var(--radius-sm);
+      background: var(--surface-card); border: 1px solid var(--border-strong);
+      font-family: var(--font-mono); font-size: 13px; font-weight: 600; color: var(--primary);
+    }
+    .connect-meta-pills { display: flex; flex-wrap: wrap; gap: 8px; }
+    .connect-meta-pill {
+      padding: 4px 10px; border-radius: 9999px; font-size: 11px; font-weight: 500;
+      background: var(--surface-card); border: 1px solid var(--border); color: var(--text-secondary);
+    }
+    .connect-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr); gap: 16px; align-items: stretch; }
+    @media (max-width: 1080px) { .connect-grid { grid-template-columns: 1fr; } }
+    .code-box-wrap { position: relative; margin-top: 10px; }
+    .code-box {
+      margin: 0; padding: 14px 16px; border-radius: var(--radius-sm);
+      background: #0F172A; color: #E2E8F0;
+      font-family: var(--font-mono); font-size: 12px; line-height: 19px;
+      overflow-x: auto; white-space: pre; min-height: 185px;
+      border: 1px solid #1E293B;
+    }
+    .code-copy-btn {
+      position: absolute; top: 10px; right: 10px;
+      padding: 4px 10px; border-radius: var(--radius-xs);
+      background: rgba(255, 255, 255, 0.12); border: 1px solid rgba(255, 255, 255, 0.22);
+      color: #F8FAFC; font-size: 11px; font-weight: 500; cursor: pointer;
+    }
+    .code-copy-btn:hover { background: rgba(37, 99, 235, 0.85); border-color: #60A5FA; }
+    .connect-hint {
+      margin-top: 10px; padding: 9px 12px; border-radius: var(--radius-sm);
+      background: var(--surface-low); border: 1px solid var(--border);
+      font-size: 12px; color: var(--text-secondary);
+    }
+    .token-test-row { display: flex; gap: 8px; align-items: center; }
+    .token-test-row .input { flex: 1; min-width: 0; }
+    .token-result-card {
+      margin-top: 12px; padding: 14px; border-radius: var(--radius-sm);
+      border: 1px solid var(--border); background: var(--surface-low);
+      display: flex; flex-direction: column; gap: 10px; flex: 1;
+    }
+    .token-result-card.ok { background: #F0FDF4; border-color: var(--success-border); }
+    .token-result-card.err { background: #FEF2F2; border-color: var(--error-border); }
+    .token-stat-row { display: flex; flex-wrap: wrap; gap: 8px; font-size: 12px; }
+    .token-stat-pill {
+      padding: 3px 9px; border-radius: var(--radius-xs);
+      background: var(--surface-card); border: 1px solid var(--border);
+      font-family: var(--font-mono); font-size: 11px; color: var(--text);
+    }
+    .tools-catalog-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    @media (max-width: 860px) { .tools-catalog-grid { grid-template-columns: 1fr; } }
+    .tool-doc-card {
+      padding: 10px 12px; border-radius: var(--radius-sm);
+      background: var(--surface-low); border: 1px solid var(--border);
+      display: flex; flex-direction: column; gap: 4px;
+    }
+    .tool-doc-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .tool-doc-name { font-family: var(--font-mono); font-size: 12.5px; font-weight: 600; color: var(--primary); }
+    .tool-doc-desc { font-size: 12px; color: var(--text-secondary); line-height: 17px; }
+    .login-emblem {
+      width: 38px; height: 38px; border-radius: 10px;
+      background: var(--primary-soft); border: 1px solid var(--primary-border);
+      color: var(--primary); display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+    }
   </style>
 </head>
 <body>
   <div class="shell">
-    <!-- Left Navigation Rail: 4 Truly Distinct Views -->
+    <!-- Left Navigation Rail: Role-Aware Web Service Portal -->
     <aside class="rail" aria-label="侧边导航栏">
       <div>
         <div class="brand">
@@ -708,10 +814,11 @@ export function renderAdminUiHtml(_requiresAdminToken = false): string {
           </div>
           <div>
             <div class="brand-title">Code MCP</div>
-            <div class="brand-sub">研发知识工作台</div>
+            <div class="brand-sub">研发代码知识服务台</div>
           </div>
         </div>
 
+        <div class="nav-section-label">研发服务台</div>
         <nav class="nav" aria-label="主导航">
           <button type="button" class="nav-item active" data-view="overview">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -733,25 +840,53 @@ export function renderAdminUiHtml(_requiresAdminToken = false): string {
             </svg>
             <span>代码知识图谱</span>
           </button>
-          <button type="button" class="nav-item" data-view="audit">
+          <button type="button" class="nav-item" data-view="connect">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"></path>
+              <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path>
+              <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path>
             </svg>
-            <span>MCP 权限审计</span>
-            <span id="navAuditCount" class="nav-count">0</span>
+            <span>MCP 接入指南</span>
+            <span class="nav-tag">自助</span>
           </button>
         </nav>
+
+        <div id="adminNavSection" class="hidden">
+          <div class="nav-divider"></div>
+          <div class="nav-section-label">系统管理</div>
+          <nav class="nav" aria-label="管理员导航">
+            <button type="button" class="nav-item" data-view="audit">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"></path>
+              </svg>
+              <span>MCP 权限审计</span>
+              <span id="navAuditCount" class="nav-count">0</span>
+            </button>
+          </nav>
+        </div>
       </div>
 
-      <div class="engine-card">
-        <div class="engine-row">
-          <span style="color:var(--text-secondary);font-weight:500;">索引引擎</span>
-          <span class="engine-ver">v0.1.0</span>
+      <div>
+        <div id="roleCard" class="role-card">
+          <div class="role-head">
+            <span class="role-dot"></span>
+            <span id="roleCardTitle">游客视角 · 只读</span>
+          </div>
+          <div id="roleCardSub" class="role-sub">免登浏览总览、知识图谱与接入指南</div>
+          <div id="roleDefaultPwdWarn" class="role-warn hidden">当前使用默认密码，建议在 .env 中设置强密码 ADMIN_PASSWORD</div>
+          <button type="button" class="btn-xs accent" id="btnRailLogin" style="width:100%;">管理员登录</button>
+          <button type="button" class="btn-xs subtle hidden" id="btnRailLogout" style="width:100%;">退出管理模式</button>
         </div>
-        <div id="railRepoCount" style="font-size:12px;color:var(--text);">0 个仓库在线托管 · SQLite WAL</div>
-        <div class="engine-links">
-          <a href="/healthz" target="_blank" rel="noopener noreferrer">Healthz</a>
-          <a href="/metrics" target="_blank" rel="noopener noreferrer">Metrics</a>
+
+        <div class="engine-card">
+          <div class="engine-row">
+            <span style="color:var(--text-secondary);font-weight:500;">索引引擎</span>
+            <span class="engine-ver">v0.1.0</span>
+          </div>
+          <div id="railRepoCount" style="font-size:12px;color:var(--text);">0 个仓库在线托管 · SQLite WAL</div>
+          <div class="engine-links">
+            <a href="/healthz" target="_blank" rel="noopener noreferrer">Healthz</a>
+            <a href="/metrics" target="_blank" rel="noopener noreferrer">Metrics</a>
+          </div>
         </div>
       </div>
     </aside>
@@ -763,29 +898,50 @@ export function renderAdminUiHtml(_requiresAdminToken = false): string {
         <div class="topbar-left">
           <div>
             <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-              <h1 id="viewTitle" class="page-title">Code MCP 管理台 · 总览大盘</h1>
+              <h1 id="viewTitle" class="page-title">Code MCP 服务台 · 总览大盘</h1>
               <div id="ssePill" class="sse-pill">
                 <span class="sse-dot"></span>
                 <span id="sseText">实时同步已连接</span>
               </div>
+              <span id="roleBadge" class="role-pill">游客只读</span>
             </div>
             <div id="viewSubtitle" class="page-desc">多仓库代码知识、调用图谱、索引覆盖率与并发底座实时监控</div>
           </div>
         </div>
 
         <div class="topbar-actions">
-          <button type="button" class="btn" id="btnRefreshAll">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path>
-            </svg>
-            <span>全部刷新</span>
-          </button>
-          <button type="button" class="btn btn-primary" id="btnAddRepo">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M12 5v14"></path><path d="M5 12h14"></path>
-            </svg>
-            <span>手动录入仓库</span>
-          </button>
+          <!-- Guest Actions -->
+          <div id="guestTopActions" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn" id="btnQuickConnect">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path>
+                <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path>
+              </svg>
+              <span>快速接入 MCP</span>
+            </button>
+            <button type="button" class="btn btn-primary" id="btnTopLogin">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"></path>
+              </svg>
+              <span>管理员登录</span>
+            </button>
+          </div>
+          <!-- Admin Actions -->
+          <div id="adminTopActions" class="hidden" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn" id="btnRefreshAll">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path>
+              </svg>
+              <span>全部刷新</span>
+            </button>
+            <button type="button" class="btn btn-primary" id="btnAddRepo">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 5v14"></path><path d="M5 12h14"></path>
+              </svg>
+              <span>手动录入仓库</span>
+            </button>
+            <button type="button" class="btn" id="btnTopLogout">退出管理</button>
+          </div>
         </div>
       </header>
 
@@ -1065,7 +1221,168 @@ export function renderAdminUiHtml(_requiresAdminToken = false): string {
           </div>
         </div>
       </section>
+
+      <!-- ===================== VIEW 5: MCP 接入指南（研发自助门户） ===================== -->
+      <section id="view-connect" class="view-pane hidden">
+        <div class="connect-hero">
+          <div>
+            <div style="font-size:14px;font-weight:700;color:var(--text);">统一 MCP 接入端点（Streamable HTTP）</div>
+            <div class="connect-endpoint-row">
+              <span id="mcpEndpointUrl" class="endpoint-pill">http://127.0.0.1:8071/mcp</span>
+              <button type="button" class="btn-xs accent" id="btnCopyEndpoint">复制地址</button>
+            </div>
+          </div>
+          <div class="connect-meta-pills">
+            <span class="connect-meta-pill">协议：MCP Streamable HTTP</span>
+            <span id="connectAuthProvidersPill" class="connect-meta-pill">鉴权：GitLab / GitHub PAT</span>
+            <span class="connect-meta-pill">权限隔离：按本人仓库 ACL 实时过滤</span>
+          </div>
+        </div>
+
+        <div class="connect-grid">
+          <!-- Client Config Generator -->
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title">IDE / Agent 一键配置生成</h2>
+                <div class="panel-caption">选择您的客户端，复制配置即可接入全部有权限的代码仓库</div>
+              </div>
+              <div class="seg-group" role="group" aria-label="客户端类型">
+                <button type="button" class="seg-btn active" data-connect-client="cursor">Cursor</button>
+                <button type="button" class="seg-btn" data-connect-client="claude">Claude Code</button>
+                <button type="button" class="seg-btn" data-connect-client="vscode">VS Code</button>
+                <button type="button" class="seg-btn" data-connect-client="curl">HTTP / Agent</button>
+              </div>
+            </div>
+            <div class="panel-body">
+              <div class="token-test-row">
+                <input id="snippetTokenInput" class="input mono" type="password" placeholder="可选：临时填入您的个人 Token 自动生成可直接粘贴的配置（仅在浏览器本地拼接，不会保存）" />
+                <button type="button" class="btn-xs subtle" id="btnToggleSnippetToken">显示</button>
+              </div>
+              <div class="code-box-wrap">
+                <button type="button" class="code-copy-btn" id="btnCopySnippet">复制配置</button>
+                <pre id="connectCodeBlock" class="code-box"></pre>
+              </div>
+              <div id="connectClientHint" class="connect-hint"></div>
+            </div>
+          </div>
+
+          <!-- Live Token ACL Tester -->
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title">在线检测我的 Token 权限</h2>
+                <div class="panel-caption">实时走服务端 ACL 校验身份与可见仓库（不落盘、不记录明文）</div>
+              </div>
+            </div>
+            <div class="panel-body">
+              <div class="token-test-row">
+                <input id="tokenTestInput" class="input mono" type="password" placeholder="粘贴 GitLab PAT / GitHub PAT / 静态 Token..." />
+                <button type="button" class="btn-xs subtle" id="btnToggleTestToken">显示</button>
+                <button type="button" class="btn btn-primary" id="btnRunTokenTest">检测权限</button>
+              </div>
+              <div id="tokenTestResult" class="token-result-card">
+                <div style="font-size:12.5px;font-weight:600;color:var(--text);">权限隔离机制说明</div>
+                <div style="font-size:12px;color:var(--text-secondary);line-height:19px;">
+                  1. 研发在 IDE 配置中传入个人访问令牌（例如 GitLab PAT，仅需勾选 <code>read_api</code> 权限）；<br/>
+                  2. 每次调用 MCP 工具时，服务端实时核验您对目标仓库的只读权限（5 分钟缓存 + 并发合并）；<br/>
+                  3. 无权访问的私有仓库在搜索、文件读取、调用图谱和跨库 SCIP 引用中均彻底不可见。
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- MCP Tools Reference Catalog -->
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-title">已提供的 MCP 代码级工具清单（10 项）</h2>
+              <div class="panel-caption">接入后，AI Agent 将按您本人的仓库权限自动调用以下工具完成跨仓检索与调用链分析</div>
+            </div>
+          </div>
+          <div class="panel-body">
+            <div class="tools-catalog-grid">
+              <div class="tool-doc-card">
+                <div class="tool-doc-head"><span class="tool-doc-name">list_repos</span><span class="meta-chip">ACL 过滤</span></div>
+                <div class="tool-doc-desc">列出当前用户有权限访问的代码仓库、默认分支、SCIP L2 覆盖状态及编译平台列表。</div>
+              </div>
+              <div class="tool-doc-card">
+                <div class="tool-doc-head"><span class="tool-doc-name">list_branches</span><span class="meta-chip">多分支</span></div>
+                <div class="tool-doc-desc">查询指定仓库的追踪分支、HEAD SHA、已索引符号规模与各分支 SCIP 变体信息。</div>
+              </div>
+              <div class="tool-doc-card">
+                <div class="tool-doc-head"><span class="tool-doc-name">search_code</span><span class="meta-chip">Zoekt / rg</span></div>
+                <div class="tool-doc-desc">跨多仓库与指定分支进行关键词/正则全文检索，支持路径通配过滤与权限自动裁剪。</div>
+              </div>
+              <div class="tool-doc-card">
+                <div class="tool-doc-head"><span class="tool-doc-name">read_file</span><span class="meta-chip">LRU 缓存</span></div>
+                <div class="tool-doc-desc">按分支与行号范围安全读取源码（内置敏感文件拦截、路径穿越防护与 64MB 不可变缓存）。</div>
+              </div>
+              <div class="tool-doc-card">
+                <div class="tool-doc-head"><span class="tool-doc-name">get_repo_tree</span><span class="meta-chip">结构浏览</span></div>
+                <div class="tool-doc-desc">直接从指定分支 Git 对象库输出压缩目录树（自动折叠 Java 单链包目录，跳过构建产物）。</div>
+              </div>
+              <div class="tool-doc-card">
+                <div class="tool-doc-head"><span class="tool-doc-name">get_file_outline</span><span class="meta-chip">L1 AST</span></div>
+                <div class="tool-doc-desc">快速提取单个 Java / C++ / TS 源文件中的类、结构体、接口与方法大纲，减少上下文消耗。</div>
+              </div>
+              <div class="tool-doc-card">
+                <div class="tool-doc-head"><span class="tool-doc-name">find_symbol</span><span class="scip-chip-xs">SCIP L2 + 跨平台矩阵</span></div>
+                <div class="tool-doc-desc">精准定位符号定义与跨库引用；多平台共仓时自动返回 QNX / Android / T-Box 编译差异矩阵。</div>
+              </div>
+              <div class="tool-doc-card">
+                <div class="tool-doc-head"><span class="tool-doc-name">get_call_graph</span><span class="meta-chip">SQLite WAL</span></div>
+                <div class="tool-doc-desc">查询任意函数/方法的上游调用者（callers）与下游被调链路（callees），支持按分支对比。</div>
+              </div>
+              <div class="tool-doc-card">
+                <div class="tool-doc-head"><span class="tool-doc-name">get_recent_commits</span><span class="meta-chip">Git 历史</span></div>
+                <div class="tool-doc-desc">查看指定仓库或单文件在某分支上的最近提交记录、作者与变更摘要。</div>
+              </div>
+              <div class="tool-doc-card">
+                <div class="tool-doc-head"><span class="tool-doc-name">get_git_blame</span><span class="meta-chip">行级溯源</span></div>
+                <div class="tool-doc-desc">查询关键代码片段的逐行作者与提交 SHA，辅助故障定位与变更追溯。</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
     </main>
+  </div>
+
+  <!-- Admin Login Modal (HttpOnly Session Cookie) -->
+  <div class="modal-backdrop" id="loginModal">
+    <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="loginModalTitle">
+      <div class="modal-head">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <div class="login-emblem" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"></path>
+            </svg>
+          </div>
+          <div>
+            <h2 id="loginModalTitle" class="modal-title">管理员登录</h2>
+            <div style="font-size:11px;color:var(--text-muted);">解锁仓库录入、分支管理、调度与审计日志</div>
+          </div>
+        </div>
+        <button type="button" class="btn-xs subtle" id="btnCloseLoginModal">关闭</button>
+      </div>
+      <div id="loginFormError" class="form-error hidden"></div>
+      <div class="form-grid" style="grid-template-columns:1fr;">
+        <div class="field">
+          <label for="loginUsername">管理员账号</label>
+          <input id="loginUsername" class="input mono" autocomplete="username" value="admin" placeholder="默认 admin" />
+        </div>
+        <div class="field">
+          <label for="loginPassword">管理员密码</label>
+          <input id="loginPassword" class="input mono" type="password" autocomplete="current-password" placeholder="请输入 .env 中配置的 ADMIN_PASSWORD" />
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn" id="btnCancelLoginModal">取消</button>
+        <button type="button" class="btn btn-primary" id="btnSubmitLogin">登录管理台</button>
+      </div>
+    </div>
   </div>
 
   <!-- Add / Edit Repo Modal -->
@@ -1168,14 +1485,19 @@ export function renderAdminUiHtml(_requiresAdminToken = false): string {
 
 <script>
 const VIEW_META = {
-  overview: { title: 'Code MCP 管理台 · 总览大盘', desc: '多仓库代码知识规模、索引覆盖率、符号分布与高并发底座实时监控' },
-  repos: { title: 'Code MCP 管理台 · 仓库与分支', desc: '仓库配置热管理、多分支索引状态查看与实时 SSE 刷新控制' },
-  graph: { title: 'Code MCP 管理台 · 代码知识图谱', desc: '交互式函数调用关系图谱（Call Graph）与文件模块依赖图谱可视化探索' },
-  audit: { title: 'Code MCP 管理台 · MCP 权限审计', desc: '终端用户 Token 鉴权决策、工具调用明细与响应延迟实时追踪' }
+  overview: { title: 'Code MCP 服务台 · 总览大盘', desc: '多仓库代码知识规模、索引覆盖率、符号分布与高并发底座实时监控' },
+  repos: { title: 'Code MCP 服务台 · 仓库与分支', desc: '已接入代码仓库目录、追踪分支索引状态与知识图谱快捷入口' },
+  graph: { title: 'Code MCP 服务台 · 代码知识图谱', desc: '交互式函数调用关系图谱（Call Graph）与文件模块依赖图谱可视化探索' },
+  connect: { title: 'Code MCP 服务台 · MCP 接入指南', desc: 'IDE / AI Agent 一键接入配置生成、个人 Token 权限实时自检与工具能力速查' },
+  audit: { title: 'Code MCP 管理台 · MCP 权限审计', desc: '终端用户 Token 鉴权决策、工具调用明细与响应延迟实时追踪（仅管理员可见）' }
 };
 
 let activeView = 'overview';
-let state = { repos: [], jobs: [], audit: [], summary: {}, analytics: {}, schedule: {} };
+let state = {
+  auth: { role: 'guest', authEnabled: true, usingDefaultPassword: false, authProviders: ['gitlab', 'github'] },
+  repos: [], jobs: [], audit: [], summary: {}, analytics: {}, schedule: {}
+};
+let activeConnectClient = 'cursor';
 let expandedRepos = new Set();
 let editingRepoId = null;
 let pendingDeleteRepoId = null;
@@ -1256,16 +1578,122 @@ function setFormError(msg) {
   }
 }
 
+function isAdmin() {
+  return state.auth?.role === 'admin';
+}
+
+function openLoginModal() {
+  document.getElementById('loginFormError').textContent = '';
+  document.getElementById('loginFormError').classList.add('hidden');
+  document.getElementById('loginPassword').value = '';
+  document.getElementById('loginModal').classList.add('open');
+  setTimeout(() => document.getElementById('loginPassword').focus(), 40);
+}
+
+function closeLoginModal() {
+  document.getElementById('loginModal').classList.remove('open');
+}
+
+async function submitLogin() {
+  const errEl = document.getElementById('loginFormError');
+  const username = document.getElementById('loginUsername').value.trim();
+  const password = document.getElementById('loginPassword').value;
+  if (!username || !password) {
+    errEl.textContent = '请输入管理员账号与密码';
+    errEl.classList.remove('hidden');
+    return;
+  }
+  const btn = document.getElementById('btnSubmitLogin');
+  btn.disabled = true;
+  btn.textContent = '登录中...';
+  try {
+    const res = await fetch('/api/auth/login', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      errEl.textContent = data.error || '登录失败';
+      errEl.classList.remove('hidden');
+      return;
+    }
+    closeLoginModal();
+    showToast('已登录管理员账号：' + (data.username || username), 'success');
+    await loadOverview();
+  } catch (err) {
+    errEl.textContent = err.message || '网络异常，请重试';
+    errEl.classList.remove('hidden');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '登录管理台';
+  }
+}
+
+async function performLogout() {
+  try {
+    await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+    if (activeView === 'audit') switchView('overview');
+    await loadOverview();
+    showToast('已退出管理模式，当前为游客只读视角', 'info');
+  } catch (err) {
+    showToast('退出失败：' + err.message, 'error');
+  }
+}
+
+function renderRoleChrome() {
+  const admin = isAdmin();
+  const auth = state.auth || {};
+  document.getElementById('adminNavSection').classList.toggle('hidden', !admin);
+  document.getElementById('guestTopActions').classList.toggle('hidden', admin);
+  document.getElementById('adminTopActions').classList.toggle('hidden', !admin);
+
+  const badge = document.getElementById('roleBadge');
+  badge.classList.toggle('admin', admin);
+  badge.textContent = admin ? ('管理员 · ' + (auth.username || 'admin')) : '游客只读';
+
+  const roleCard = document.getElementById('roleCard');
+  roleCard.classList.toggle('admin', admin);
+  document.getElementById('roleCardTitle').textContent = admin
+    ? ('管理员 · ' + (auth.username || 'admin'))
+    : '游客视角 · 只读';
+  document.getElementById('roleCardSub').textContent = admin
+    ? '已解锁仓库运维、调度与权限审计'
+    : '免登浏览总览、知识图谱与接入指南';
+  document.getElementById('roleDefaultPwdWarn').classList.toggle('hidden', !(admin && auth.usingDefaultPassword));
+  document.getElementById('btnRailLogin').classList.toggle('hidden', admin || auth.authEnabled === false);
+  document.getElementById('btnRailLogout').classList.toggle('hidden', !admin || auth.authEnabled === false);
+  document.getElementById('btnTopLogout').classList.toggle('hidden', !admin || auth.authEnabled === false);
+
+  const goBtn = document.getElementById('btnGoReposFromOverview');
+  if (goBtn) goBtn.textContent = admin ? '管理仓库' : '浏览仓库';
+
+  if (!admin && activeView === 'audit') {
+    switchView('overview');
+  }
+}
+
 async function api(urlPath, options = {}) {
   const headers = Object.assign({ 'Content-Type': 'application/json' }, options.headers || {});
-  const res = await fetch(urlPath, Object.assign({}, options, { headers }));
+  const res = await fetch(urlPath, Object.assign({ credentials: 'same-origin' }, options, { headers }));
   const data = await res.json();
-  if (!res.ok) throw new Error(data.error || '请求失败');
+  if (!res.ok) {
+    if (res.status === 401 && data.code === 'ADMIN_AUTH_REQUIRED') {
+      openLoginModal();
+    }
+    throw new Error(data.error || '请求失败');
+  }
   return data;
 }
 
 function switchView(viewName) {
   if (!VIEW_META[viewName]) return;
+  if (viewName === 'audit' && !isAdmin()) {
+    openLoginModal();
+    showToast('请先登录管理员账号后查看权限审计', 'info');
+    return;
+  }
   activeView = viewName;
   document.querySelectorAll('.nav-item[data-view]').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.view === viewName);
@@ -1277,7 +1705,9 @@ function switchView(viewName) {
   document.getElementById('viewTitle').textContent = VIEW_META[viewName].title;
   document.getElementById('viewSubtitle').textContent = VIEW_META[viewName].desc;
 
-  if (viewName === 'graph') {
+  if (viewName === 'connect') {
+    renderConnectGuide();
+  } else if (viewName === 'graph') {
     syncGraphSelectors();
     if (graphState.repo && (!graphState.data || graphState.data.repo !== graphState.repo || graphState.data.branch !== graphState.branch)) {
       loadGraphData();
@@ -1364,10 +1794,153 @@ function renderAll() {
   document.getElementById('navAuditCount').textContent = fmtNum((state.audit || []).length);
   document.getElementById('railRepoCount').textContent = fmtNum(s.totalRepos ?? 0) + ' 个仓库在线托管 · SQLite WAL';
 
+  renderRoleChrome();
   renderOverviewCharts();
   renderRepos();
   renderAudit();
+  renderConnectGuide();
   syncGraphSelectors();
+}
+
+/* ==================== VIEW 5: MCP SELF-SERVICE ONBOARDING ==================== */
+function getMcpEndpointUrl() {
+  return window.location.origin.replace(/\\/+$/, '') + '/mcp';
+}
+
+function renderConnectGuide() {
+  const endpoint = getMcpEndpointUrl();
+  const epEl = document.getElementById('mcpEndpointUrl');
+  if (epEl) epEl.textContent = endpoint;
+
+  const providers = (state.auth?.authProviders || ['gitlab', 'github']).join(' / ');
+  const pillEl = document.getElementById('connectAuthProvidersPill');
+  if (pillEl) pillEl.textContent = '鉴权源：' + providers;
+
+  const rawTok = (document.getElementById('snippetTokenInput')?.value || '').trim();
+  const tok = rawTok || '<YOUR_GITLAB_PAT>';
+
+  let code = '';
+  let hint = '';
+  if (activeConnectClient === 'cursor') {
+    code = JSON.stringify({
+      mcpServers: {
+        'code-mcp': {
+          url: endpoint,
+          headers: { Authorization: 'Bearer ' + tok }
+        }
+      }
+    }, null, 2);
+    hint = 'Cursor 配置路径：全局 ~/.cursor/mcp.json 或项目根 .cursor/mcp.json。保存后在 Cursor Settings → MCP 中刷新即可看到全部 10 个代码工具。';
+  } else if (activeConnectClient === 'claude') {
+    code = '# 方式 1：一行命令直接注册到 Claude Code\\n' +
+      'claude mcp add --transport http code-mcp ' + endpoint + ' \\\\\\n' +
+      '  --header "Authorization: Bearer ' + tok + '"\\n\\n' +
+      '# 方式 2：写入项目根目录 .mcp.json\\n' +
+      JSON.stringify({
+        mcpServers: {
+          'code-mcp': {
+            type: 'http',
+            url: endpoint,
+            headers: { Authorization: 'Bearer ' + tok }
+          }
+        }
+      }, null, 2);
+    hint = '推荐使用 claude mcp add 命令，完成后在对话里运行 /mcp 即可验证工具连通性。';
+  } else if (activeConnectClient === 'vscode') {
+    code = JSON.stringify({
+      servers: {
+        'code-mcp': {
+          type: 'http',
+          url: endpoint,
+          headers: { Authorization: 'Bearer ' + tok }
+        }
+      }
+    }, null, 2);
+    hint = 'VS Code 配置路径：项目根 .vscode/mcp.json（GitHub Copilot Agent / MCP 扩展将自动加载）。';
+  } else {
+    code = 'curl -X POST "' + endpoint + '" \\\\\\n' +
+      '  -H "Content-Type: application/json" \\\\\\n' +
+      '  -H "Accept: application/json, text/event-stream" \\\\\\n' +
+      '  -H "Authorization: Bearer ' + tok + '" \\\\\\n' +
+      "  -d '" + JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_repos', arguments: {} } }) + "'";
+    hint = '自研 Agent 或任何支持 Streamable HTTP 的 MCP Client 均可直接携带个人 Bearer Token 调用。';
+  }
+
+  const codeEl = document.getElementById('connectCodeBlock');
+  const hintEl = document.getElementById('connectClientHint');
+  if (codeEl) codeEl.textContent = code;
+  if (hintEl) hintEl.textContent = hint;
+}
+
+async function copyText(text, okMsg) {
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast(okMsg, 'success');
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+    showToast(okMsg, 'success');
+  }
+}
+
+async function runTokenPermissionTest() {
+  const input = document.getElementById('tokenTestInput');
+  const box = document.getElementById('tokenTestResult');
+  const btn = document.getElementById('btnRunTokenTest');
+  const token = (input.value || '').trim();
+  if (!token) {
+    box.className = 'token-result-card err';
+    box.innerHTML = '<div style="font-weight:600;color:var(--error);">请先粘贴个人访问令牌</div><div style="font-size:12px;color:var(--text-secondary);">支持 GitLab PAT（read_api）、GitHub PAT 或管理员下发的静态 Token。</div>';
+    return;
+  }
+  btn.disabled = true;
+  btn.textContent = '检测中...';
+  try {
+    const res = await fetch('/api/mcp/test-token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      box.className = 'token-result-card err';
+      box.innerHTML =
+        '<div style="font-weight:600;color:var(--error);">鉴权未通过</div>' +
+        '<div style="font-size:12px;color:var(--text-secondary);line-height:18px;">' + esc(data.error || 'Token 无效') + '</div>';
+      return;
+    }
+    const repoChips = (data.allowedRepos || []).length > 0
+      ? ('<div class="scip-repo-chips">' +
+          data.allowedRepos.map(id =>
+            '<button type="button" class="scip-repo-chip" data-connect-graph="' + esc(id) + '">' + esc(id) + '</button>'
+          ).join('') +
+        '</div>')
+      : '<div style="font-size:12px;color:var(--text-muted);">当前账号对已录入的仓库暂无可读权限（或尚未录入仓库）。</div>';
+    box.className = 'token-result-card ok';
+    box.innerHTML =
+      '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
+        '<span style="font-weight:700;color:var(--success);">鉴权通过 · 可以正常接入 MCP</span>' +
+        '<span class="token-stat-pill">' + esc(data.provider) + ' · ' + esc(data.username || data.userId) + '</span>' +
+      '</div>' +
+      '<div class="token-stat-row">' +
+        '<span class="token-stat-pill">可见仓库：<b>' + fmtNum(data.allowedCount) + ' / ' + fmtNum(data.totalRepos) + '</b></span>' +
+        '<span class="token-stat-pill">已隔离无权仓库：<b>' + fmtNum(data.deniedCount) + '</b></span>' +
+      '</div>' +
+      '<div style="font-size:11px;color:var(--text-secondary);font-weight:600;">您通过 MCP 可访问的仓库列表（点击直达图谱）：</div>' +
+      repoChips;
+  } catch (err) {
+    box.className = 'token-result-card err';
+    box.innerHTML = '<div style="font-weight:600;color:var(--error);">检测失败</div><div style="font-size:12px;color:var(--text-secondary);">' + esc(err.message) + '</div>';
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '检测权限';
+  }
 }
 
 /* ==================== VIEW 1: OVERVIEW CHARTS ==================== */
@@ -1403,7 +1976,11 @@ function renderOverviewCharts() {
   // 1. Repo scale bar chart (independent normalization for symbols vs call edges, compact scrollable ranking)
   const barsEl = document.getElementById('chartRepoBars');
   if (repos.length === 0) {
-    barsEl.innerHTML = '<div class="empty-inset">暂无已录入仓库，点击右上角「+ 手动录入仓库」开始构建代码知识库</div>';
+    barsEl.innerHTML = '<div class="empty-inset">' +
+      (isAdmin()
+        ? '暂无已录入仓库，点击右上角「+ 手动录入仓库」开始构建代码知识库'
+        : '暂无已录入仓库，请联系管理员登录后台录入代码仓库') +
+    '</div>';
   } else {
     const ranked = [...repos]
       .sort((a, b) => ((b.totalSymbols || 0) + (b.totalCallEdges || 0)) - ((a.totalSymbols || 0) + (a.totalCallEdges || 0)));
@@ -1582,7 +2159,9 @@ function renderRepos() {
   const tbody = document.getElementById('reposTbody');
   if (list.length === 0) {
     tbody.innerHTML = '<tr><td colspan="4" class="empty-cell">' +
-      (totalCount === 0 ? '暂无仓库，点击右上角「+ 手动录入仓库」开始配置' : '当前筛选条件下无匹配仓库') +
+      (totalCount === 0
+        ? (isAdmin() ? '暂无仓库，点击右上角「+ 手动录入仓库」开始配置' : '暂无已录入仓库，请联系管理员登录配置')
+        : '当前筛选条件下无匹配仓库') +
       '</td></tr>';
     return;
   }
@@ -1694,11 +2273,13 @@ function renderRepos() {
       '</td>' +
       '<td class="actions-cell">' +
         '<div class="actions-group">' +
-          (hasGraph ? '<button type="button" class="btn-xs accent" data-action="graph" data-repo-id="' + esc(r.id) + '">知识图谱</button>' : '') +
-          '<button type="button" class="btn-xs" data-action="refresh" data-repo-id="' + esc(r.id) + '">刷新</button>' +
-          (job ? '<button type="button" class="btn-xs subtle" data-action="logs" data-repo-id="' + esc(r.id) + '">日志</button>' : '') +
-          '<button type="button" class="btn-xs subtle" data-action="edit" data-repo-id="' + esc(r.id) + '">编辑</button>' +
-          '<button type="button" class="btn-xs danger" data-action="delete" data-repo-id="' + esc(r.id) + '">删除</button>' +
+          (hasGraph ? '<button type="button" class="btn-xs accent" data-action="graph" data-repo-id="' + esc(r.id) + '">知识图谱</button>' : (!isAdmin() ? '<span style="font-size:11px;color:var(--text-muted);">只读</span>' : '')) +
+          (isAdmin()
+            ? ('<button type="button" class="btn-xs" data-action="refresh" data-repo-id="' + esc(r.id) + '">刷新</button>' +
+               (job && job.logs && job.logs.length > 0 ? '<button type="button" class="btn-xs subtle" data-action="logs" data-repo-id="' + esc(r.id) + '">日志</button>' : '') +
+               '<button type="button" class="btn-xs subtle" data-action="edit" data-repo-id="' + esc(r.id) + '">编辑</button>' +
+               '<button type="button" class="btn-xs danger" data-action="delete" data-repo-id="' + esc(r.id) + '">删除</button>')
+            : '') +
         '</div>' +
       '</td>' +
     '</tr>' +
@@ -2759,23 +3340,67 @@ document.getElementById('btnConfirmOk').addEventListener('click', executeDeleteR
 document.getElementById('btnCloseLogModal').addEventListener('click', () => document.getElementById('logModal').classList.remove('open'));
 document.getElementById('btnGoReposFromOverview').addEventListener('click', () => switchView('repos'));
 document.getElementById('btnEmptyGoRepos').addEventListener('click', () => switchView('repos'));
+document.getElementById('btnQuickConnect').addEventListener('click', () => switchView('connect'));
+document.getElementById('btnTopLogin').addEventListener('click', openLoginModal);
+document.getElementById('btnRailLogin').addEventListener('click', openLoginModal);
+document.getElementById('btnTopLogout').addEventListener('click', performLogout);
+document.getElementById('btnRailLogout').addEventListener('click', performLogout);
+document.getElementById('btnCloseLoginModal').addEventListener('click', closeLoginModal);
+document.getElementById('btnCancelLoginModal').addEventListener('click', closeLoginModal);
+document.getElementById('btnSubmitLogin').addEventListener('click', submitLogin);
+document.getElementById('loginPassword').addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter') { ev.preventDefault(); submitLogin(); }
+});
+
+// MCP Self-Service Onboarding events
+document.querySelectorAll('.seg-btn[data-connect-client]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    activeConnectClient = btn.dataset.connectClient;
+    document.querySelectorAll('.seg-btn[data-connect-client]').forEach(b => b.classList.toggle('active', b === btn));
+    renderConnectGuide();
+  });
+});
+document.getElementById('snippetTokenInput').addEventListener('input', renderConnectGuide);
+document.getElementById('btnToggleSnippetToken').addEventListener('click', () => {
+  const el = document.getElementById('snippetTokenInput');
+  const show = el.type === 'password';
+  el.type = show ? 'text' : 'password';
+  document.getElementById('btnToggleSnippetToken').textContent = show ? '隐藏' : '显示';
+});
+document.getElementById('btnCopyEndpoint').addEventListener('click', () => copyText(getMcpEndpointUrl(), '已复制 MCP 接入地址'));
+document.getElementById('btnCopySnippet').addEventListener('click', () => copyText(document.getElementById('connectCodeBlock').textContent || '', '已复制客户端配置'));
+document.getElementById('btnToggleTestToken').addEventListener('click', () => {
+  const el = document.getElementById('tokenTestInput');
+  const show = el.type === 'password';
+  el.type = show ? 'text' : 'password';
+  document.getElementById('btnToggleTestToken').textContent = show ? '隐藏' : '显示';
+});
+document.getElementById('btnRunTokenTest').addEventListener('click', runTokenPermissionTest);
+document.getElementById('tokenTestInput').addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter') { ev.preventDefault(); runTokenPermissionTest(); }
+});
+document.getElementById('tokenTestResult').addEventListener('click', (ev) => {
+  const chip = ev.target.closest('[data-connect-graph]');
+  if (chip) openGraphFor(chip.dataset.connectGraph);
+});
 
 document.querySelectorAll('.nav-item[data-view]').forEach(btn => {
   btn.addEventListener('click', () => switchView(btn.dataset.view));
 });
 
-['repoModal', 'logModal', 'confirmModal'].forEach(modalId => {
+['repoModal', 'logModal', 'confirmModal', 'loginModal'].forEach(modalId => {
   const el = document.getElementById(modalId);
   el.addEventListener('click', (ev) => {
     if (ev.target === el) {
       if (modalId === 'repoModal') closeRepoModal();
       else if (modalId === 'confirmModal') closeDeleteConfirm();
+      else if (modalId === 'loginModal') closeLoginModal();
       else el.classList.remove('open');
     }
   });
 });
 document.addEventListener('keydown', (ev) => {
-  if (ev.key === 'Escape') { closeRepoModal(); closeDeleteConfirm(); document.getElementById('logModal').classList.remove('open'); }
+  if (ev.key === 'Escape') { closeRepoModal(); closeDeleteConfirm(); closeLoginModal(); document.getElementById('logModal').classList.remove('open'); }
 });
 
 // Overview bar or SCIP repo chip click -> open graph directly

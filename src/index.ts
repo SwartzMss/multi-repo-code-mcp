@@ -81,11 +81,15 @@ async function main(): Promise<void> {
 
   const server = app.listen(config.port, config.host, () => {
     const totals = callGraphStore.getTotals();
+    const authHint = config.adminAuthEnabled
+      ? config.usingDefaultAdminPassword
+        ? `admin=${config.adminUsername} (default password)`
+        : `admin=${config.adminUsername}`
+      : "adminAuth=disabled";
     console.log(
-      `[multi-repo-code-mcp] MCP: http://${config.host}:${config.port}/mcp | ` +
-        `Admin UI: http://${config.host}:${config.port}/admin ` +
+      `[multi-repo-code-mcp] Portal: http://${config.host}:${config.port}/ | MCP: http://${config.host}:${config.port}/mcp ` +
         `(repos=${repoConfigs.length}, branches=${totals.totalBranches}, ` +
-        `scip=${scipStore.countIndexedDistinctRepos()}, schedule=${refreshManager.getScheduleInfo().intervalMinutes}m, sqlite=WAL)`
+        `scip=${scipStore.countIndexedDistinctRepos()}, schedule=${refreshManager.getScheduleInfo().intervalMinutes}m, ${authHint}, sqlite=WAL)`
     );
   });
 

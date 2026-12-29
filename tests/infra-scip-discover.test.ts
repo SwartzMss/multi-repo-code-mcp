@@ -288,10 +288,21 @@ describe("Infrastructure: SCIP upload + hybrid find_symbol + ACL + rate limit + 
       ],
     });
 
-    // Accepts CI upload directly (admin-token auth temporarily disabled)
-    const okUpload = await fetch(`${baseUrl}/admin/scip/upload?repo=trade/order-service&sha=deadbeef`, {
+    // Rejects unauthenticated guest SCIP upload
+    const unauthUpload = await fetch(`${baseUrl}/admin/scip/upload?repo=trade/order-service&sha=deadbeef`, {
       method: "POST",
       headers: { "Content-Type": "application/octet-stream" },
+      body: Buffer.from(scipBytes),
+    });
+    expect(unauthUpload.status).toBe(401);
+
+    // Accepts CI upload with valid ADMIN_TOKEN
+    const okUpload = await fetch(`${baseUrl}/admin/scip/upload?repo=trade/order-service&sha=deadbeef`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "X-Admin-Token": "secret-admin",
+      },
       body: Buffer.from(scipBytes),
     });
     expect(okUpload.status).toBe(200);

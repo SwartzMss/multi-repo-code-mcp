@@ -443,7 +443,7 @@ describe("Multi-branch support, call-graph refresh pipeline, and Admin Web Conso
     // Refresh refreshes cached git branch snapshot while still only scanning tracked branches
     const refRes = await fetch(`${baseUrl}/admin/api/refresh?wait=true`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Admin-Token": "admin-123" },
       body: JSON.stringify({ repoId: "trade/order-service", force: false }),
     });
     expect(refRes.status).toBe(200);

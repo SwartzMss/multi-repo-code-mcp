@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { RepoConfig } from "./types.js";
@@ -28,6 +29,11 @@ export interface AppConfig {
   staticTokensPath?: string;
   webhookSecret?: string;
   adminToken?: string;
+  adminUsername: string;
+  adminPassword?: string;
+  adminSessionSecret: string;
+  adminAuthEnabled: boolean;
+  usingDefaultAdminPassword: boolean;
   rateLimitRpm: number;
   permissionCacheTtlMs: number;
   maxReadLines: number;
@@ -80,6 +86,22 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       : "auto";
 
   const syncIntervalMinutes = parseIntWithDefault(env.SYNC_INTERVAL_MINUTES, 0, 0, 1440);
+  const adminUsername = env.ADMIN_USERNAME?.trim() || "admin";
+  // If ADMIN_PASSWORD is omitted entirely, default to "admin123" so Guest/Admin RBAC works out of the box;
+  // setting ADMIN_PASSWORD= (empty) explicitly disables password login.
+  const adminPassword =
+    env.ADMIN_PASSWORD === undefined
+      ? "admin123"
+      : env.ADMIN_PASSWORD.trim() || undefined;
+  const adminToken = env.ADMIN_TOKEN?.trim() || undefined;
+  const adminAuthEnabled = Boolean(adminPassword || adminToken);
+  const usingDefaultAdminPassword = adminPassword === "admin123";
+  const adminSessionSecret =
+    env.ADMIN_SESSION_SECRET?.trim() ||
+    crypto
+      .createHash("sha256")
+      .update(`${adminUsername}:${adminPassword ?? ""}:${adminToken ?? ""}:cmcp-session-v1`)
+      .digest("hex");
 
   return {
     port: parseIntWithDefault(env.PORT, 8071, 0, 65535),
@@ -102,7 +124,12 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       ? path.resolve(env.STATIC_TOKENS_PATH.trim())
       : undefined,
     webhookSecret: env.WEBHOOK_SECRET?.trim() || undefined,
-    adminToken: undefined,
+    adminToken,
+    adminUsername,
+    adminPassword,
+    adminSessionSecret,
+    adminAuthEnabled,
+    usingDefaultAdminPassword,
     rateLimitRpm: parseIntWithDefault(env.RATE_LIMIT_RPM, 120, 0, 100_000),
     permissionCacheTtlMs: parseIntWithDefault(env.PERMISSION_CACHE_TTL_MS, 5 * 60 * 1000, 1000, 24 * 60 * 60 * 1000),
     maxReadLines: parseIntWithDefault(env.MAX_READ_LINES, 300, 20, 1000),

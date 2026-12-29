@@ -239,23 +239,41 @@ describe("Code review security & edge-case regressions", () => {
         REPOS_DIR: path.join(tmpDir, "repos"),
         SCIP_DIR: scipDir,
         REPOS_CONFIG_PATH: reposConfigPath,
+        ADMIN_USERNAME: "admin",
+        ADMIN_PASSWORD: "S3cure!Pass",
         ADMIN_TOKEN: "top-secret-admin",
         AUTH_PROVIDERS: "static",
       });
       const registry = new RepoRegistry(config.reposDir, initialRepos);
       scipStore = new ScipIndexStore(scipDir);
-      const authService = new AuthService([new StaticAuthProvider([])], () => registry.getAllConfigs());
+      const authService = new AuthService(
+        [
+          new StaticAuthProvider([
+            { token: "dev-token-123", userId: "alice", username: "alice", repos: ["root/test"] },
+          ]),
+        ],
+        () => registry.getAllConfigs()
+      );
       const searchService = new SearchService(
         "ripgrep",
         new ZoektSearchBackend("http://127.0.0.1:6070", registry),
         new LocalSearchBackend(registry)
+      );
+      const auditLogger = new AuditLogger(() => {});
+      auditLogger.log(
+        { userId: "alice", provider: "static", allowedRepos: new Set(["root/test"]) },
+        "search_code",
+        ["root/test"],
+        true,
+        12,
+        3
       );
       const app = createApp({
         config,
         registry,
         authService,
         searchService,
-        audit: new AuditLogger(() => {}),
+        audit: auditLogger,
         scipStore,
       });
 
@@ -348,6 +366,125 @@ describe("Code review security & edge-case regressions", () => {
       const selectiveJson = (await selectiveRes.json()) as any;
       expect(selectiveJson.repo.defaultBranch).toBe("main");
       expect(selectiveJson.repo.trackedBranches).toEqual(["release/2.0"]);
+    });
+
+    it("enforces Guest read-only vs Admin Cookie session RBAC, Basic Auth SCIP upload, and self-service MCP token tester", async () => {
+      // 1. Root `/` serves the unified Web Service Portal HTML with MCP Onboarding & Login Modal
+      const rootRes = await fetch(`${baseUrl}/`);
+      expect(rootRes.status).toBe(200);
+      const rootHtml = await rootRes.text();
+      expect(rootHtml).toContain('id="view-connect"');
+      expect(rootHtml).toContain('id="loginModal"');
+
+      // 2. Guest can read overview, but receives role=guest and empty audit logs (redacted)
+      const guestOverviewRes = await fetch(`${baseUrl}/admin/api/overview`);
+      expect(guestOverviewRes.status).toBe(200);
+      const guestOverview = (await guestOverviewRes.json()) as any;
+      expect(guestOverview.auth.role).toBe("guest");
+      expect(guestOverview.audit).toEqual([]);
+
+      // 3. Guest is blocked (401 ADMIN_AUTH_REQUIRED) on write & audit endpoints
+      const guestWriteRes = await fetch(`${baseUrl}/admin/api/repos`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ remoteUrl: "http://localhost:8929/team/unauthorized" }),
+      });
+      expect(guestWriteRes.status).toBe(401);
+      const guestWriteJson = (await guestWriteRes.json()) as any;
+      expect(guestWriteJson.code).toBe("ADMIN_AUTH_REQUIRED");
+
+      const guestAuditRes = await fetch(`${baseUrl}/admin/api/audit`);
+      expect(guestAuditRes.status).toBe(401);
+
+      // 4. Wrong admin password rejected
+      const badLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: "admin", password: "wrong-password" }),
+      });
+      expect(badLoginRes.status).toBe(401);
+
+      // 5. Valid admin login issues signed HttpOnly cmcp_session cookie
+      const okLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: "admin", password: "S3cure!Pass" }),
+      });
+      expect(okLoginRes.status).toBe(200);
+      const setCookie = okLoginRes.headers.get("set-cookie") || "";
+      expect(setCookie).toContain("cmcp_session=");
+      expect(setCookie).toContain("HttpOnly");
+      const cookiePair = setCookie.split(";")[0];
+
+      // 6. Session cookie unlocks admin role & audit logs
+      const meRes = await fetch(`${baseUrl}/api/auth/me`, { headers: { Cookie: cookiePair } });
+      const meJson = (await meRes.json()) as any;
+      expect(meJson.role).toBe("admin");
+      expect(meJson.username).toBe("admin");
+      expect(meJson.usingDefaultPassword).toBe(false);
+
+      const adminOverviewRes = await fetch(`${baseUrl}/admin/api/overview`, {
+        headers: { Cookie: cookiePair },
+      });
+      const adminOverview = (await adminOverviewRes.json()) as any;
+      expect(adminOverview.auth.role).toBe("admin");
+      expect(adminOverview.audit.length).toBeGreaterThanOrEqual(1);
+
+      const adminAuditRes = await fetch(`${baseUrl}/admin/api/audit`, {
+        headers: { Cookie: cookiePair },
+      });
+      expect(adminAuditRes.status).toBe(200);
+
+      // 7. HTTP Basic Auth also authorizes headless CLI SCIP uploads
+      const basicAuth = "Basic " + Buffer.from("admin:S3cure!Pass").toString("base64");
+      const basicScipRes = await fetch(`${baseUrl}/admin/scip/upload?repo=root/test&sha=1122334`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/octet-stream",
+          Authorization: basicAuth,
+        },
+        body: Buffer.from(
+          encodeScipBinary({
+            documents: [
+              {
+                relativePath: "Main.cpp",
+                occurrences: [
+                  { line: 1, col: 0, symbol: "scip-clang cxx . . main().", symbolRoles: SCIP_ROLE_DEFINITION },
+                ],
+                symbols: [],
+              },
+            ],
+          })
+        ),
+      });
+      expect(basicScipRes.status).toBe(200);
+
+      // 8. Logout clears cookie
+      const logoutRes = await fetch(`${baseUrl}/api/auth/logout`, { method: "POST" });
+      expect(logoutRes.status).toBe(200);
+      expect(logoutRes.headers.get("set-cookie") || "").toContain("Max-Age=0");
+
+      // 9. Self-service MCP Token Tester verifies exact user ACL without leaking unauthorized repos
+      const badTokRes = await fetch(`${baseUrl}/api/mcp/test-token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: "invalid-tok" }),
+      });
+      expect(badTokRes.status).toBe(401);
+
+      const okTokRes = await fetch(`${baseUrl}/api/mcp/test-token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: "dev-token-123" }),
+      });
+      expect(okTokRes.status).toBe(200);
+      const okTokJson = (await okTokRes.json()) as any;
+      expect(okTokJson.ok).toBe(true);
+      expect(okTokJson.userId).toBe("alice");
+      expect(okTokJson.provider).toBe("static");
+      expect(okTokJson.allowedRepos).toEqual(["root/test"]);
+      expect(okTokJson.allowedCount).toBe(1);
+      expect(okTokJson.deniedCount).toBe(1);
     });
   });
 });
