@@ -286,10 +286,6 @@ export function createApp(deps: AppDependencies): Express {
     "/admin/scip/upload",
     express.raw({ type: "application/octet-stream", limit: "100mb" }),
     (req: Request, res: Response) => {
-      if (!verifyAdminSecret(req, deps.config.adminToken)) {
-        res.status(401).json({ error: "Invalid admin token" });
-        return;
-      }
       if (!deps.scipStore) {
         res.status(501).json({ error: "SCIP index store not enabled" });
         return;
@@ -332,16 +328,11 @@ export function createApp(deps: AppDependencies): Express {
   // --- Built-in Admin Web Console ---
   app.get("/admin", (_req: Request, res: Response) => {
     res.setHeader("Content-Type", "text/html; charset=utf-8");
-    res.send(renderAdminUiHtml(Boolean(deps.config.adminToken)));
+    res.send(renderAdminUiHtml(false));
   });
 
   // Live overview for Admin UI (non-blocking async + TTL-cached Git snapshots)
-  app.get("/admin/api/overview", async (req: Request, res: Response) => {
-    if (!verifyAdminSecret(req, deps.config.adminToken)) {
-      res.status(401).json({ error: "Invalid admin token" });
-      return;
-    }
-
+  app.get("/admin/api/overview", async (_req: Request, res: Response) => {
     const configs = deps.registry.getAllConfigs().sort((a, b) => a.id.localeCompare(b.id));
     const repos = await Promise.all(
       configs.map(async (cfg) => {
@@ -417,10 +408,6 @@ export function createApp(deps: AppDependencies): Express {
 
   // Interactive Knowledge Graph / Call Graph API for Admin UI (SQLite WAL backed)
   app.get("/admin/api/graph", (req: Request, res: Response) => {
-    if (!verifyAdminSecret(req, deps.config.adminToken)) {
-      res.status(401).json({ error: "Invalid admin token" });
-      return;
-    }
     if (!deps.callGraphStore) {
       res.status(501).json({ error: "Call graph store not enabled" });
       return;
@@ -472,13 +459,7 @@ export function createApp(deps: AppDependencies): Express {
   });
 
   // Real-time SSE stream of refresh job progress for the Admin UI
-  // Browser EventSource cannot set custom headers, so query ?token= is permitted ONLY on this SSE endpoint.
   app.get("/admin/api/events", (req: Request, res: Response) => {
-    if (!verifyAdminSecret(req, deps.config.adminToken, { allowQueryToken: true })) {
-      res.status(401).json({ error: "Invalid admin token" });
-      return;
-    }
-
     res.setHeader("Content-Type", "text/event-stream");
     res.setHeader("Cache-Control", "no-cache");
     res.setHeader("Connection", "keep-alive");
@@ -511,11 +492,6 @@ export function createApp(deps: AppDependencies): Express {
 
   // Auto-detect remote defaultBranch and branch list via `git ls-remote --symref --heads` (zero clone)
   app.post("/admin/api/detect-branches", async (req: Request, res: Response) => {
-    if (!verifyAdminSecret(req, deps.config.adminToken)) {
-      res.status(401).json({ error: "Invalid admin token" });
-      return;
-    }
-
     const body = req.body as { remoteUrl?: string; repoId?: string };
     const normalizedUrl = normalizeRemoteUrl(body?.remoteUrl);
     const repoId = typeof body?.repoId === "string" ? body.repoId.trim() : "";
@@ -591,10 +567,6 @@ export function createApp(deps: AppDependencies): Express {
 
   // Manual repo onboarding (POST) — auto-detects real remote defaultBranch if omitted, persists & hot-reloads
   app.post("/admin/api/repos", async (req: Request, res: Response) => {
-    if (!verifyAdminSecret(req, deps.config.adminToken)) {
-      res.status(401).json({ error: "Invalid admin token" });
-      return;
-    }
     const parsed = RepoUpsertSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.issues.map((i) => i.message).join("; ") });
@@ -649,10 +621,6 @@ export function createApp(deps: AppDependencies): Express {
 
   // Edit existing repo & tracked branches (PUT) — hot-applied immediately
   app.put("/admin/api/repos", (req: Request, res: Response) => {
-    if (!verifyAdminSecret(req, deps.config.adminToken)) {
-      res.status(401).json({ error: "Invalid admin token" });
-      return;
-    }
     const parsed = RepoUpsertSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.issues.map((i) => i.message).join("; ") });
@@ -685,10 +653,6 @@ export function createApp(deps: AppDependencies): Express {
 
   // Remove a repo (DELETE ?id=...) — hot-applied immediately
   app.delete("/admin/api/repos", (req: Request, res: Response) => {
-    if (!verifyAdminSecret(req, deps.config.adminToken)) {
-      res.status(401).json({ error: "Invalid admin token" });
-      return;
-    }
     const repoId = typeof req.query.id === "string" ? req.query.id.trim() : "";
     if (!repoId || !deps.registry.getConfig(repoId)) {
       res.status(404).json({ error: "Repository not found" });
@@ -712,10 +676,6 @@ export function createApp(deps: AppDependencies): Express {
 
   // Trigger manual refresh for one repo or all repos (pass ?wait=true to await completion)
   app.post("/admin/api/refresh", async (req: Request, res: Response) => {
-    if (!verifyAdminSecret(req, deps.config.adminToken)) {
-      res.status(401).json({ error: "Invalid admin token" });
-      return;
-    }
     if (!deps.refreshManager) {
       res.status(501).json({ error: "Refresh manager not enabled" });
       return;
@@ -759,10 +719,6 @@ export function createApp(deps: AppDependencies): Express {
 
   // Update scheduled refresh interval live without restarting
   app.put("/admin/api/scheduler", (req: Request, res: Response) => {
-    if (!verifyAdminSecret(req, deps.config.adminToken)) {
-      res.status(401).json({ error: "Invalid admin token" });
-      return;
-    }
     if (!deps.refreshManager) {
       res.status(501).json({ error: "Refresh manager not enabled" });
       return;
@@ -813,11 +769,7 @@ export function createApp(deps: AppDependencies): Express {
   });
 
   // Hot-reload repos.json from disk without restarting
-  app.post("/admin/reload", (req: Request, res: Response) => {
-    if (!verifyAdminSecret(req, deps.config.adminToken)) {
-      res.status(401).json({ error: "Invalid admin token" });
-      return;
-    }
+  app.post("/admin/reload", (_req: Request, res: Response) => {
     const fresh = loadRepoConfigs(deps.config.reposConfigPath);
     deps.registry.reload(fresh);
     deps.authService.invalidateCache();

@@ -1194,18 +1194,9 @@ function setFormError(msg) {
   }
 }
 
-function getToken() {
-  return sessionStorage.getItem('code_mcp_admin_token') || '';
-}
-
 async function api(urlPath, options = {}) {
   const headers = Object.assign({ 'Content-Type': 'application/json' }, options.headers || {});
-  const tok = getToken();
-  if (tok) headers['X-Admin-Token'] = tok;
   const res = await fetch(urlPath, Object.assign({}, options, { headers }));
-  if (res.status === 401) {
-    throw new Error('服务端开启了 ADMIN_TOKEN 鉴权，请清空 .env 中的 ADMIN_TOKEN 后重启服务');
-  }
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || '请求失败');
   return data;
@@ -1257,9 +1248,7 @@ async function loadOverview() {
 
 function connectSse() {
   if (eventSource) eventSource.close();
-  const tok = getToken();
-  const url = '/admin/api/events' + (tok ? ('?token=' + encodeURIComponent(tok)) : '');
-  eventSource = new EventSource(url);
+  eventSource = new EventSource('/admin/api/events');
   eventSource.onopen = () => {
     document.getElementById('ssePill').classList.remove('offline');
     document.getElementById('sseText').textContent = '实时同步已连接';

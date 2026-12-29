@@ -102,7 +102,7 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       ? path.resolve(env.STATIC_TOKENS_PATH.trim())
       : undefined,
     webhookSecret: env.WEBHOOK_SECRET?.trim() || undefined,
-    adminToken: env.ADMIN_TOKEN?.trim() || env.WEBHOOK_SECRET?.trim() || undefined,
+    adminToken: undefined,
     rateLimitRpm: parseIntWithDefault(env.RATE_LIMIT_RPM, 120, 0, 100_000),
     permissionCacheTtlMs: parseIntWithDefault(env.PERMISSION_CACHE_TTL_MS, 5 * 60 * 1000, 1000, 24 * 60 * 60 * 1000),
     maxReadLines: parseIntWithDefault(env.MAX_READ_LINES, 300, 20, 1000),

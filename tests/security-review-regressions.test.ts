@@ -273,10 +273,10 @@ describe("Code review security & edge-case regressions", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     });
 
-    it("rejects query-string admin token on non-SSE endpoints, traversal IDs, and javascript: wikiUrl", async () => {
-      // Query param ?token= must NOT work on /admin/api/overview
-      const queryAuth = await fetch(`${baseUrl}/admin/api/overview?token=top-secret-admin`);
-      expect(queryAuth.status).toBe(401);
+    it("rejects traversal IDs and javascript: wikiUrl, and cleans up SCIP index on delete", async () => {
+      // Admin overview is accessible without admin token while admin-token auth is disabled
+      const overviewRes = await fetch(`${baseUrl}/admin/api/overview`);
+      expect(overviewRes.status).toBe(200);
 
       // Traversal repo ID rejected
       const badId = await fetch(`${baseUrl}/admin/api/repos`, {
