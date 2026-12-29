@@ -1083,8 +1083,8 @@ export function renderAdminUiHtml(_requiresAdminToken = false): string {
                 <button type="button" class="seg-btn" data-graph-mode="file">文件依赖图谱</button>
               </div>
               <div class="seg-group" role="group" aria-label="布局模式">
-                <button type="button" class="seg-btn active" data-graph-layout="layered">分层流向</button>
-                <button type="button" class="seg-btn" data-graph-layout="radial">星型辐射</button>
+                <button type="button" class="seg-btn active" data-graph-layout="radial">星型辐射</button>
+                <button type="button" class="seg-btn" data-graph-layout="layered">分层流向</button>
               </div>
               <select id="graphLimitSelect" class="select mono" aria-label="显示节点数">
                 <option value="24" selected>24 节点</option>
@@ -1514,7 +1514,7 @@ let graphState = {
   repo: '',
   branch: '',
   mode: 'call',
-  layout: 'layered',
+  layout: 'radial',
   limit: 24,
   focusSymbol: '',
   data: null,
