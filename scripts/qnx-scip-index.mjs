@@ -89,6 +89,22 @@ const MACRO_ALLOW_PREFIXES = [
   "__ELF__",
 ];
 
+/**
+ * Mandatory Clang-side compatibility macros for QNX 7.x / 8.x system headers.
+ * GCC (`q++` / `ntoaarch64-g++`) does not need or emit these via `-dM`, so they must be injected:
+ * - QNX_LIBM_BUILTINS=1: avoids libc++ ::isinf branch compile failure
+ * - _LIBCPP_HAS_THREAD_API_PTHREAD=1: avoids libc++ "No thread API" error
+ * - __bvap=0 / __bvap_len=0: QNX sys/compiler_gnu.h only defines __bvap when __GNUC__ > 4 (Clang spoofs 4.2)
+ * - __NTO_FORTIFY_LEVEL=0: disables GCC-specific fortify wrapper headers
+ */
+const QNX_CLANG_COMPAT_MACROS = [
+  "-DQNX_LIBM_BUILTINS=1",
+  "-D_LIBCPP_HAS_THREAD_API_PTHREAD=1",
+  "-D__bvap=0",
+  "-D__bvap_len=0",
+  "-D__NTO_FORTIFY_LEVEL=0",
+];
+
 function splitShellCommand(cmd) {
   const out = [];
   let cur = "";
@@ -199,7 +215,8 @@ function inferCrossTargetTriple(compiler, args, sysroot, explicitTarget) {
     let version = "7.1.0";
     if (joined.includes("qnx800") || joined.includes("qnx8.0") || joined.includes("8.0.0")) version = "8.0.0";
     else if (joined.includes("qnx700") || joined.includes("qnx7.0") || joined.includes("7.0.0")) version = "7.0.0";
-    return `${arch}-unknown-nto-qnx${version}`;
+    // Clang requires `<arch>-unknown-nto-<version>` (NOT `-nto-qnx<version>`, which fails with "version is invalid")
+    return `${arch}-unknown-nto-${version}`;
   }
 
   if (platform === "android") {
@@ -315,10 +332,49 @@ function probeCompilerDriver(compiler, isCpp, probeFlags, cwd) {
   return { includes, macros };
 }
 
+function isPosixStylePath(p) {
+  return Boolean(p && p.startsWith("/") && !p.startsWith("//"));
+}
+
+function rebaseRelativePath(rawPath, fromDir, toDir) {
+  if (!rawPath) return rawPath;
+  const usePosix = isPosixStylePath(fromDir) && isPosixStylePath(toDir);
+  const p = usePosix ? path.posix : path;
+  if (p.isAbsolute(rawPath)) return rawPath;
+  const abs = p.resolve(fromDir, rawPath);
+  const rel = p.relative(toDir, abs);
+  return rel || ".";
+}
+
+function normalizePathToProjectRoot(rawFile, origDirectory, projectRoot) {
+  if (!projectRoot || !rawFile) {
+    return { directory: origDirectory, file: rawFile, rebased: false };
+  }
+  const usePosix = isPosixStylePath(projectRoot) && isPosixStylePath(origDirectory);
+  const p = usePosix ? path.posix : path;
+  const normRoot = p.normalize(projectRoot);
+  const absFile = p.isAbsolute(rawFile) ? p.normalize(rawFile) : p.resolve(origDirectory, rawFile);
+  const relFile = p.relative(normRoot, absFile);
+  if (!relFile || relFile.startsWith("..") || p.isAbsolute(relFile)) {
+    return { directory: origDirectory, file: rawFile, rebased: false };
+  }
+  return {
+    directory: normRoot,
+    file: relFile.replace(/\\/g, "/"),
+    absFile,
+    rebased: normRoot !== p.normalize(origDirectory),
+  };
+}
+
+const PATH_VALUE_FLAGS = new Set(["-I", "-isystem", "-iquote", "-include", "-imacros", "-F", "-o"]);
+const PATH_ATTACHED_PREFIXES = ["-I", "-isystem", "-iquote", "-F"];
+
 export function convertCompileCommands(rawEntries, options = {}) {
   const {
     explicitTarget,
     explicitSysroot,
+    projectRoot,
+    normalizePaths = true,
     extraArgs = [],
     enableProbe = true,
     sampleLimit,
@@ -329,16 +385,17 @@ export function convertCompileCommands(rawEntries, options = {}) {
   const converted = [];
   let crossEntriesDetected = 0;
   let probedDrivers = 0;
+  let normalizedPathCount = 0;
   const detectedPlatforms = new Set();
 
   for (const entry of entries) {
     const args = parseEntryArgs(entry);
     if (args.length === 0) continue;
 
-    const directory = String(entry.directory || process.cwd());
-    const filePath = String(entry.file || "");
+    const origDirectory = String(entry.directory || process.cwd());
+    const origFile = String(entry.file || "");
     const origCompiler = args[0];
-    const isCpp = isCppEntry(origCompiler, filePath, args);
+    const isCpp = isCppEntry(origCompiler, origFile, args);
     const platform = detectCrossPlatform(origCompiler, args);
     const isCross = isCrossCompiler(origCompiler, args);
     if (isCross) {
@@ -346,9 +403,17 @@ export function convertCompileCommands(rawEntries, options = {}) {
       detectedPlatforms.add(platform);
     }
 
+    const norm = normalizePaths
+      ? normalizePathToProjectRoot(origFile, origDirectory, projectRoot)
+      : { directory: origDirectory, file: origFile, absFile: undefined, rebased: false };
+    const directory = norm.directory;
+    const filePath = norm.file;
+    if (norm.rebased || filePath !== origFile) {
+      normalizedPathCount += 1;
+    }
+
     const sysroot =
       explicitSysroot || (platform === "qnx" ? process.env.QNX_TARGET : undefined) || undefined;
-    const targetTriple = inferCrossTargetTriple(origCompiler, args, sysroot, explicitTarget);
 
     let probedIncludes = [];
     let probedMacros = [];
@@ -356,13 +421,24 @@ export function convertCompileCommands(rawEntries, options = {}) {
       const pflags = extractDriverProbeFlags(args);
       const key = JSON.stringify([origCompiler, isCpp, pflags]);
       if (!probeCache.has(key)) {
-        const res = probeCompilerDriver(origCompiler, isCpp, pflags, directory);
+        const res = probeCompilerDriver(origCompiler, isCpp, pflags, origDirectory);
         probeCache.set(key, res);
         if (res.includes.length > 0 || res.macros.length > 0) probedDrivers += 1;
       }
       const cached = probeCache.get(key);
       probedIncludes = cached.includes;
       probedMacros = cached.macros;
+    }
+
+    let targetTriple = inferCrossTargetTriple(origCompiler, args, sysroot, explicitTarget);
+    if (!explicitTarget && platform === "qnx" && targetTriple && probedMacros.length > 0) {
+      const ntoVer = probedMacros.find((m) => m.startsWith("-D_NTO_VERSION="));
+      if (ntoVer) {
+        const code = ntoVer.split("=")[1];
+        if (code === "800") targetTriple = targetTriple.replace(/-nto-[0-9.]+$/, "-nto-8.0.0");
+        else if (code === "710") targetTriple = targetTriple.replace(/-nto-[0-9.]+$/, "-nto-7.1.0");
+        else if (code === "700") targetTriple = targetTriple.replace(/-nto-[0-9.]+$/, "-nto-7.0.0");
+      }
     }
 
     const newArgs = [isCpp ? "clang++" : "clang"];
@@ -373,11 +449,16 @@ export function convertCompileCommands(rawEntries, options = {}) {
       if (probedMacros.length > 0) {
         newArgs.push(...probedMacros);
       } else if (platform === "qnx") {
-        newArgs.push("-D__QNX__", "-D__QNXNTO__", "-D__LITTLEENDIAN__", "-D__aarch64__");
+        newArgs.push("-D__QNX__", "-D__QNXNTO__", "-D__LITTLEENDIAN__", "-D__aarch64__", "-D__AARCH64EL__");
       } else if (platform === "android") {
         newArgs.push("-D__ANDROID__", "-D__aarch64__");
       } else if (platform === "tbox") {
         newArgs.push("-D__linux__", "-D__aarch64__");
+      }
+
+      // Always inject Clang-side QNX compatibility macros (GCC never emits them via -dM)
+      if (platform === "qnx") {
+        newArgs.push(...QNX_CLANG_COMPAT_MACROS);
       }
 
       if (probedIncludes.length > 0) {
@@ -396,6 +477,8 @@ export function convertCompileCommands(rawEntries, options = {}) {
 
     let hasTarget = Boolean(targetTriple);
     let hasSysroot = Boolean(sysroot);
+    const usePosix = isPosixStylePath(origDirectory) && isPosixStylePath(directory);
+    const pathMod = usePosix ? path.posix : path;
 
     for (let i = 1; i < args.length; i++) {
       const tok = args[i];
@@ -455,6 +538,31 @@ export function convertCompileCommands(rawEntries, options = {}) {
         continue;
       }
 
+      // Rebase separate path-taking flags (-I dir, -isystem dir, -include file, -o obj) when directory changed
+      if (PATH_VALUE_FLAGS.has(tok) && i + 1 < args.length) {
+        const val = args[++i];
+        const rebasedVal = norm.rebased ? rebaseRelativePath(val, origDirectory, directory) : val;
+        newArgs.push(tok, rebasedVal);
+        continue;
+      }
+
+      // Rebase attached path flags (-I../include, -isystem../sys) when directory changed
+      const attachedPrefix = PATH_ATTACHED_PREFIXES.find((p) => tok.startsWith(p) && tok.length > p.length);
+      if (attachedPrefix && norm.rebased) {
+        const val = tok.slice(attachedPrefix.length);
+        newArgs.push(attachedPrefix + rebaseRelativePath(val, origDirectory, directory));
+        continue;
+      }
+
+      // Rebase the source file token itself when normalized to projectRoot
+      if (!tok.startsWith("-") && norm.absFile) {
+        const tokAbs = pathMod.isAbsolute(tok) ? pathMod.normalize(tok) : pathMod.resolve(origDirectory, tok);
+        if (tokAbs === norm.absFile) {
+          newArgs.push(filePath);
+          continue;
+        }
+      }
+
       newArgs.push(tok);
     }
 
@@ -470,6 +578,7 @@ export function convertCompileCommands(rawEntries, options = {}) {
       crossEntriesDetected,
       detectedPlatform: [...detectedPlatforms][0] || "default",
       probedDrivers,
+      normalizedPathCount,
     },
   };
 }
@@ -503,6 +612,7 @@ function parseCliArgs(argv) {
     else if (a === "--jobs") opts.jobs = Number(next());
     else if (a === "--sample") opts.sample = Number(next());
     else if (a === "--no-probe") opts.noProbe = true;
+    else if (a === "--no-normalize-paths") opts.noNormalizePaths = true;
     else if (a === "--convert-only") opts.convertOnly = true;
     else if (a === "--mcp-url") opts.mcpUrl = next();
     else if (a === "--repo") opts.repo = next();
@@ -524,13 +634,14 @@ function printHelp() {
   --out-compdb <path>    转换后的 Clang 兼容输出路径（默认同目录 compile_commands.clang.json）
   --scip-clang <path>    scip-clang 二进制路径（如 ./scip-clang-x86_64-linux）
   --output <path>        输出的 .scip 路径（默认 index.scip）
-  --project-root <dir>   代码仓库根目录（默认当前目录）
-  --target <triple>      显式指定 target triple（默认自动推断，如 aarch64-unknown-nto-qnx7.1.0）
+  --project-root <dir>   代码仓库根目录（默认当前目录；file 与 directory 将归一化到此根下）
+  --target <triple>      显式指定 target triple（默认自动推断，如 aarch64-unknown-nto-8.0.0）
   --sysroot <dir>        显式指定 QNX sysroot（默认读取环境变量 QNX_TARGET）
   --extra-arg <arg>      附加传递给 Clang 的额外参数（可重复传入）
   --jobs <n>             scip-clang 并发线程数
   --sample <n>           仅抽样前 N 个文件快速实测 QNX 兼容性（如 --sample 10）
   --no-probe             跳过真实编译器 -E -v 探测
+  --no-normalize-paths   保留原始绝对 file/directory 路径不做仓库根归一化
   --convert-only         仅转换 compile_commands.json，不执行 scip-clang
   --mcp-url <url>        索引完成后直接上传至 MCP Server（如 http://10.0.0.10:3100）
   --repo <repo_id>       上传目标仓库 ID（如 team/qnx-engine）
@@ -577,10 +688,16 @@ async function main() {
     ? path.resolve(opts.outCompdb)
     : path.join(path.dirname(compdbPath), "compile_commands.clang.json");
 
+  const projectRoot = isPosixStylePath(opts.projectRoot)
+    ? path.posix.normalize(opts.projectRoot)
+    : path.resolve(opts.projectRoot);
+
   console.log(`[1/3] 正在分析并转换 ${compdbPath} (共 ${rawEntries.length} 条编译记录)...`);
   const { converted, stats } = convertCompileCommands(rawEntries, {
     explicitTarget: opts.target,
     explicitSysroot: opts.sysroot,
+    projectRoot,
+    normalizePaths: !opts.noNormalizePaths,
     extraArgs: opts.extraArgs,
     enableProbe: !opts.noProbe,
     sampleLimit: opts.sample,
@@ -590,6 +707,7 @@ async function main() {
     `      转换完成 -> ${outCompdb}\n` +
       `      处理条数: ${stats.processedEntries}/${stats.inputEntries} | ` +
       `识别交叉编译平台: ${stats.detectedPlatform} (${stats.crossEntriesDetected} 条) | ` +
+      `路径归一化: ${stats.normalizedPathCount} 条 | ` +
       `实测探测驱动: ${stats.probedDrivers}`
   );
 
@@ -605,7 +723,6 @@ async function main() {
   }
 
   const outScip = path.resolve(opts.output);
-  const projectRoot = path.resolve(opts.projectRoot);
   const scipArgs = [
     `--compdb-path=${outCompdb}`,
     `--index-output-path=${outScip}`,
