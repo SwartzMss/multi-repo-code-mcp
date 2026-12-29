@@ -872,7 +872,6 @@ export function renderAdminUiHtml(_requiresAdminToken = false): string {
             <span id="roleCardTitle">游客视角 · 只读</span>
           </div>
           <div id="roleCardSub" class="role-sub">免登浏览总览、知识图谱与接入指南</div>
-          <div id="roleDefaultPwdWarn" class="role-warn hidden">当前使用默认密码，建议在 .env 中设置强密码 ADMIN_PASSWORD</div>
           <button type="button" class="btn-xs accent" id="btnRailLogin" style="width:100%;">管理员登录</button>
           <button type="button" class="btn-xs subtle hidden" id="btnRailLogout" style="width:100%;">退出管理模式</button>
         </div>
@@ -1371,11 +1370,11 @@ export function renderAdminUiHtml(_requiresAdminToken = false): string {
       <div class="form-grid" style="grid-template-columns:1fr;">
         <div class="field">
           <label for="loginUsername">管理员账号</label>
-          <input id="loginUsername" class="input mono" autocomplete="username" value="admin" placeholder="默认 admin" />
+          <input id="loginUsername" class="input mono" autocomplete="username" placeholder="请输入管理员账号" />
         </div>
         <div class="field">
           <label for="loginPassword">管理员密码</label>
-          <input id="loginPassword" class="input mono" type="password" autocomplete="current-password" placeholder="请输入 .env 中配置的 ADMIN_PASSWORD" />
+          <input id="loginPassword" class="input mono" type="password" autocomplete="current-password" placeholder="请输入管理员密码" />
         </div>
       </div>
       <div class="modal-foot">
@@ -1587,7 +1586,11 @@ function openLoginModal() {
   document.getElementById('loginFormError').classList.add('hidden');
   document.getElementById('loginPassword').value = '';
   document.getElementById('loginModal').classList.add('open');
-  setTimeout(() => document.getElementById('loginPassword').focus(), 40);
+  setTimeout(() => {
+    const u = document.getElementById('loginUsername');
+    if (u && !u.value.trim()) u.focus();
+    else document.getElementById('loginPassword').focus();
+  }, 40);
 }
 
 function closeLoginModal() {
@@ -1661,7 +1664,6 @@ function renderRoleChrome() {
   document.getElementById('roleCardSub').textContent = admin
     ? '已解锁仓库运维、调度与权限审计'
     : '免登浏览总览、知识图谱与接入指南';
-  document.getElementById('roleDefaultPwdWarn').classList.toggle('hidden', !(admin && auth.usingDefaultPassword));
   document.getElementById('btnRailLogin').classList.toggle('hidden', admin || auth.authEnabled === false);
   document.getElementById('btnRailLogout').classList.toggle('hidden', !admin || auth.authEnabled === false);
   document.getElementById('btnTopLogout').classList.toggle('hidden', !admin || auth.authEnabled === false);
