@@ -173,6 +173,8 @@ document.getElementById('auditResultFilter').addEventListener('change', renderAu
 document.getElementById('graphRepoSelect').addEventListener('change', (ev) => {
   graphState.repo = ev.target.value;
   graphState.branch = '';
+  graphState.source = 'auto';
+  graphState.variant = '';
   graphState.focusSymbol = '';
   document.getElementById('graphSymbolInput').value = '';
   syncGraphSelectors();
@@ -180,6 +182,20 @@ document.getElementById('graphRepoSelect').addEventListener('change', (ev) => {
 });
 document.getElementById('graphBranchSelect').addEventListener('change', (ev) => {
   graphState.branch = ev.target.value;
+  graphState.source = 'auto';
+  graphState.variant = '';
+  loadGraphData();
+});
+document.querySelectorAll('.seg-btn[data-graph-source]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    graphState.source = btn.dataset.graphSource;
+    document.querySelectorAll('.seg-btn[data-graph-source]').forEach(b => b.classList.toggle('active', b === btn));
+    loadGraphData();
+  });
+});
+document.getElementById('graphVariantSelect').addEventListener('change', (ev) => {
+  graphState.variant = ev.target.value;
+  graphState.source = 'scip';
   loadGraphData();
 });
 document.querySelectorAll('.seg-btn[data-graph-mode]').forEach(btn => {

@@ -581,17 +581,21 @@ export function createCodeMcpServer(deps: McpServerDeps): McpServer {
     }
   );
 
-  // 7. get_call_graph (SQLite WAL backed, async on-demand indexing)
+  // 7. get_call_graph (compiler-exact SCIP L2 preferred when indexed, with L1 SQLite WAL fallback)
   server.registerTool(
     "get_call_graph",
     {
       title: "Query Branch Call Graph & Dependencies",
       description:
-        "Query incoming callers, outgoing callees, and file dependencies for a class/method/function on a specific branch of an authorized repository.",
+        "Query incoming callers, outgoing callees, and file dependencies for a class/method/function on a specific branch of an authorized repository. Automatically uses compiler-exact SCIP L2 when indexed (supporting platform variants like qnx/android/tbox), falling back to L1 AST call graph.",
       inputSchema: {
         repo: z.string().describe("Canonical repository ID"),
         symbol: z.string().min(1).describe("Method, function, or class name (e.g. createOrder or OrderService.createOrder)"),
         branch: z.string().optional().describe("Optional branch name (defaults to defaultBranch)"),
+        variant: z
+          .string()
+          .optional()
+          .describe("Optional SCIP platform/build variant (e.g. qnx, android, tbox)"),
         direction: z
           .enum(["callers", "callees", "both"])
           .optional()
@@ -600,21 +604,52 @@ export function createCodeMcpServer(deps: McpServerDeps): McpServer {
       },
       annotations: { readOnlyHint: true },
     },
-    async ({ repo, symbol, branch, direction, maxResults }, extra) => {
+    async ({ repo, symbol, branch, variant, direction, maxResults }, extra) => {
       const start = Date.now();
       const auth = getAuthContext(extra.authInfo);
       try {
         assertRepoAccess(auth, repo);
         const meta = await deps.registry.getMetadataAsync(repo);
-        if (!meta || !meta.exists) {
+        if (!meta) {
+          throw new Error("Repository not found");
+        }
+        const targetBranch = branch ?? meta.defaultBranch ?? "main";
+        const dir = direction ?? "both";
+        const limit = maxResults ?? 40;
+
+        // 1. Prefer compiler-exact SCIP L2 call graph when indexed for (repo, branch[, variant])
+        if (deps.scipStore?.hasIndex(meta.id, targetBranch, variant)) {
+          const scipGraph = deps.scipStore.queryCallGraph(
+            meta.id,
+            targetBranch,
+            symbol,
+            dir,
+            limit,
+            variant
+          );
+          if (scipGraph) {
+            deps.audit.log(
+              auth,
+              "get_call_graph",
+              [repo],
+              true,
+              Date.now() - start,
+              scipGraph.callers.length + scipGraph.callees.length,
+              { symbol, branch: targetBranch, variant: scipGraph.variant, source: "scip", direction: dir }
+            );
+            deps.metrics?.recordToolCall("get_call_graph", true, Date.now() - start);
+            return jsonContent(scipGraph);
+          }
+        }
+
+        if (!meta.exists) {
           throw new Error("Repository not synced locally yet");
         }
         if (!deps.callGraphStore) {
           throw new Error("Call graph knowledge store is not enabled");
         }
 
-        const targetBranch = branch ?? meta.defaultBranch ?? "main";
-        // Auto-index asynchronously on first query if this branch has never been indexed yet
+        // 2. Fall back to L1 SQLite WAL call graph (auto-index asynchronously if needed)
         if (!deps.callGraphStore.hasSnapshot(meta.id, targetBranch)) {
           const refInfo = hasGitRepo(meta.absPath)
             ? await resolveGitRefAsync(meta.absPath, branch)
@@ -632,13 +667,14 @@ export function createCodeMcpServer(deps: McpServerDeps): McpServer {
           meta.id,
           targetBranch,
           symbol,
-          direction ?? "both",
-          maxResults ?? 40
+          dir,
+          limit
         );
         if (!result) {
           throw new Error(`No call graph index found for ${meta.id}@${targetBranch}`);
         }
 
+        const availableVariants = deps.scipStore?.listRepoVariants(meta.id, targetBranch) ?? [];
         deps.audit.log(
           auth,
           "get_call_graph",
@@ -646,15 +682,20 @@ export function createCodeMcpServer(deps: McpServerDeps): McpServer {
           true,
           Date.now() - start,
           result.callers.length + result.callees.length,
-          { symbol, branch: targetBranch, direction: direction ?? "both" }
+          { symbol, branch: targetBranch, source: "l1", direction: dir }
         );
         deps.metrics?.recordToolCall("get_call_graph", true, Date.now() - start);
-        return jsonContent(result);
+        return jsonContent({
+          ...result,
+          source: "l1",
+          availableVariants,
+        });
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         deps.audit.log(auth, "get_call_graph", [repo], false, Date.now() - start, 0, {
           symbol,
           branch,
+          variant,
           error: msg,
         });
         deps.metrics?.recordToolCall("get_call_graph", false, Date.now() - start);

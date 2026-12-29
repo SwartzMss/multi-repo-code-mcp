@@ -60,7 +60,7 @@ function renderRepos() {
 
     const trackedPreview = (r.trackedBranches || []).slice(0, 3).join(', ') +
       ((r.trackedBranches || []).length > 3 ? ' ...' : '');
-    const hasGraph = (r.indexedBranches || []).length > 0;
+    const hasGraph = (r.indexedBranches || []).length > 0 || Boolean(r.hasScipIndex);
     const trackedCount = typeof r.trackedBranchCount === 'number' ? r.trackedBranchCount : r.branchCount;
     const trackedIndexedCount = typeof r.trackedIndexedCount === 'number' ? r.trackedIndexedCount : (r.indexedBranches || []).length;
     const indexedByBranch = new Map((r.indexedBranches || []).map(x => [x.branch, x]));
@@ -92,7 +92,7 @@ function renderRepos() {
           (isIndexingThis ? ('进行中 (' + pct + '%)') : (idx ? new Date(idx.indexedAt).toLocaleString() : '未索引')) +
         '</td>' +
         '<td style="text-align:right;">' +
-          (idx
+          ((idx || b.scipIndexed)
             ? '<button type="button" class="btn-xs accent" data-action="graph" data-repo-id="' + esc(r.id) + '" data-branch="' + esc(b.name) + '">查看图谱</button>'
             : '<span style="color:var(--text-muted);font-size:11px;">-</span>') +
         '</td>' +

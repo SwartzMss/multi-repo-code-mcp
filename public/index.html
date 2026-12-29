@@ -272,6 +272,11 @@
             <div class="toolbar-filters">
               <select id="graphRepoSelect" class="select mono" aria-label="选择仓库" style="min-width:190px;"></select>
               <select id="graphBranchSelect" class="select mono" aria-label="选择分支" style="min-width:120px;"></select>
+              <div id="graphSourceGroup" class="seg-group hidden" role="group" aria-label="图谱精度源">
+                <button type="button" class="seg-btn active" data-graph-source="scip">SCIP L2 精准</button>
+                <button type="button" class="seg-btn" data-graph-source="l1">L1 符号</button>
+              </div>
+              <select id="graphVariantSelect" class="select mono hidden" aria-label="编译平台变体" style="min-width:105px;"></select>
               <div class="seg-group" role="group" aria-label="图谱模式">
                 <button type="button" class="seg-btn active" data-graph-mode="call">函数调用图谱</button>
                 <button type="button" class="seg-btn" data-graph-mode="file">文件依赖图谱</button>

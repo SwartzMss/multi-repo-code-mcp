@@ -33,6 +33,8 @@ let branchForm = {
 let graphState = {
   repo: '',
   branch: '',
+  source: 'auto',
+  variant: '',
   mode: 'call',
   layout: 'radial',
   limit: 24,
@@ -225,6 +227,8 @@ function switchView(viewName) {
 function openGraphFor(repoId, branchName) {
   graphState.repo = repoId;
   graphState.branch = branchName || '';
+  graphState.source = 'auto';
+  graphState.variant = '';
   graphState.focusSymbol = '';
   graphState.selectedNodeId = null;
   document.getElementById('graphSymbolInput').value = '';

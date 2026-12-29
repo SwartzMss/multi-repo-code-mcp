@@ -616,4 +616,181 @@ describe("Phase 1 & 2 E2E: SQLite WAL multi-branch SCIP, cross-repo linkage, LRU
     expect(qnxOnlyData.hits[0].variant).toBe("qnx");
     expect(qnxOnlyData.hits[0].citation).toBe("risk/anti-fraud-engine@main[qnx](aaaa1111):src/can_qnx.cpp#L42");
   });
+
+  it("builds compiler-exact SCIP L2 call graphs & file dependency graphs per platform variant and powers get_call_graph", async () => {
+    const processSym = "cxx . . $ can/CanEngine#processFrame(1a2b).";
+    const parseSym = "cxx . . $ can/CanParser#decode(3c4d).";
+    const qnxHalSym = "cxx . . $ hal/QnxCanHal#sendRaw(5e6f).";
+    const androidHalSym = "cxx . . $ hal/AndroidBinderHal#dispatch(7a8b).";
+
+    // Upload QNX variant on branch `develop_p35` (uses explicit enclosing_range AND header+cpp split!)
+    const qnxGraphScip = encodeScipBinary({
+      documents: [
+        {
+          relativePath: "include/can_engine.h",
+          language: "cpp",
+          occurrences: [
+            { line: 12, col: 8, symbol: processSym, symbolRoles: SCIP_ROLE_DEFINITION },
+          ],
+          symbols: [
+            {
+              symbol: processSym,
+              displayName: "processFrame",
+              documentation: ["int CanEngine::processFrame(const CanFrame& frame)"],
+            },
+          ],
+        },
+        {
+          relativePath: "src/can_engine.cpp",
+          language: "cpp",
+          occurrences: [
+            { line: 20, col: 15, endLine: 45, symbol: processSym, symbolRoles: SCIP_ROLE_DEFINITION },
+            { line: 26, col: 10, symbol: parseSym, symbolRoles: SCIP_ROLE_READ_ACCESS },
+            { line: 34, col: 10, symbol: qnxHalSym, symbolRoles: SCIP_ROLE_READ_ACCESS },
+          ],
+          symbols: [],
+        },
+        {
+          relativePath: "src/can_parser.cpp",
+          language: "cpp",
+          occurrences: [
+            // Intentionally omit endLine to verify fallback line-span inference works on legacy scip.sqlite too
+            { line: 10, col: 12, symbol: parseSym, symbolRoles: SCIP_ROLE_DEFINITION },
+          ],
+          symbols: [{ symbol: parseSym, displayName: "decode", documentation: ["bool CanParser::decode()"] }],
+        },
+        {
+          relativePath: "src/qnx_hal.cpp",
+          language: "cpp",
+          occurrences: [
+            { line: 15, col: 10, endLine: 30, symbol: qnxHalSym, symbolRoles: SCIP_ROLE_DEFINITION },
+          ],
+          symbols: [{ symbol: qnxHalSym, displayName: "sendRaw", documentation: ["QNX raw CAN transmit"] }],
+        },
+      ],
+    });
+    const upQnx = await fetch(
+      `${baseUrl}/admin/scip/upload?repo=risk/anti-fraud-engine&branch=develop_p35&variant=qnx&sha=9999qnx`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream", "X-Admin-Token": "phase2-admin" },
+        body: Buffer.from(qnxGraphScip),
+      }
+    );
+    expect(upQnx.status).toBe(200);
+
+    // Upload Android variant on same branch `develop_p35`: processFrame calls AndroidBinderHal::dispatch instead
+    const androidGraphScip = encodeScipBinary({
+      documents: [
+        {
+          relativePath: "src/can_engine.cpp",
+          language: "cpp",
+          occurrences: [
+            { line: 20, col: 15, endLine: 45, symbol: processSym, symbolRoles: SCIP_ROLE_DEFINITION },
+            { line: 26, col: 10, symbol: parseSym, symbolRoles: SCIP_ROLE_READ_ACCESS },
+            { line: 38, col: 10, symbol: androidHalSym, symbolRoles: SCIP_ROLE_READ_ACCESS },
+          ],
+          symbols: [{ symbol: processSym, displayName: "processFrame", documentation: [] }],
+        },
+        {
+          relativePath: "src/can_parser.cpp",
+          language: "cpp",
+          occurrences: [
+            { line: 10, col: 12, symbol: parseSym, symbolRoles: SCIP_ROLE_DEFINITION },
+          ],
+          symbols: [{ symbol: parseSym, displayName: "decode", documentation: [] }],
+        },
+        {
+          relativePath: "src/android_hal.cpp",
+          language: "cpp",
+          occurrences: [
+            { line: 18, col: 10, endLine: 40, symbol: androidHalSym, symbolRoles: SCIP_ROLE_DEFINITION },
+          ],
+          symbols: [{ symbol: androidHalSym, displayName: "dispatch", documentation: ["Android Binder CAN dispatch"] }],
+        },
+      ],
+    });
+    const upAnd = await fetch(
+      `${baseUrl}/admin/scip/upload?repo=risk/anti-fraud-engine&branch=develop_p35&variant=android&sha=9999and`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream", "X-Admin-Token": "phase2-admin" },
+        body: Buffer.from(androidGraphScip),
+      }
+    );
+    expect(upAnd.status).toBe(200);
+
+    // 1. Admin /admin/api/graph auto-prefers SCIP L2 and switches platform variants cleanly
+    const qnxGraphRes = await fetch(
+      `${baseUrl}/admin/api/graph?repo=risk/anti-fraud-engine&branch=develop_p35&variant=qnx`
+    );
+    expect(qnxGraphRes.status).toBe(200);
+    const qnxGraph = (await qnxGraphRes.json()) as any;
+    expect(qnxGraph.indexed).toBe(true);
+    expect(qnxGraph.source).toBe("scip");
+    expect(qnxGraph.hasScip).toBe(true);
+    expect(qnxGraph.variant).toBe("qnx");
+    expect(qnxGraph.availableVariants).toEqual(["android", "qnx"]);
+    // Canonical definition picks src/can_engine.cpp (impl body), NOT include/can_engine.h
+    const procNode = qnxGraph.nodes.find((n: any) => n.label === "processFrame");
+    expect(procNode?.path).toBe("src/can_engine.cpp");
+    expect(qnxGraph.nodes.some((n: any) => n.label === "sendRaw")).toBe(true);
+    expect(qnxGraph.nodes.some((n: any) => n.label === "dispatch")).toBe(false);
+    expect(qnxGraph.edges.some((e: any) => e.source === processSym && e.target === qnxHalSym)).toBe(true);
+    expect(qnxGraph.edges.some((e: any) => e.source === processSym && e.target === parseSym)).toBe(true);
+
+    // 2. File dependency graph mode uses compiler-verified cross-file symbol references
+    const fileGraphRes = await fetch(
+      `${baseUrl}/admin/api/graph?repo=risk/anti-fraud-engine&branch=develop_p35&variant=qnx&mode=file`
+    );
+    expect(fileGraphRes.status).toBe(200);
+    const fileGraph = (await fileGraphRes.json()) as any;
+    expect(fileGraph.source).toBe("scip");
+    expect(
+      fileGraph.edges.some(
+        (e: any) => e.source === "file:src/can_engine.cpp" && e.target === "file:src/qnx_hal.cpp"
+      )
+    ).toBe(true);
+
+    // 3. MCP tool `get_call_graph` automatically returns SCIP L2 per platform variant
+    const mcpQnxRes = await callMcp(baseUrl, "full-access-tok", {
+      jsonrpc: "2.0",
+      id: 40,
+      method: "tools/call",
+      params: {
+        name: "get_call_graph",
+        arguments: {
+          repo: "risk/anti-fraud-engine",
+          symbol: "processFrame",
+          branch: "develop_p35",
+          variant: "qnx",
+        },
+      },
+    });
+    const mcpQnx = JSON.parse(mcpQnxRes.json.result.content[0].text);
+    expect(mcpQnx.source).toBe("scip");
+    expect(mcpQnx.variant).toBe("qnx");
+    expect(mcpQnx.callees.map((c: any) => c.calleeName)).toContain("QnxCanHal::sendRaw");
+    expect(mcpQnx.callees.map((c: any) => c.calleeName)).not.toContain("AndroidBinderHal::dispatch");
+
+    const mcpAndRes = await callMcp(baseUrl, "full-access-tok", {
+      jsonrpc: "2.0",
+      id: 41,
+      method: "tools/call",
+      params: {
+        name: "get_call_graph",
+        arguments: {
+          repo: "risk/anti-fraud-engine",
+          symbol: "processFrame",
+          branch: "develop_p35",
+          variant: "android",
+        },
+      },
+    });
+    const mcpAnd = JSON.parse(mcpAndRes.json.result.content[0].text);
+    expect(mcpAnd.source).toBe("scip");
+    expect(mcpAnd.variant).toBe("android");
+    expect(mcpAnd.callees.map((c: any) => c.calleeName)).toContain("AndroidBinderHal::dispatch");
+    expect(mcpAnd.callees.map((c: any) => c.calleeName)).not.toContain("QnxCanHal::sendRaw");
+  });
 });

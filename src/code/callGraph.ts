@@ -75,6 +75,8 @@ export interface BranchGraphNode {
   line: number;
   container?: string;
   signature?: string;
+  symbolId?: string;
+  documentation?: string;
   dependencies?: string[];
   inDegree: number;
   outDegree: number;
@@ -96,6 +98,10 @@ export interface BranchGraphResult {
   branch: string;
   headSha: string;
   mode: "call" | "file";
+  source?: "scip" | "l1";
+  variant?: string;
+  availableVariants?: string[];
+  hasScip?: boolean;
   focusSymbol?: string;
   stats: {
     totalFiles: number;
@@ -131,6 +137,9 @@ export interface CallGraphQueryResult {
   branch: string;
   commitSha: string;
   symbol: string;
+  source?: "scip" | "l1";
+  variant?: string;
+  availableVariants?: string[];
   matchedNodes: Array<CallGraphNode & { citation: string }>;
   callers: Array<{
     callerName: string;

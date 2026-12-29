@@ -593,10 +593,10 @@ export function createApp(deps: AppDependencies): Express {
     });
   });
 
-  // Interactive Knowledge Graph / Call Graph API for Admin UI (SQLite WAL backed)
+  // Interactive Knowledge Graph / Call Graph API (auto-prefers SCIP L2 when available, with L1 fallback)
   app.get("/admin/api/graph", (req: Request, res: Response) => {
-    if (!deps.callGraphStore) {
-      res.status(501).json({ error: "Call graph store not enabled" });
+    if (!deps.callGraphStore && !deps.scipStore) {
+      res.status(501).json({ error: "Call graph and SCIP stores are not enabled" });
       return;
     }
 
@@ -607,31 +607,60 @@ export function createApp(deps: AppDependencies): Express {
       return;
     }
 
-    const indexed = deps.callGraphStore.getRepoBranchSummaries(repoId);
+    const indexed = deps.callGraphStore?.getRepoBranchSummaries(repoId) ?? [];
+    const scipIndexedBranches = (deps.scipStore?.listIndexedRepos() ?? [])
+      .filter((e) => e.repoId === repoId)
+      .map((e) => e.branch);
     const requestedBranch = typeof req.query.branch === "string" ? req.query.branch.trim() : "";
+    const defaultBr = repoCfg.defaultBranch ?? "main";
     const branch =
       requestedBranch ||
-      indexed.find((b) => b.branch === (repoCfg.defaultBranch ?? "main"))?.branch ||
+      indexed.find((b) => b.branch === defaultBr)?.branch ||
+      scipIndexedBranches.find((b) => b === defaultBr) ||
       indexed[0]?.branch ||
-      repoCfg.defaultBranch ||
-      "main";
+      scipIndexedBranches[0] ||
+      defaultBr;
 
     const mode = req.query.mode === "file" ? "file" : "call";
+    const rawSource = typeof req.query.source === "string" ? req.query.source.trim().toLowerCase() : "auto";
+    const sourcePref: "auto" | "scip" | "l1" =
+      rawSource === "scip" || rawSource === "l1" ? rawSource : "auto";
+    const requestedVariant = typeof req.query.variant === "string" ? req.query.variant.trim() : undefined;
     const focusSymbol = typeof req.query.symbol === "string" ? req.query.symbol.trim() : undefined;
     const rawLimit = typeof req.query.limit === "string" ? Number(req.query.limit) : 60;
     const maxNodes = Number.isFinite(rawLimit) ? rawLimit : 60;
 
-    const graph = deps.callGraphStore.getBranchGraph(repoId, branch, {
+    const availableVariants = deps.scipStore?.listRepoVariants(repoId, branch) ?? [];
+    const hasScip = availableVariants.length > 0;
+
+    // Prefer compiler-exact SCIP L2 graph when available and requested (auto or scip)
+    if (hasScip && sourcePref !== "l1" && deps.scipStore) {
+      const scipGraph = deps.scipStore.getBranchGraph(repoId, branch, {
+        focusSymbol,
+        maxNodes,
+        mode,
+        variant: requestedVariant,
+      });
+      if (scipGraph && (sourcePref === "scip" || scipGraph.nodes.length > 0)) {
+        res.json({ ...scipGraph, indexed: true, hasScip: true });
+        return;
+      }
+    }
+
+    const l1Graph = deps.callGraphStore?.getBranchGraph(repoId, branch, {
       focusSymbol,
       maxNodes,
       mode,
     });
-    if (!graph) {
+    if (!l1Graph) {
       res.json({
         repo: repoId,
         branch,
         headSha: "",
         mode,
+        source: hasScip && sourcePref !== "l1" ? "scip" : "l1",
+        hasScip,
+        availableVariants,
         indexed: false,
         stats: { totalFiles: 0, totalSymbols: 0, totalEdges: 0, shownNodes: 0, shownEdges: 0 },
         nodes: [],
@@ -642,7 +671,13 @@ export function createApp(deps: AppDependencies): Express {
       return;
     }
 
-    res.json({ ...graph, indexed: true });
+    res.json({
+      ...l1Graph,
+      source: "l1",
+      hasScip,
+      availableVariants,
+      indexed: true,
+    });
   });
 
   // Real-time SSE stream of refresh job progress for the Admin UI

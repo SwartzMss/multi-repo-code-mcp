@@ -15,18 +15,25 @@ function syncGraphSelectors() {
   }
 
   if (!graphState.repo || !repos.some(r => r.id === graphState.repo)) {
-    const preferred = repos.find(r => (r.indexedBranches || []).length > 0) || repos[0];
+    const preferred =
+      repos.find(r => r.hasScipIndex) ||
+      repos.find(r => (r.indexedBranches || []).length > 0) ||
+      repos[0];
     graphState.repo = preferred.id;
   }
 
-  repoSel.innerHTML = repos.map(r =>
-    '<option value="' + esc(r.id) + '"' + (r.id === graphState.repo ? ' selected' : '') + '>' +
-      esc(r.id) + ((r.indexedBranches || []).length > 0 ? '' : ' (未索引)') +
-    '</option>'
-  ).join('');
+  repoSel.innerHTML = repos.map(r => {
+    const hasAny = (r.indexedBranches || []).length > 0 || r.hasScipIndex;
+    const tag = r.hasScipIndex ? ' [SCIP L2]' : (hasAny ? '' : ' (未索引)');
+    return '<option value="' + esc(r.id) + '"' + (r.id === graphState.repo ? ' selected' : '') + '>' +
+      esc(r.id) + tag +
+    '</option>';
+  }).join('');
 
   const curRepo = repos.find(r => r.id === graphState.repo);
-  const branches = (curRepo?.indexedBranches || []).map(b => b.branch);
+  const scipBranches = (curRepo?.branches || []).filter(b => b.scipIndexed).map(b => b.name);
+  const l1Branches = (curRepo?.indexedBranches || []).map(b => b.branch);
+  const branches = [...new Set([...scipBranches, ...l1Branches])];
   if (branches.length === 0) {
     const fallback = curRepo?.defaultBranch || 'main';
     branchSel.innerHTML = '<option value="' + esc(fallback) + '">' + esc(fallback) + ' (待刷新)</option>';
@@ -35,9 +42,12 @@ function syncGraphSelectors() {
     if (!graphState.branch || !branches.includes(graphState.branch)) {
       graphState.branch = branches.includes(curRepo.defaultBranch) ? curRepo.defaultBranch : branches[0];
     }
-    branchSel.innerHTML = branches.map(b =>
-      '<option value="' + esc(b) + '"' + (b === graphState.branch ? ' selected' : '') + '>' + esc(b) + '</option>'
-    ).join('');
+    branchSel.innerHTML = branches.map(b => {
+      const hasScipBr = scipBranches.includes(b);
+      return '<option value="' + esc(b) + '"' + (b === graphState.branch ? ' selected' : '') + '>' +
+        esc(b) + (hasScipBr ? ' [SCIP]' : '') +
+      '</option>';
+    }).join('');
   }
 }
 
@@ -55,6 +65,34 @@ function renderGraphEmpty(title, desc) {
   if (btn) btn.addEventListener('click', () => switchView('repos'));
 }
 
+function syncGraphSourceControls(data) {
+  const srcGroup = document.getElementById('graphSourceGroup');
+  const varSel = document.getElementById('graphVariantSelect');
+  const hasScip = Boolean(data?.hasScip);
+  const activeSource = data?.source === 'scip' ? 'scip' : 'l1';
+  const variants = data?.availableVariants || [];
+
+  if (srcGroup) {
+    srcGroup.classList.toggle('hidden', !hasScip);
+    srcGroup.querySelectorAll('.seg-btn[data-graph-source]').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.graphSource === activeSource);
+    });
+  }
+  if (varSel) {
+    const showVariant = hasScip && activeSource === 'scip' && variants.length > 0;
+    varSel.classList.toggle('hidden', !showVariant);
+    if (showVariant) {
+      const curVar = data?.variant || variants[0];
+      graphState.variant = curVar;
+      varSel.innerHTML = variants.map(v =>
+        '<option value="' + esc(v) + '"' + (v === curVar ? ' selected' : '') + '>' +
+          '平台: ' + esc(v) +
+        '</option>'
+      ).join('');
+    }
+  }
+}
+
 async function loadGraphData() {
   if (!graphState.repo) return;
   const pill = document.getElementById('graphStatsPill');
@@ -64,11 +102,14 @@ async function loadGraphData() {
       repo: graphState.repo,
       branch: graphState.branch || '',
       mode: graphState.mode,
+      source: graphState.source || 'auto',
       limit: String(graphState.limit || 24)
     });
+    if (graphState.variant) qs.set('variant', graphState.variant);
     if (graphState.focusSymbol) qs.set('symbol', graphState.focusSymbol);
     const data = await api('/admin/api/graph?' + qs.toString());
     graphState.data = data;
+    syncGraphSourceControls(data);
 
     if (!data.indexed || !data.nodes || data.nodes.length === 0) {
       pill.textContent = data.repo + '@' + data.branch + ' · 暂无图谱节点';
@@ -87,10 +128,16 @@ async function loadGraphData() {
     }
 
     document.getElementById('graphEmpty').classList.add('hidden');
-    pill.textContent =
-      data.repo + '@' + data.branch + ' (' + (data.headSha || '-') + ') · 显示 ' +
+    const sourceBadge = data.source === 'scip'
+      ? ('<span class="scip-chip-xs" style="margin-right:6px;">SCIP L2' +
+          (data.variant && data.variant !== 'default' ? (' · ' + esc(data.variant)) : '') +
+        '</span>')
+      : '<span class="meta-chip" style="margin-right:6px;">L1 符号</span>';
+    pill.innerHTML =
+      sourceBadge +
+      esc(data.repo + '@' + data.branch + ' (' + (data.headSha || '-') + ') · 显示 ' +
       data.stats.shownNodes + '/' + data.stats.totalSymbols + ' 节点 · ' +
-      data.stats.shownEdges + '/' + data.stats.totalEdges + ' 调用边';
+      data.stats.shownEdges + '/' + data.stats.totalEdges + ' 调用边');
 
     computeGraphLayout(data.nodes, data.edges);
     if (graphState.focusSymbol) {
@@ -584,11 +631,13 @@ function renderInspector() {
   body.innerHTML =
     '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
       '<span class="kind-badge kind-' + esc(node.kind) + '">' + esc(node.kind) + '</span>' +
+      (data.source === 'scip' ? '<span class="scip-chip-xs">SCIP L2' + (data.variant && data.variant !== 'default' ? (' · ' + esc(data.variant)) : '') + '</span>' : '') +
       '<span class="mono" style="font-size:11px;color:var(--text-muted);">入度 ' + (node.inDegree || 0) + ' · 出度 ' + (node.outDegree || 0) + '</span>' +
     '</div>' +
     '<div class="node-card-title">' + esc(node.qualifiedName) + '</div>' +
     '<div class="mono" style="font-size:11px;color:var(--text-muted);word-break:break-all;">' + esc(node.path) + (node.kind === 'file' ? '' : (':' + node.line)) + '</div>' +
     (node.signature ? '<div class="node-sig">' + esc(node.signature) + '</div>' : '') +
+    (node.symbolId ? '<div class="mono" style="font-size:10px;color:var(--text-muted);word-break:break-all;background:var(--surface-low);padding:5px 7px;border-radius:4px;border:1px solid var(--border);">SCIP: ' + esc(node.symbolId) + '</div>' : '') +
     (!node.isExternal && node.kind !== 'file' ? (
       '<div style="display:flex;gap:6px;">' +
         '<button type="button" class="btn-xs accent" style="flex:1;" data-focus-symbol="' + esc(node.qualifiedName) + '">以此节点为中心展开</button>' +
