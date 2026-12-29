@@ -1239,19 +1239,14 @@ export function renderAdminUiHtml(_requiresAdminToken = false): string {
         </div>
 
         <div class="connect-grid">
-          <!-- Client Config Generator -->
+          <!-- Universal MCP Config Generator -->
           <div class="panel">
             <div class="panel-head">
               <div>
-                <h2 class="panel-title">IDE / Agent 一键配置生成</h2>
-                <div class="panel-caption">选择您的客户端，复制配置即可接入全部有权限的代码仓库</div>
+                <h2 class="panel-title">通用 MCP 配置</h2>
+                <div class="panel-caption">复制到任意支持 Streamable HTTP 的 IDE 或 Agent 客户端即可接入</div>
               </div>
-              <div class="seg-group" role="group" aria-label="客户端类型">
-                <button type="button" class="seg-btn active" data-connect-client="cursor">Cursor</button>
-                <button type="button" class="seg-btn" data-connect-client="claude">Claude Code</button>
-                <button type="button" class="seg-btn" data-connect-client="vscode">VS Code</button>
-                <button type="button" class="seg-btn" data-connect-client="curl">HTTP / Agent</button>
-              </div>
+              <span class="meta-chip">JSON · 通用标准</span>
             </div>
             <div class="panel-body">
               <div class="token-test-row">
@@ -1496,7 +1491,6 @@ let state = {
   auth: { role: 'guest', authEnabled: true, usingDefaultPassword: false, authProviders: ['gitlab', 'github'] },
   repos: [], jobs: [], audit: [], summary: {}, analytics: {}, schedule: {}
 };
-let activeConnectClient = 'cursor';
 let expandedRepos = new Set();
 let editingRepoId = null;
 let pendingDeleteRepoId = null;
@@ -1819,54 +1813,17 @@ function renderConnectGuide() {
   if (pillEl) pillEl.textContent = '鉴权源：' + providers;
 
   const rawTok = (document.getElementById('snippetTokenInput')?.value || '').trim();
-  const tok = rawTok || '<YOUR_GITLAB_PAT>';
+  const tok = rawTok || '<YOUR_TOKEN>';
 
-  let code = '';
-  let hint = '';
-  if (activeConnectClient === 'cursor') {
-    code = JSON.stringify({
-      mcpServers: {
-        'code-mcp': {
-          url: endpoint,
-          headers: { Authorization: 'Bearer ' + tok }
-        }
+  const code = JSON.stringify({
+    mcpServers: {
+      'code-mcp': {
+        url: endpoint,
+        headers: { Authorization: 'Bearer ' + tok }
       }
-    }, null, 2);
-    hint = 'Cursor 配置路径：全局 ~/.cursor/mcp.json 或项目根 .cursor/mcp.json。保存后在 Cursor Settings → MCP 中刷新即可看到全部 10 个代码工具。';
-  } else if (activeConnectClient === 'claude') {
-    code = '# 方式 1：一行命令直接注册到 Claude Code\\n' +
-      'claude mcp add --transport http code-mcp ' + endpoint + ' \\\\\\n' +
-      '  --header "Authorization: Bearer ' + tok + '"\\n\\n' +
-      '# 方式 2：写入项目根目录 .mcp.json\\n' +
-      JSON.stringify({
-        mcpServers: {
-          'code-mcp': {
-            type: 'http',
-            url: endpoint,
-            headers: { Authorization: 'Bearer ' + tok }
-          }
-        }
-      }, null, 2);
-    hint = '推荐使用 claude mcp add 命令，完成后在对话里运行 /mcp 即可验证工具连通性。';
-  } else if (activeConnectClient === 'vscode') {
-    code = JSON.stringify({
-      servers: {
-        'code-mcp': {
-          type: 'http',
-          url: endpoint,
-          headers: { Authorization: 'Bearer ' + tok }
-        }
-      }
-    }, null, 2);
-    hint = 'VS Code 配置路径：项目根 .vscode/mcp.json（GitHub Copilot Agent / MCP 扩展将自动加载）。';
-  } else {
-    code = 'curl -X POST "' + endpoint + '" \\\\\\n' +
-      '  -H "Content-Type: application/json" \\\\\\n' +
-      '  -H "Accept: application/json, text/event-stream" \\\\\\n' +
-      '  -H "Authorization: Bearer ' + tok + '" \\\\\\n' +
-      "  -d '" + JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_repos', arguments: {} } }) + "'";
-    hint = '自研 Agent 或任何支持 Streamable HTTP 的 MCP Client 均可直接携带个人 Bearer Token 调用。';
-  }
+    }
+  }, null, 2);
+  const hint = '通用标准 MCP 配置，不限 IDE 或 Agent 客户端；若个别客户端要求显式声明协议，补充 "type": "http" 即可（VS Code 原生 Copilot 顶层字段为 "servers"）。';
 
   const codeEl = document.getElementById('connectCodeBlock');
   const hintEl = document.getElementById('connectClientHint');
@@ -3355,13 +3312,6 @@ document.getElementById('loginPassword').addEventListener('keydown', (ev) => {
 });
 
 // MCP Self-Service Onboarding events
-document.querySelectorAll('.seg-btn[data-connect-client]').forEach(btn => {
-  btn.addEventListener('click', () => {
-    activeConnectClient = btn.dataset.connectClient;
-    document.querySelectorAll('.seg-btn[data-connect-client]').forEach(b => b.classList.toggle('active', b === btn));
-    renderConnectGuide();
-  });
-});
 document.getElementById('snippetTokenInput').addEventListener('input', renderConnectGuide);
 document.getElementById('btnToggleSnippetToken').addEventListener('click', () => {
   const el = document.getElementById('snippetTokenInput');
