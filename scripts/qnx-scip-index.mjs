@@ -14,7 +14,7 @@
  *   node scripts/qnx-scip-index.mjs \
  *     --compdb build/compile_commands.json \
  *     --scip-clang ./scip-clang-x86_64-linux \
- *     --mcp-url http://10.0.0.10:3100 \
+ *     --mcp-url http://10.0.0.10:8071 \
  *     --repo team/qnx-engine \
  *     --branch main \
  *     --token "$CODE_MCP_ADMIN_TOKEN"
@@ -643,7 +643,7 @@ function printHelp() {
   --no-probe             跳过真实编译器 -E -v 探测
   --no-normalize-paths   保留原始绝对 file/directory 路径不做仓库根归一化
   --convert-only         仅转换 compile_commands.json，不执行 scip-clang
-  --mcp-url <url>        索引完成后直接上传至 MCP Server（如 http://10.0.0.10:3100）
+  --mcp-url <url>        索引完成后直接上传至 MCP Server（如 http://10.0.0.10:8071）
   --repo <repo_id>       上传目标仓库 ID（如 team/qnx-engine）
   --branch <branch>      上传目标分支名（默认 main）
   --variant <platform>   平台/构建变体标识（如 qnx / android / tbox，留空自动识别）

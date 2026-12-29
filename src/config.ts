@@ -82,7 +82,7 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const syncIntervalMinutes = parseIntWithDefault(env.SYNC_INTERVAL_MINUTES, 0, 0, 1440);
 
   return {
-    port: parseIntWithDefault(env.PORT, 3100, 0, 65535),
+    port: parseIntWithDefault(env.PORT, 8071, 0, 65535),
     host: env.HOST?.trim() || "0.0.0.0",
     reposDir: path.resolve(env.REPOS_DIR?.trim() || path.join(cwd, "data", "repos")),
     scipDir: path.resolve(env.SCIP_DIR?.trim() || path.join(cwd, "data", "scip")),

@@ -218,7 +218,7 @@ describe("Code review security & edge-case regressions", () => {
 
     const cfg = loadAppConfig({ RATE_LIMIT_RPM: "", PORT: "not-a-number" });
     expect(cfg.rateLimitRpm).toBe(120);
-    expect(cfg.port).toBe(3100);
+    expect(cfg.port).toBe(8071);
   });
 
   describe("Admin HTTP hardening", () => {

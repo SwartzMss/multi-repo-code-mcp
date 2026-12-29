@@ -37,10 +37,10 @@ cp config/static-tokens.example.json config/static-tokens.json
 
 npm install
 npm run build
-node dist/index.js   # MCP 位于 http://localhost:3100/mcp，管理台位于 http://localhost:3100/admin
+node dist/index.js   # MCP 位于 http://localhost:8071/mcp，管理台位于 http://localhost:8071/admin
 ```
 
-启动后打开浏览器访问 `http://localhost:3100/admin` 即可手动录入仓库、查看各仓库多分支状态与实时刷新进度。
+启动后打开浏览器访问 `http://localhost:8071/admin` 即可手动录入仓库、查看各仓库多分支状态与实时刷新进度。
 
 ---
 
