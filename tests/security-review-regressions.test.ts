@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
@@ -23,6 +24,7 @@ import {
   assertSafeRemoteUrl,
   fetchRemoteRepoVisibility,
   parseLsRemoteOutput,
+  syncRepository,
 } from "../src/sync/gitSync.js";
 import type { RepoConfig } from "../src/types.js";
 
@@ -369,12 +371,36 @@ describe("Code review security & edge-case regressions", () => {
     });
 
     it("enforces Guest read-only vs Admin Cookie session RBAC, Basic Auth SCIP upload, and self-service MCP token tester", async () => {
-      // 1. Root `/` serves the unified Web Service Portal HTML with MCP Onboarding & Login Modal
+      // 1. Root `/` serves the unified Web Service Portal HTML with MCP Onboarding, Login Modal & exact 9 MCP tools
       const rootRes = await fetch(`${baseUrl}/`);
       expect(rootRes.status).toBe(200);
       const rootHtml = await rootRes.text();
       expect(rootHtml).toContain('id="view-connect"');
       expect(rootHtml).toContain('id="loginModal"');
+      for (const realTool of [
+        "list_repos",
+        "list_branches",
+        "get_repo_tree",
+        "search_code",
+        "get_file_symbols",
+        "find_symbol",
+        "get_call_graph",
+        "read_file",
+        "git_log",
+      ]) {
+        expect(rootHtml).toContain(realTool);
+      }
+      expect(rootHtml).not.toContain("get_file_outline");
+      expect(rootHtml).not.toContain("get_recent_commits");
+      expect(rootHtml).not.toContain("get_git_blame");
+
+      // 1b. Webhook rejects anonymous calls when WEBHOOK_SECRET is empty (prevents DoS syncAll triggers)
+      const anonWebhookRes = await fetch(`${baseUrl}/webhooks/git`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ syncAll: true }),
+      });
+      expect(anonWebhookRes.status).toBe(403);
 
       // 2. Guest can read overview, but receives role=guest and empty audit logs (redacted)
       const guestOverviewRes = await fetch(`${baseUrl}/admin/api/overview`);
@@ -485,6 +511,122 @@ describe("Code review security & edge-case regressions", () => {
       expect(okTokJson.allowedRepos).toEqual(["root/test"]);
       expect(okTokJson.allowedCount).toBe(1);
       expect(okTokJson.deniedCount).toBe(1);
+    });
+
+    it("persists AuditLogger entries across restarts in SQLite WAL", () => {
+      const dbPath = path.join(tmpDir, "audit-persist.sqlite");
+      const first = new AuditLogger(() => {}, 50, { dbPath });
+      first.log(
+        { userId: "u1", provider: "gitlab", allowedRepos: new Set(["r/a"]) },
+        "read_file",
+        ["r/a"],
+        true,
+        15,
+        42,
+        { path: "src/App.java" }
+      );
+      first.log(
+        { userId: "u2", provider: "github", allowedRepos: new Set() },
+        "search_code",
+        ["r/secret"],
+        false,
+        3,
+        0,
+        { error: "denied" }
+      );
+      first.close();
+
+      // Reopen a brand-new AuditLogger on the same SQLite database (simulates server restart)
+      const reopened = new AuditLogger(() => {}, 50, { dbPath });
+      const rows = reopened.getRecent(10);
+      reopened.close();
+      expect(rows).toHaveLength(2);
+      expect(rows[0].tool).toBe("search_code");
+      expect(rows[0].allowed).toBe(false);
+      expect(rows[1].tool).toBe("read_file");
+      expect(rows[1].userId).toBe("u1");
+      expect(rows[1].resultCount).toBe(42);
+    });
+
+    it("syncs ONLY tracked branches with shallow depth (--depth 1, --no-tags) and prunes untracked refs", async () => {
+      const syncTmp = fs.mkdtempSync(path.join(os.tmpdir(), "mcp-gitsync-"));
+      try {
+        const bareDir = path.join(syncTmp, "remote.git");
+        const workDir = path.join(syncTmp, "seed");
+        const targetReposDir = path.join(syncTmp, "repos");
+
+        execFileSync("git", ["init", "--bare", bareDir], { stdio: "ignore" });
+        execFileSync("git", ["init", "-b", "main", workDir], { stdio: "ignore" });
+        execFileSync("git", ["-C", workDir, "config", "user.name", "Bot"], { stdio: "ignore" });
+        execFileSync("git", ["-C", workDir, "config", "user.email", "bot@example.com"], { stdio: "ignore" });
+
+        // Create 3 commits on main + tag v1.0.0
+        for (let i = 1; i <= 3; i++) {
+          fs.writeFileSync(path.join(workDir, "main.txt"), `v${i}\n`, "utf8");
+          execFileSync("git", ["-C", workDir, "add", "."], { stdio: "ignore" });
+          execFileSync("git", ["-C", workDir, "commit", "-m", `commit ${i}`], { stdio: "ignore" });
+        }
+        execFileSync("git", ["-C", workDir, "tag", "v1.0.0"], { stdio: "ignore" });
+
+        // Create tracked release/2.0 plus two untracked personal branches
+        for (const br of ["release/2.0", "feature/untracked-a", "feature/untracked-b"]) {
+          execFileSync("git", ["-C", workDir, "checkout", "-b", br, "main"], { stdio: "ignore" });
+          fs.writeFileSync(path.join(workDir, `${br.replace("/", "_")}.txt`), br, "utf8");
+          execFileSync("git", ["-C", workDir, "add", "."], { stdio: "ignore" });
+          execFileSync("git", ["-C", workDir, "commit", "-m", `branch ${br}`], { stdio: "ignore" });
+        }
+        execFileSync("git", ["-C", workDir, "remote", "add", "origin", bareDir], { stdio: "ignore" });
+        execFileSync("git", ["-C", workDir, "push", "--all", "origin"], { stdio: "ignore" });
+        execFileSync("git", ["-C", workDir, "push", "--tags", "origin"], { stdio: "ignore" });
+        execFileSync("git", ["-C", bareDir, "symbolic-ref", "HEAD", "refs/heads/main"], { stdio: "ignore" });
+
+        const repoCfg: RepoConfig = {
+          id: "team/shallow-app",
+          provider: "gitlab",
+          remoteUrl: bareDir,
+          defaultBranch: "main",
+          trackedBranches: ["main", "release/*"],
+        };
+        const reg = new RepoRegistry(targetReposDir, [repoCfg]);
+        const cfg = loadAppConfig({ REPOS_DIR: targetReposDir, GIT_FETCH_DEPTH: "1" });
+
+        const cloneRes = await syncRepository(repoCfg, reg, cfg);
+        expect(cloneRes.status).toBe("cloned");
+        expect(cloneRes.detectedDefaultBranch).toBe("main");
+
+        const localDir = reg.getRepoAbsPath(repoCfg);
+        const listOriginRefs = () =>
+          execFileSync(
+            "git",
+            ["-C", localDir, "for-each-ref", "--format=%(refname)", "refs/remotes/origin"],
+            { encoding: "utf8" }
+          )
+            .split(/\r?\n/)
+            .map((s) => s.trim())
+            .filter((s) => s && s !== "refs/remotes/origin/HEAD")
+            .map((s) => s.replace(/^refs\/remotes\//, ""))
+            .sort();
+
+        expect(listOriginRefs()).toEqual(["origin/main", "origin/release/2.0"]);
+
+        // Depth 1: only 1 commit fetched on origin/main (not all 3) and zero tags fetched
+        const commitCount = Number(
+          execFileSync("git", ["-C", localDir, "rev-list", "--count", "refs/remotes/origin/main"], {
+            encoding: "utf8",
+          }).trim()
+        );
+        expect(commitCount).toBe(1);
+        const tags = execFileSync("git", ["-C", localDir, "tag", "-l"], { encoding: "utf8" }).trim();
+        expect(tags).toBe("");
+
+        // Narrowing trackedBranches to ["main"] prunes origin/release/2.0 on next sync
+        const narrowedCfg: RepoConfig = { ...repoCfg, trackedBranches: ["main"] };
+        const updateRes = await syncRepository(narrowedCfg, reg, cfg);
+        expect(updateRes.status).toBe("updated");
+        expect(listOriginRefs()).toEqual(["origin/main"]);
+      } finally {
+        fs.rmSync(syncTmp, { recursive: true, force: true });
+      }
     });
   });
 });

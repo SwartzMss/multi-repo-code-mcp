@@ -1,4 +1,5 @@
 import "dotenv/config";
+import path from "node:path";
 import { AuditLogger } from "./auth/audit.js";
 import { AuthService } from "./auth/authService.js";
 import { PermissionCache } from "./auth/permissionCache.js";
@@ -61,7 +62,9 @@ async function main(): Promise<void> {
   const zoekt = new ZoektSearchBackend(config.zoektUrl, registry);
   const local = new LocalSearchBackend(registry);
   const searchService = new SearchService(config.searchBackend, zoekt, local);
-  const audit = new AuditLogger();
+  const audit = new AuditLogger(undefined, 200, {
+    dbPath: path.join(config.graphsDir, "audit.sqlite"),
+  });
   const metrics = new MetricsRegistry();
   const rateLimiter = new UserRateLimiter(config.rateLimitRpm);
 
@@ -100,6 +103,7 @@ async function main(): Promise<void> {
       try {
         scipStore.close();
         callGraphStore.close();
+        audit.close();
       } catch {
         // ignore close errors during exit
       }

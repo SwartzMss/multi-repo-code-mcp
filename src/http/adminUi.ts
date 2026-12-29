@@ -1263,7 +1263,7 @@ export function renderAdminUiHtml(_requiresAdminToken = false): string {
         <div class="panel">
           <div class="panel-head">
             <div>
-              <h2 class="panel-title">已提供的 MCP 代码级工具清单（10 项）</h2>
+              <h2 class="panel-title">已提供的 MCP 代码级工具清单（9 项）</h2>
               <div class="panel-caption">接入后，AI Agent 将按您本人的仓库权限自动调用以下工具完成跨仓检索与调用链分析</div>
             </div>
           </div>
@@ -1290,8 +1290,8 @@ export function renderAdminUiHtml(_requiresAdminToken = false): string {
                 <div class="tool-doc-desc">直接从指定分支 Git 对象库输出压缩目录树（自动折叠 Java 单链包目录，跳过构建产物）。</div>
               </div>
               <div class="tool-doc-card">
-                <div class="tool-doc-head"><span class="tool-doc-name">get_file_outline</span><span class="meta-chip">L1 AST</span></div>
-                <div class="tool-doc-desc">快速提取单个 Java / C++ / TS 源文件中的类、结构体、接口与方法大纲，减少上下文消耗。</div>
+                <div class="tool-doc-head"><span class="tool-doc-name">get_file_symbols</span><span class="meta-chip">L1 AST</span></div>
+                <div class="tool-doc-desc">快速提取单个 Java / C++ / Proto / TS 源文件中的类、结构体、接口、方法与 C++ 配对头文件大纲。</div>
               </div>
               <div class="tool-doc-card">
                 <div class="tool-doc-head"><span class="tool-doc-name">find_symbol</span><span class="scip-chip-xs">SCIP L2 + 跨平台矩阵</span></div>
@@ -1302,12 +1302,8 @@ export function renderAdminUiHtml(_requiresAdminToken = false): string {
                 <div class="tool-doc-desc">查询任意函数/方法的上游调用者（callers）与下游被调链路（callees），支持按分支对比。</div>
               </div>
               <div class="tool-doc-card">
-                <div class="tool-doc-head"><span class="tool-doc-name">get_recent_commits</span><span class="meta-chip">Git 历史</span></div>
-                <div class="tool-doc-desc">查看指定仓库或单文件在某分支上的最近提交记录、作者与变更摘要。</div>
-              </div>
-              <div class="tool-doc-card">
-                <div class="tool-doc-head"><span class="tool-doc-name">get_git_blame</span><span class="meta-chip">行级溯源</span></div>
-                <div class="tool-doc-desc">查询关键代码片段的逐行作者与提交 SHA，辅助故障定位与变更追溯。</div>
+                <div class="tool-doc-head"><span class="tool-doc-name">git_log</span><span class="meta-chip">Git 历史</span></div>
+                <div class="tool-doc-desc">查看指定仓库或单文件在任意分支上的最近提交记录、作者、时间与变更摘要。</div>
               </div>
             </div>
           </div>

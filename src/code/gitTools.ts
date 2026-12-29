@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import { resolveSafeRepoPath } from "./fsGuard.js";
+import { sanitizeGitRelPath } from "./gitObjects.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -35,7 +35,7 @@ export async function getGitLog(
   ];
 
   if (relPath) {
-    const { normalizedRelPath } = resolveSafeRepoPath(repoRoot, relPath);
+    const normalizedRelPath = sanitizeGitRelPath(relPath);
     if (normalizedRelPath) {
       args.push("--", normalizedRelPath);
     }

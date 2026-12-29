@@ -98,19 +98,12 @@ function timingSafeMatch(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
-function verifyAdminSecret(
-  req: Request,
-  expected?: string,
-  options: { allowQueryToken?: boolean } = {}
-): boolean {
-  if (!expected) return true;
+function verifyWebhookSecret(req: Request, expected?: string): boolean {
+  if (!expected) return false;
   const provided =
-    (req.headers["x-admin-token"] as string | undefined) ??
     (req.headers["x-webhook-secret"] as string | undefined) ??
     (req.headers["x-gitlab-token"] as string | undefined) ??
-    (options.allowQueryToken && typeof req.query.token === "string"
-      ? req.query.token
-      : undefined);
+    (req.headers["x-admin-token"] as string | undefined);
   if (!provided) return false;
   return timingSafeMatch(provided, expected);
 }
@@ -984,10 +977,18 @@ export function createApp(deps: AppDependencies): Express {
     });
   });
 
-  // GitLab / GitHub webhook: invalidates permission cache & triggers multi-branch refresh
+  // GitLab / GitHub webhook: requires WEBHOOK_SECRET (when set) or Admin session; never open to anonymous callers
   app.post("/webhooks/git", async (req: Request, res: Response) => {
-    if (!verifyAdminSecret(req, deps.config.webhookSecret)) {
-      res.status(401).json({ error: "Invalid webhook secret" });
+    const hasValidWebhookSecret = verifyWebhookSecret(req, deps.config.webhookSecret);
+    const isAdminSession = resolveWebSession(req, deps.config).role === "admin";
+    if (!hasValidWebhookSecret && !isAdminSession) {
+      if (!deps.config.webhookSecret) {
+        res.status(403).json({
+          error: "Webhook 未配置 WEBHOOK_SECRET，已拒绝匿名触发（请在 .env 配置 WEBHOOK_SECRET 或以管理员身份调用）",
+        });
+      } else {
+        res.status(401).json({ error: "Invalid webhook secret" });
+      }
       return;
     }
 

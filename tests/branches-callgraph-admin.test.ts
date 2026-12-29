@@ -389,6 +389,25 @@ describe("Multi-branch support, call-graph refresh pipeline, and Admin Web Conso
     expect(relGraph.callees.map((c: any) => c.calleeName)).toContain("checkRiskV2");
     expect(relGraph.callers.map((c: any) => c.callerName)).toContain("ReleaseOnlyController.submit");
 
+    // 4b. Cross-branch git_log works for a file that ONLY exists on release/2.0 (not checked out on main)
+    const relLogRes = await callMcp(baseUrl, "alice-tok", {
+      jsonrpc: "2.0",
+      id: 71,
+      method: "tools/call",
+      params: {
+        name: "git_log",
+        arguments: {
+          repo: "trade/order-service",
+          branch: "release/2.0",
+          path: "src/main/java/com/acme/order/ReleaseOnlyController.java",
+        },
+      },
+    });
+    expect(relLogRes.json.result.isError).toBeUndefined();
+    const relLogData = JSON.parse(relLogRes.json.result.content[0].text);
+    expect(relLogData.branch).toBe("release/2.0");
+    expect(relLogData.commits.length).toBeGreaterThanOrEqual(1);
+
     // 5. ACL check: unauthorized user cannot query get_call_graph or list_branches
     const denyGraph = await callMcp(baseUrl, "restricted-tok", {
       jsonrpc: "2.0",

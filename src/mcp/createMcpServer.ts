@@ -247,11 +247,14 @@ export function createCodeMcpServer(deps: McpServerDeps): McpServer {
         let resolvedSha = meta.headSha;
         let gitRef: string | undefined;
 
-        if (branch && hasGitRepo(meta.absPath)) {
+        const isGit = hasGitRepo(meta.absPath);
+        if (branch && isGit) {
           const refInfo = await resolveGitRefAsync(meta.absPath, branch);
           resolvedBranch = refInfo.branchName;
           resolvedSha = refInfo.sha;
           gitRef = refInfo.ref;
+        } else if (isGit) {
+          gitRef = "HEAD";
         }
 
         // Validate path boundary before cache lookup

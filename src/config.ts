@@ -41,6 +41,7 @@ export interface AppConfig {
   publicBaseUrl?: string;
   syncIntervalMinutes: number;
   refreshIntervalMinutes: number;
+  gitFetchDepth: number;
 }
 
 const SAFE_REPO_ID_RE = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/;
@@ -142,6 +143,7 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       0,
       1440
     ),
+    gitFetchDepth: parseIntWithDefault(env.GIT_FETCH_DEPTH, 1, 1, 500),
   };
 }
 
