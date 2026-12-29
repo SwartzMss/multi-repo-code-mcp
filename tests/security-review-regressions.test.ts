@@ -333,6 +333,21 @@ describe("Code review security & edge-case regressions", () => {
       const autoAddJson = (await autoAddRes.json()) as any;
       expect(autoAddJson.repo.id).toBe("root/test");
       expect(autoAddJson.repo.provider).toBe("gitlab");
+
+      // Explicit trackedBranches does NOT forcibly include defaultBranch when user excludes it
+      const selectiveRes = await fetch(`${baseUrl}/admin/api/repos`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Admin-Token": "top-secret-admin" },
+        body: JSON.stringify({
+          remoteUrl: "http://localhost:8929/team/selective-scan",
+          defaultBranch: "main",
+          trackedBranches: ["release/2.0"],
+        }),
+      });
+      expect(selectiveRes.status).toBe(201);
+      const selectiveJson = (await selectiveRes.json()) as any;
+      expect(selectiveJson.repo.defaultBranch).toBe("main");
+      expect(selectiveJson.repo.trackedBranches).toEqual(["release/2.0"]);
     });
   });
 });

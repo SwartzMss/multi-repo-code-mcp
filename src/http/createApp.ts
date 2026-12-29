@@ -247,7 +247,7 @@ function normalizeRepoInput(
   const cleanedTracked = (parsed.trackedBranches ?? []).map((s) => s.trim()).filter(Boolean);
   const tracked =
     cleanedTracked.length > 0
-      ? [...new Set([...(defaultBranch ? [defaultBranch] : []), ...cleanedTracked])]
+      ? [...new Set(cleanedTracked)]
       : defaultBranch
         ? [defaultBranch]
         : [];
@@ -621,7 +621,10 @@ export function createApp(deps: AppDependencies): Express {
           repoCfg = {
             ...repoCfg,
             defaultBranch: detected.defaultBranch,
-            trackedBranches: [...new Set([detected.defaultBranch, ...(repoCfg.trackedBranches ?? [])])],
+            trackedBranches:
+              repoCfg.trackedBranches && repoCfg.trackedBranches.length > 0
+                ? repoCfg.trackedBranches
+                : [detected.defaultBranch],
           };
         }
       } catch {

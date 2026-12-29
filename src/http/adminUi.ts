@@ -1028,11 +1028,12 @@ export function renderAdminUiHtml(_requiresAdminToken = false): string {
           </div>
         </div>
         <div class="field full">
-          <label for="fDefaultBranch">默认分支（自动检测远端 HEAD，可下拉切换）</label>
-          <select id="fDefaultBranch" class="select mono"></select>
+          <label for="fDefaultBranch">默认分支（自动检测远端 HEAD，可随时手动修改或下拉选择）</label>
+          <input id="fDefaultBranch" class="input mono" list="defaultBranchOptions" placeholder="粘贴 Git URL 自动检测，或直接输入分支名" />
+          <datalist id="defaultBranchOptions"></datalist>
         </div>
         <div class="field full">
-          <label>追踪分支（下拉勾选并支持关键字过滤，支持添加通配规则如 release/*）</label>
+          <label>需要扫描的分支（可自由勾选/取消包括默认分支在内的任意分支，支持输入如 release/*）</label>
           <div class="multi-select" id="trackedPicker">
             <button type="button" class="multi-trigger" id="trackedTrigger">
               <div class="multi-chips" id="trackedChips"></div>
@@ -1044,7 +1045,7 @@ export function renderAdminUiHtml(_requiresAdminToken = false): string {
                 <div class="multi-quick-row">
                   <div style="display:flex;gap:6px;flex-wrap:wrap;">
                     <button type="button" class="btn-xs subtle" id="btnTrackedSelectFiltered">全选筛选结果</button>
-                    <button type="button" class="btn-xs subtle" id="btnTrackedOnlyDefault">仅选默认分支</button>
+                    <button type="button" class="btn-xs subtle" id="btnTrackedClearAll">清空已选</button>
                     <button type="button" class="btn-xs accent hidden" id="btnTrackedAddPattern">添加通配规则</button>
                   </div>
                   <button type="button" class="btn-xs subtle" id="btnTrackedClose">完成</button>
@@ -2313,47 +2314,38 @@ function setDetectStatus(text, kind = '') {
 }
 
 function renderBranchFormControls() {
-  const defSel = document.getElementById('fDefaultBranch');
+  const defInput = document.getElementById('fDefaultBranch');
+  const datalist = document.getElementById('defaultBranchOptions');
   const allBranches = [...new Set([branchForm.defaultBranch, ...branchForm.available].filter(Boolean))];
-  if (allBranches.length === 0) {
-    defSel.innerHTML = '<option value="">' + (branchForm.detecting ? '正在自动检测远端默认分支...' : '粘贴 Git URL 后自动检测默认分支...') + '</option>';
-    defSel.disabled = true;
-  } else {
-    defSel.disabled = false;
-    defSel.innerHTML = allBranches.map(b =>
-      '<option value="' + esc(b) + '"' + (b === branchForm.defaultBranch ? ' selected' : '') + '>' +
-        esc(b) + (b === branchForm.defaultBranch ? '（自动检测默认）' : '') +
-      '</option>'
-    ).join('');
+  datalist.innerHTML = allBranches.map(b => '<option value="' + esc(b) + '"></option>').join('');
+  if (document.activeElement !== defInput) {
+    defInput.value = branchForm.defaultBranch || '';
   }
 
-  // Ensure default branch is always included in tracked selection once detected
-  if (branchForm.defaultBranch) branchForm.selected.add(branchForm.defaultBranch);
-
-  // Render chips on trigger button
+  // Render chips on trigger button (default branch is optional and freely removable!)
   const selectedArr = [...branchForm.selected];
   const chipsEl = document.getElementById('trackedChips');
   if (selectedArr.length === 0) {
     chipsEl.innerHTML = '<span style="color:var(--text-muted);font-size:12px;">' +
-      (branchForm.detecting ? '正在检测远端分支列表...' : '粘贴 Git URL 后自动加载分支，也可展开添加规则') +
+      (branchForm.detecting ? '正在检测远端分支列表...' : '未指定扫描分支（留空则仅扫描默认分支，可点击展开自由勾选）') +
       '</span>';
   } else {
     chipsEl.innerHTML = selectedArr.map(b => {
       const isDef = b === branchForm.defaultBranch;
       return '<span class="branch-chip' + (isDef ? ' default-chip' : '') + '">' +
         '<span>' + esc(b) + (isDef ? ' · 默认' : '') + '</span>' +
-        (isDef ? '' : '<button type="button" class="chip-remove" data-remove-branch="' + esc(b) + '" aria-label="移除">×</button>') +
+        '<button type="button" class="chip-remove" data-remove-branch="' + esc(b) + '" aria-label="移除">×</button>' +
       '</span>';
     }).join('');
   }
 
   document.getElementById('trackedSummary').textContent = allBranches.length > 0
     ? ('已选 ' + selectedArr.length + ' / 共 ' + allBranches.length + ' 分支 ' + (branchForm.menuOpen ? '▴' : '▾'))
-    : ('待检测 ' + (branchForm.menuOpen ? '▴' : '▾'));
+    : ('已选 ' + selectedArr.length + ' ' + (branchForm.menuOpen ? '▴' : '▾'));
   document.getElementById('trackedTrigger').classList.toggle('open', branchForm.menuOpen);
   document.getElementById('trackedMenu').classList.toggle('hidden', !branchForm.menuOpen);
 
-  // Render filtered options list
+  // Render filtered options list (every branch including defaultBranch can be freely toggled)
   const q = (branchForm.filter || '').trim().toLowerCase();
   const optionsPool = [...new Set([...allBranches, ...selectedArr])];
   const filtered = optionsPool.filter(b => !q || b.toLowerCase().includes(q));
@@ -2368,7 +2360,7 @@ function renderBranchFormControls() {
   if (filtered.length === 0) {
     listEl.innerHTML = '<div class="multi-empty">' +
       (allBranches.length === 0
-        ? '尚未检测到分支，请先填写 Git Remote URL 并点击「检测分支」，或直接输入规则（如 release/*）回车添加'
+        ? '尚未检测到分支，请先填写 Git Remote URL 并点击「检测分支」，或直接输入分支/通配规则（如 release/*）回车添加'
         : '没有匹配的分支，可点击上方按钮添加为通配规则（如 release/*）') +
       '</div>';
   } else {
@@ -2376,7 +2368,7 @@ function renderBranchFormControls() {
       const checked = branchForm.selected.has(b);
       const isDef = b === branchForm.defaultBranch;
       return '<label class="multi-opt">' +
-        '<input type="checkbox" data-toggle-branch="' + esc(b) + '"' + (checked ? ' checked' : '') + (isDef ? ' disabled' : '') + ' />' +
+        '<input type="checkbox" data-toggle-branch="' + esc(b) + '"' + (checked ? ' checked' : '') + ' />' +
         '<span class="multi-opt-name">' + esc(b) + '</span>' +
         (isDef ? '<span class="pill-default">default</span>' : (b.includes('*') ? '<span class="pill-tracked">通配</span>' : '')) +
       '</label>';
@@ -2411,16 +2403,21 @@ async function detectBranches(silent = false) {
     branchForm.available = detectedList;
 
     if (!editingRepoId) {
-      branchForm.defaultBranch = res.defaultBranch || detectedList[0] || '';
-      branchForm.selected = new Set(branchForm.defaultBranch ? [branchForm.defaultBranch] : []);
+      if (!branchForm.defaultBranch) {
+        branchForm.defaultBranch = res.defaultBranch || detectedList[0] || '';
+      }
+      // Only pre-select detected default branch if user hasn't picked tracked branches yet
+      if (branchForm.selected.size === 0 && branchForm.defaultBranch) {
+        branchForm.selected = new Set([branchForm.defaultBranch]);
+      }
     } else {
       if (!branchForm.defaultBranch) branchForm.defaultBranch = res.defaultBranch || detectedList[0] || '';
     }
 
-    setDetectStatus('已检测到 ' + detectedList.length + ' 个分支，默认 ' + (res.defaultBranch || detectedList[0] || '-'), 'ok');
+    setDetectStatus('已检测到 ' + detectedList.length + ' 个分支，远端默认 ' + (res.defaultBranch || detectedList[0] || '-'), 'ok');
     renderBranchFormControls();
   } catch (err) {
-    setDetectStatus(silent ? '暂未连上远端，保存后刷新时会自动识别默认分支' : err.message, 'err');
+    setDetectStatus(silent ? '暂未连上远端，可手动填写默认分支或保存后自动识别' : err.message, 'err');
   } finally {
     branchForm.detecting = false;
     btn.textContent = '检测分支';
@@ -2477,11 +2474,11 @@ function openRepoModal(repoId = null) {
     : (initDef ? [initDef] : []);
   const initTracked = repo && repo.trackedBranches && repo.trackedBranches.length > 0
     ? repo.trackedBranches
-    : (initDef ? [initDef] : []);
+    : [];
 
   branchForm.available = [...new Set([initDef, ...initKnown].filter(Boolean))];
   branchForm.defaultBranch = initDef;
-  branchForm.selected = new Set([initDef, ...initTracked].filter(Boolean));
+  branchForm.selected = new Set(initTracked.filter(Boolean));
   branchForm.menuOpen = false;
   branchForm.filter = '';
   branchForm.lastDetectedUrl = '';
@@ -2516,7 +2513,7 @@ async function submitRepoForm() {
   setFormError('');
   const existing = editingRepoId ? (state.repos || []).find(r => r.id === editingRepoId) : null;
   const chosenDefault = document.getElementById('fDefaultBranch').value.trim() || branchForm.defaultBranch || undefined;
-  const trackedArr = [...new Set([chosenDefault, ...branchForm.selected].filter(Boolean))];
+  const trackedArr = [...new Set([...branchForm.selected].filter(Boolean))];
   const payload = {
     id: editingRepoId || undefined,
     remoteUrl: remoteUrl || undefined,
@@ -2580,9 +2577,8 @@ document.getElementById('btnCancelRepoModal').addEventListener('click', closeRep
 document.getElementById('btnSubmitRepo').addEventListener('click', submitRepoForm);
 document.getElementById('fRemoteUrl').addEventListener('input', previewRepoIdentity);
 document.getElementById('btnDetectBranches').addEventListener('click', () => detectBranches(false));
-document.getElementById('fDefaultBranch').addEventListener('change', (ev) => {
-  branchForm.defaultBranch = ev.target.value;
-  branchForm.selected.add(branchForm.defaultBranch);
+document.getElementById('fDefaultBranch').addEventListener('input', (ev) => {
+  branchForm.defaultBranch = ev.target.value.trim();
   renderBranchFormControls();
 });
 document.getElementById('trackedTrigger').addEventListener('click', (ev) => {
@@ -2590,7 +2586,7 @@ document.getElementById('trackedTrigger').addEventListener('click', (ev) => {
   if (rem) {
     ev.stopPropagation();
     const br = rem.dataset.removeBranch;
-    if (br && br !== branchForm.defaultBranch) {
+    if (br) {
       branchForm.selected.delete(br);
       renderBranchFormControls();
     }
@@ -2634,15 +2630,15 @@ document.getElementById('btnTrackedSelectFiltered').addEventListener('click', ()
   branchForm.available.filter(b => !q || b.toLowerCase().includes(q)).forEach(b => branchForm.selected.add(b));
   renderBranchFormControls();
 });
-document.getElementById('btnTrackedOnlyDefault').addEventListener('click', () => {
-  branchForm.selected = new Set(branchForm.defaultBranch ? [branchForm.defaultBranch] : []);
+document.getElementById('btnTrackedClearAll').addEventListener('click', () => {
+  branchForm.selected = new Set();
   renderBranchFormControls();
 });
 document.getElementById('trackedOptionsList').addEventListener('change', (ev) => {
   const cb = ev.target.closest('input[data-toggle-branch]');
   if (!cb) return;
   const br = cb.dataset.toggleBranch;
-  if (!br || br === branchForm.defaultBranch) return;
+  if (!br) return;
   if (cb.checked) branchForm.selected.add(br);
   else branchForm.selected.delete(br);
   renderBranchFormControls();

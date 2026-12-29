@@ -296,8 +296,8 @@ export class RefreshManager extends EventEmitter {
             if (r.id !== repo.id) return r;
             const nextDefault = needBranchUpdate && detectedBranch ? detectedBranch : r.defaultBranch;
             const nextTracked =
-              needBranchUpdate && detectedBranch
-                ? [...new Set([detectedBranch, ...(r.trackedBranches ?? [])])]
+              needBranchUpdate && detectedBranch && (!r.trackedBranches || r.trackedBranches.length === 0)
+                ? [detectedBranch]
                 : r.trackedBranches;
             return {
               ...r,

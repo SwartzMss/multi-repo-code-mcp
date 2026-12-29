@@ -131,7 +131,7 @@ export function loadRepoConfigs(configPath: string): RepoConfig[] {
     const cleanedTracked = (r.trackedBranches ?? []).map((b) => b.trim()).filter(Boolean);
     const trackedBranches =
       cleanedTracked.length > 0
-        ? [...new Set([...(defaultBranch ? [defaultBranch] : []), ...cleanedTracked])]
+        ? [...new Set(cleanedTracked)]
         : defaultBranch
           ? [defaultBranch]
           : [];

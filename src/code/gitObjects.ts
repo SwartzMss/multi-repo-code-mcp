@@ -296,10 +296,10 @@ function filterTrackedBranchInfos(
 ): GitBranchInfo[] {
   if (allBranches.length === 0) return [];
 
-  const patterns =
-    trackedPatterns && trackedPatterns.length > 0
-      ? [...new Set([defaultBranch, ...trackedPatterns])]
-      : [defaultBranch];
+  // Respect user-selected trackedBranches strictly (defaultBranch is NOT forced to be scanned
+  // when the user explicitly chooses specific branches to track).
+  const cleaned = (trackedPatterns ?? []).map((p) => p.trim()).filter(Boolean);
+  const patterns = cleaned.length > 0 ? [...new Set(cleaned)] : [defaultBranch];
 
   const regexes = patterns.map((pat) => {
     const escaped = pat
@@ -310,7 +310,7 @@ function filterTrackedBranchInfos(
   });
 
   const matched = allBranches.filter((b) => regexes.some((re) => re.test(b.name)));
-  if (matched.length === 0) {
+  if (matched.length === 0 && cleaned.length === 0) {
     return [allBranches[0]];
   }
   return matched;
