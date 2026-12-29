@@ -115,34 +115,13 @@
         <div class="topbar-actions">
           <!-- Guest Actions -->
           <div id="guestTopActions" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <button type="button" class="btn" id="btnQuickConnect">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path>
-                <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path>
-              </svg>
-              <span>快速接入 MCP</span>
-            </button>
-            <button type="button" class="btn btn-primary" id="btnTopLogin">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"></path>
-              </svg>
-              <span>管理员登录</span>
-            </button>
+            <button type="button" class="btn" id="btnQuickConnect">快速接入 MCP</button>
+            <button type="button" class="btn btn-primary" id="btnTopLogin">管理员登录</button>
           </div>
           <!-- Admin Actions -->
           <div id="adminTopActions" class="hidden" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <button type="button" class="btn" id="btnRefreshAll">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path>
-              </svg>
-              <span>全部刷新</span>
-            </button>
-            <button type="button" class="btn btn-primary" id="btnAddRepo">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M12 5v14"></path><path d="M5 12h14"></path>
-              </svg>
-              <span>手动录入仓库</span>
-            </button>
+            <button type="button" class="btn" id="btnRefreshAll">全部刷新</button>
+            <button type="button" class="btn btn-primary" id="btnAddRepo">手动录入仓库</button>
             <button type="button" class="btn" id="btnTopLogout">退出管理</button>
           </div>
         </div>
@@ -555,7 +534,7 @@
               <h2 class="panel-title">远端 Linux 编译机节点（SSH / SFTP）</h2>
               <div class="panel-caption">配置 QNX / Android / T-Box 编译服务器，凭据使用 AES-256 加密存储，支持一键环境体检</div>
             </div>
-            <button type="button" class="btn btn-primary" id="btnAddRemoteNode">+ 新增编译机</button>
+            <button type="button" class="btn btn-primary" id="btnAddRemoteNode">新增编译机</button>
           </div>
           <div class="panel-body">
             <div id="remoteNodesGrid" class="remote-nodes-grid"></div>
@@ -568,7 +547,7 @@
               <h2 class="panel-title">仓库 SCIP L2 远程构建绑定</h2>
               <div class="panel-caption">绑定仓库、编译机与 compile_commands.json 路径；点击触发后自动推送脚本、生成 .scip 并经 SFTP 拉回入库</div>
             </div>
-            <button type="button" class="btn" id="btnAddScipBinding">+ 绑定仓库构建任务</button>
+            <button type="button" class="btn" id="btnAddScipBinding">绑定仓库构建任务</button>
           </div>
           <div class="table-wrap">
             <table>

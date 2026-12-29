@@ -65,7 +65,7 @@ function renderRemoteNodesList() {
   if (nodes.length === 0) {
     wrap.innerHTML =
       '<div class="empty-inset" style="grid-column:1 / -1;">' +
-        '尚未配置远端 Linux 编译机。点击右上角「+ 新增编译机」接入 QNX / Android / T-Box 编译服务器，即可在网页一键触发 SCIP L2 索引并自动回传。' +
+        '尚未配置远端 Linux 编译机。点击右上角「新增编译机」接入 QNX / Android / T-Box 编译服务器，即可在网页一键触发 SCIP L2 索引并自动回传。' +
       '</div>';
     return;
   }
@@ -128,7 +128,7 @@ function renderRemoteBindingsList() {
     tbody.innerHTML = '<tr><td colspan="4" class="empty-cell">' +
       ((remoteState.nodes || []).length === 0
         ? '请先在上方新增一台远端编译机，然后再绑定仓库与 compile_commands.json 路径'
-        : '暂无仓库 SCIP 构建绑定，点击右上角「+ 绑定仓库构建任务」开始配置') +
+        : '暂无仓库 SCIP 构建绑定，点击右上角「绑定仓库构建任务」开始配置') +
     '</td></tr>';
     return;
   }

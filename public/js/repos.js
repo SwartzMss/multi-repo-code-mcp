@@ -18,7 +18,7 @@ function renderRepos() {
   if (list.length === 0) {
     tbody.innerHTML = '<tr><td colspan="4" class="empty-cell">' +
       (totalCount === 0
-        ? (isAdmin() ? '暂无仓库，点击右上角「+ 手动录入仓库」开始配置' : '暂无已录入仓库，请联系管理员登录配置')
+        ? (isAdmin() ? '暂无仓库，点击右上角「手动录入仓库」开始配置' : '暂无已录入仓库，请联系管理员登录配置')
         : '当前筛选条件下无匹配仓库') +
       '</td></tr>';
     return;

@@ -33,7 +33,7 @@ function renderOverviewCharts() {
   if (repos.length === 0) {
     barsEl.innerHTML = '<div class="empty-inset">' +
       (isAdmin()
-        ? '暂无已录入仓库，点击右上角「+ 手动录入仓库」开始构建代码知识库'
+        ? '暂无已录入仓库，点击右上角「手动录入仓库」开始构建代码知识库'
         : '暂无已录入仓库，请联系管理员登录后台录入代码仓库') +
     '</div>';
   } else {
