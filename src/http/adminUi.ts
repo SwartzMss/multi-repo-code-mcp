@@ -783,7 +783,7 @@ export function renderAdminUiHtml(_requiresAdminToken = false): string {
             <div class="panel-head">
               <div>
                 <h2 class="panel-title">索引覆盖率与健康分布</h2>
-                <div class="panel-caption">多分支知识覆盖度与仓库同步状态实时统计</div>
+                <div class="panel-caption">已追踪分支覆盖度与仓库同步状态实时统计</div>
               </div>
             </div>
             <div id="chartDonuts" class="panel-body"></div>
@@ -1363,11 +1363,15 @@ function renderOverviewCharts() {
     }).join('') + '</div>';
   }
 
-  // 2. Coverage & Health Donuts
-  const discovered = Math.max(s.totalDiscoveredBranches || 0, s.totalIndexedBranches || 0);
-  const indexed = s.totalIndexedBranches || 0;
-  const unindexed = Math.max(0, discovered - indexed);
-  const covPct = discovered > 0 ? Math.round((indexed / discovered) * 100) + '%' : '0%';
+  // 2. Coverage & Health Donuts (only count tracked/checked branches; ignore untracked remote branches)
+  const trackedTotal = typeof s.totalTrackedBranches === 'number'
+    ? s.totalTrackedBranches
+    : (s.totalIndexedBranches || 0);
+  const indexed = typeof s.totalTrackedIndexedBranches === 'number'
+    ? s.totalTrackedIndexedBranches
+    : Math.min(s.totalIndexedBranches || 0, trackedTotal);
+  const unindexed = Math.max(0, trackedTotal - indexed);
+  const covPct = trackedTotal > 0 ? Math.round((indexed / trackedTotal) * 100) + '%' : '0%';
 
   const statusCounts = { completed: 0, active: 0, failed: 0, idle: 0 };
   repos.forEach(r => { statusCounts[classifyRepoStatus(r)] += 1; });
@@ -1512,9 +1516,13 @@ function renderRepos() {
     const trackedPreview = (r.trackedBranches || []).slice(0, 3).join(', ') +
       ((r.trackedBranches || []).length > 3 ? ' ...' : '');
     const hasGraph = (r.indexedBranches || []).length > 0;
+    const trackedCount = typeof r.trackedBranchCount === 'number' ? r.trackedBranchCount : r.branchCount;
+    const trackedIndexedCount = typeof r.trackedIndexedCount === 'number' ? r.trackedIndexedCount : (r.indexedBranches || []).length;
+    const indexedByBranch = new Map((r.indexedBranches || []).map(x => [x.branch, x]));
+    const visibleBranches = (r.branches || []).filter(b => b.isTracked || indexedByBranch.has(b.name));
 
-    const branchRows = (r.branches || []).map(b => {
-      const idx = (r.indexedBranches || []).find(x => x.branch === b.name);
+    const branchRows = visibleBranches.map(b => {
+      const idx = indexedByBranch.get(b.name);
       const isIndexingThis = statusKind === 'active' && job && job.currentBranch === b.name;
       return '<tr>' +
         '<td>' +
@@ -1563,7 +1571,7 @@ function renderRepos() {
       '</td>' +
       '<td>' +
         '<button type="button" class="branch-toggle tabular" data-action="toggle" data-repo-id="' + esc(r.id) + '">' +
-          '<span>' + r.branchCount + ' 个分支 (已索引 ' + (r.indexedBranches || []).length + ')</span>' +
+          '<span>' + trackedCount + ' 个追踪分支 (已索引 ' + trackedIndexedCount + ')</span>' +
           '<span style="color:var(--text-muted);font-size:10px;">' + (isExpanded ? '▲' : '▼') + '</span>' +
         '</button>' +
         (trackedPreview ? '<div class="branch-preview">' + esc(trackedPreview) + '</div>' : '') +

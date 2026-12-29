@@ -346,9 +346,14 @@ export function createApp(deps: AppDependencies): Express {
         const trackedSet = new Set(
           meta.exists
             ? trackedList.map((b) => b.name)
-            : (meta.trackedBranches ?? [meta.defaultBranch ?? "main"])
+            : meta.trackedBranches && meta.trackedBranches.length > 0
+              ? meta.trackedBranches
+              : [meta.defaultBranch ?? "main"]
         );
         const indexedBranches = deps.callGraphStore?.getRepoBranchSummaries(cfg.id) ?? [];
+        const indexedBranchSet = new Set(indexedBranches.map((b) => b.branch));
+        const trackedBranchCount = trackedSet.size;
+        const trackedIndexedCount = [...trackedSet].filter((name) => indexedBranchSet.has(name)).length;
         const totalSymbols = indexedBranches.reduce((sum, b) => sum + (b.symbolCount || 0), 0);
         const totalCallEdges = indexedBranches.reduce((sum, b) => sum + (b.callEdgeCount || 0), 0);
 
@@ -359,6 +364,8 @@ export function createApp(deps: AppDependencies): Express {
           hasScipIndex: deps.scipStore?.hasIndex(cfg.id) ?? false,
           scipVariants: deps.scipStore?.listRepoVariants(cfg.id) ?? [],
           branchCount: Math.max(gitBranches.length, indexedBranches.length),
+          trackedBranchCount,
+          trackedIndexedCount,
           totalSymbols,
           totalCallEdges,
           branches: gitBranches.map((b) => ({
@@ -381,11 +388,15 @@ export function createApp(deps: AppDependencies): Express {
     const metricSnap = metrics.getSnapshot();
     const cacheStats = deps.contentCache?.getStats() ?? { entries: 0, bytes: 0, hits: 0, misses: 0 };
     const totalDiscoveredBranches = repos.reduce((sum, r) => sum + (r.branchCount || 0), 0);
+    const totalTrackedBranches = repos.reduce((sum, r) => sum + (r.trackedBranchCount || 0), 0);
+    const totalTrackedIndexedBranches = repos.reduce((sum, r) => sum + (r.trackedIndexedCount || 0), 0);
 
     res.json({
       summary: {
         totalRepos: repos.length,
         totalDiscoveredBranches,
+        totalTrackedBranches,
+        totalTrackedIndexedBranches,
         totalIndexedBranches: totals.totalBranches,
         totalSymbols: totals.totalSymbols,
         totalCallEdges: totals.totalCallEdges,

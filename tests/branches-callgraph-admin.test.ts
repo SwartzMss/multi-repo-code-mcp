@@ -435,4 +435,27 @@ describe("Multi-branch support, call-graph refresh pipeline, and Admin Web Conso
     });
     expect(delRes.status).toBe(200);
   });
+
+  it("ignores untracked branches when computing tracked branch coverage", async () => {
+    const javaRepoDir = path.join(reposDir, "trade", "order-service");
+    git(javaRepoDir, ["branch", "feature/untracked-wip", "main"]);
+
+    // Refresh refreshes cached git branch snapshot while still only scanning tracked branches
+    const refRes = await fetch(`${baseUrl}/admin/api/refresh?wait=true`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ repoId: "trade/order-service", force: false }),
+    });
+    expect(refRes.status).toBe(200);
+
+    const overviewRes = await fetch(`${baseUrl}/admin/api/overview`);
+    expect(overviewRes.status).toBe(200);
+    const overview = (await overviewRes.json()) as any;
+    expect(overview.repos[0].branchCount).toBe(3);
+    expect(overview.repos[0].trackedBranchCount).toBe(2);
+    expect(overview.repos[0].trackedIndexedCount).toBe(2);
+    expect(overview.summary.totalDiscoveredBranches).toBe(3);
+    expect(overview.summary.totalTrackedBranches).toBe(2);
+    expect(overview.summary.totalTrackedIndexedBranches).toBe(2);
+  });
 });
