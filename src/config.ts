@@ -18,6 +18,7 @@ export interface AppConfig {
   scipDir: string;
   graphsDir: string;
   reposConfigPath: string;
+  remoteNodesConfigPath: string;
   searchBackend: "zoekt" | "ripgrep" | "auto";
   zoektUrl: string;
   authProviders: Array<"gitlab" | "github" | "static">;
@@ -112,6 +113,9 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     graphsDir: path.resolve(env.GRAPHS_DIR?.trim() || path.join(cwd, "data", "graphs")),
     reposConfigPath: path.resolve(
       env.REPOS_CONFIG_PATH?.trim() || path.join(cwd, "config", "repos.json")
+    ),
+    remoteNodesConfigPath: path.resolve(
+      env.REMOTE_NODES_CONFIG_PATH?.trim() || path.join(cwd, "config", "remote-nodes.json")
     ),
     searchBackend,
     zoektUrl: (env.ZOEKT_URL?.trim() || "http://127.0.0.1:6070").replace(/\/+$/, ""),

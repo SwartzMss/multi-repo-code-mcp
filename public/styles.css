@@ -763,3 +763,30 @@ tr.subtable-row > td { padding: 12px 20px; border-bottom: 1px solid var(--border
   background: var(--primary-soft); border: 1px solid var(--primary-border);
   color: var(--primary); display: flex; align-items: center; justify-content: center; flex-shrink: 0;
 }
+
+/* Remote Linux Build Nodes & SCIP Job Panel */
+.remote-nodes-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px;
+}
+@media (max-width: 980px) { .remote-nodes-grid { grid-template-columns: 1fr; } }
+.remote-node-card {
+  padding: 14px 16px; border-radius: var(--radius-sm);
+  background: var(--surface-low); border: 1px solid var(--border);
+  display: flex; flex-direction: column; gap: 10px;
+}
+.remote-node-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+}
+.remote-node-name { font-family: var(--font-mono); font-size: 13.5px; font-weight: 700; color: var(--text); }
+.remote-node-meta {
+  font-size: 11.5px; color: var(--text-secondary); line-height: 18px;
+  display: flex; flex-direction: column; gap: 2px; word-break: break-all;
+}
+.probe-strip {
+  padding: 8px 10px; border-radius: var(--radius-xs); font-size: 11.5px; line-height: 17px;
+  border: 1px solid var(--border); background: var(--surface-card);
+}
+.probe-strip.ok { background: var(--success-bg); border-color: var(--success-border); color: var(--success); }
+.probe-strip.warn { background: var(--warning-bg); border-color: var(--warning-border); color: var(--warning); }
+.probe-strip.err { background: var(--error-bg); border-color: var(--error-border); color: var(--error); }
+.probe-strip.info { background: var(--primary-soft); border-color: var(--primary-border); color: var(--primary); }

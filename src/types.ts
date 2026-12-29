@@ -156,3 +156,100 @@ export interface AuditEntry {
   resultCount?: number;
   detail?: Record<string, unknown>;
 }
+
+export interface RemoteBuildNode {
+  id: string;
+  name: string;
+  platform: string; // e.g. "qnx", "android", "tbox", "linux"
+  host: string;
+  port: number;
+  username: string;
+  authType: "key" | "password";
+  /** Local SSH private key file path on MCP server (e.g. ~/.ssh/id_ed25519) */
+  privateKeyPath?: string;
+  /** AES-256-GCM encrypted password or private key PEM (never returned via API) */
+  encryptedSecret?: string;
+  /** Optional AES-256-GCM encrypted key passphrase */
+  encryptedPassphrase?: string;
+  /** Path to scip-clang binary on the remote Linux build machine */
+  scipClangPath: string;
+  /** Node.js binary on the remote machine (default: "node") */
+  nodePath?: string;
+  /** Remote temporary working directory (default: "/tmp/code-mcp-scip") */
+  workDir?: string;
+  /** Optional default QNX_TARGET / sysroot on this build machine */
+  defaultSysroot?: string;
+  /** Optional default target triple (e.g. "aarch64-unknown-nto-8.0.0") */
+  defaultTarget?: string;
+  description?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RemoteBuildNodePublic {
+  id: string;
+  name: string;
+  platform: string;
+  host: string;
+  port: number;
+  username: string;
+  authType: "key" | "password";
+  privateKeyPath?: string;
+  hasSecret: boolean;
+  hasPassphrase: boolean;
+  scipClangPath: string;
+  nodePath: string;
+  workDir: string;
+  defaultSysroot?: string;
+  defaultTarget?: string;
+  description?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RemoteScipBinding {
+  id: string;
+  repoId: string;
+  nodeId: string;
+  branch: string;
+  variant: string; // e.g. "qnx", "android", "tbox"
+  remoteProjectRoot: string;
+  remoteCompdbPath: string;
+  targetTriple?: string;
+  sysroot?: string;
+  extraArgs?: string[];
+  jobs?: number;
+  sample?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type RemoteScipJobState =
+  | "queued"
+  | "connecting"
+  | "uploading_script"
+  | "indexing"
+  | "downloading_scip"
+  | "importing"
+  | "completed"
+  | "failed";
+
+export interface RemoteScipJob {
+  jobId: string;
+  bindingId?: string;
+  repoId: string;
+  branch: string;
+  variant: string;
+  nodeId: string;
+  nodeName: string;
+  state: RemoteScipJobState;
+  percent: number;
+  currentStep: string;
+  startedAt: string;
+  finishedAt?: string;
+  commitSha?: string;
+  symbolCount?: number;
+  occurrenceCount?: number;
+  error?: string;
+  logs: string[];
+}

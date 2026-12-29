@@ -60,6 +60,16 @@
           <div class="nav-divider"></div>
           <div class="nav-section-label">系统管理</div>
           <nav class="nav" aria-label="管理员导航">
+            <button type="button" class="nav-item" data-view="remote">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect width="20" height="8" x="2" y="2" rx="2" ry="2"></rect>
+                <rect width="20" height="8" x="2" y="14" rx="2" ry="2"></rect>
+                <line x1="6" x2="6.01" y1="6" y2="6"></line>
+                <line x1="6" x2="6.01" y1="18" y2="18"></line>
+              </svg>
+              <span>远端编译机</span>
+              <span id="navRemoteCount" class="nav-count">0</span>
+            </button>
             <button type="button" class="nav-item" data-view="audit">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"></path>
@@ -536,7 +546,205 @@
           </div>
         </div>
       </section>
+
+      <!-- ===================== VIEW 6: 远端编译机与远程 SCIP 索引（管理员） ===================== -->
+      <section id="view-remote" class="view-pane hidden">
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-title">远端 Linux 编译机节点（SSH / SFTP）</h2>
+              <div class="panel-caption">配置 QNX / Android / T-Box 编译服务器，凭据使用 AES-256 加密存储，支持一键环境体检</div>
+            </div>
+            <button type="button" class="btn btn-primary" id="btnAddRemoteNode">+ 新增编译机</button>
+          </div>
+          <div class="panel-body">
+            <div id="remoteNodesGrid" class="remote-nodes-grid"></div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-title">仓库 SCIP L2 远程构建绑定</h2>
+              <div class="panel-caption">绑定仓库、编译机与 compile_commands.json 路径；点击触发后自动推送脚本、生成 .scip 并经 SFTP 拉回入库</div>
+            </div>
+            <button type="button" class="btn" id="btnAddScipBinding">+ 绑定仓库构建任务</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">仓库 / 分支 / 平台</th>
+                  <th scope="col">远端编译机</th>
+                  <th scope="col">远端源码根与 compile_commands.json</th>
+                  <th scope="col" style="text-align:right;">操作</th>
+                </tr>
+              </thead>
+              <tbody id="scipBindingsTbody">
+                <tr><td colspan="4" class="empty-cell">加载中...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-title">远程 SCIP 索引任务与实时进度</h2>
+              <div class="panel-caption">SSH 实时流式日志推送，入库后知识图谱与 MCP find_symbol / get_call_graph 立即生效</div>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">目标仓库 / 编译机</th>
+                  <th scope="col" class="prog-col">执行进度</th>
+                  <th scope="col">入库结果</th>
+                  <th scope="col" style="text-align:right;">操作</th>
+                </tr>
+              </thead>
+              <tbody id="scipJobsTbody">
+                <tr><td colspan="4" class="empty-cell">暂无远程索引任务</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
     </main>
+  </div>
+
+  <!-- Remote Build Node Modal -->
+  <div class="modal-backdrop" id="remoteNodeModal">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="remoteNodeModalTitle">
+      <div class="modal-head">
+        <h2 id="remoteNodeModalTitle" class="modal-title">新增远端 Linux 编译机</h2>
+        <button type="button" class="btn-xs subtle" id="btnCloseRemoteNodeModal">关闭</button>
+      </div>
+      <div id="remoteNodeFormError" class="form-error hidden"></div>
+      <div class="form-grid">
+        <div class="field">
+          <label for="rnName">编译机名称 *</label>
+          <input id="rnName" class="input mono" placeholder="如 qnx-build-01" />
+        </div>
+        <div class="field">
+          <label for="rnPlatform">默认平台标签 *</label>
+          <input id="rnPlatform" class="input mono" value="qnx" placeholder="qnx / android / tbox / linux" />
+        </div>
+        <div class="field">
+          <label for="rnHost">SSH 主机 IP / 域名 *</label>
+          <input id="rnHost" class="input mono" placeholder="例如 10.10.20.30" />
+        </div>
+        <div class="field">
+          <label for="rnPort">SSH 端口</label>
+          <input id="rnPort" class="input mono" type="number" value="22" />
+        </div>
+        <div class="field">
+          <label for="rnUsername">SSH 用户名 *</label>
+          <input id="rnUsername" class="input mono" placeholder="例如 dev 或 dangfan" />
+        </div>
+        <div class="field">
+          <label for="rnAuthType">认证方式</label>
+          <select id="rnAuthType" class="select">
+            <option value="password">SSH 密码</option>
+            <option value="key">SSH 私钥</option>
+          </select>
+        </div>
+        <div class="field full" id="rnKeyPathWrap">
+          <label for="rnKeyPath">本机私钥文件路径（如 ~/.ssh/id_ed25519）</label>
+          <input id="rnKeyPath" class="input mono" placeholder="~/.ssh/id_rsa" />
+        </div>
+        <div class="field full">
+          <label id="rnSecretLabel" for="rnSecret">SSH 登录密码（AES-256 加密存储）</label>
+          <input id="rnSecret" class="input mono" type="password" autocomplete="new-password" placeholder="输入密码或粘贴私钥内容（编辑留空保留原凭据）" />
+        </div>
+        <div class="field full" id="rnPassphraseWrap">
+          <label for="rnPassphrase">可选：私钥密码短语（Passphrase）</label>
+          <input id="rnPassphrase" class="input mono" type="password" placeholder="若私钥未设口令可留空" />
+        </div>
+        <div class="field full">
+          <label for="rnScipClangPath">远端 scip-clang 可执行文件路径 *</label>
+          <input id="rnScipClangPath" class="input mono" placeholder="/opt/tools/scip-clang-x86_64-linux" />
+        </div>
+        <div class="field">
+          <label for="rnNodePath">远端 Node 路径</label>
+          <input id="rnNodePath" class="input mono" value="node" placeholder="node 或 /usr/local/bin/node" />
+        </div>
+        <div class="field">
+          <label for="rnWorkDir">远端临时工作目录</label>
+          <input id="rnWorkDir" class="input mono" value="/tmp/code-mcp-scip" />
+        </div>
+        <div class="field">
+          <label for="rnDefaultTarget">可选：默认 Target Triple</label>
+          <input id="rnDefaultTarget" class="input mono" placeholder="如 aarch64-unknown-nto-8.0.0（留空自动推断）" />
+        </div>
+        <div class="field">
+          <label for="rnDefaultSysroot">可选：默认 QNX_TARGET / Sysroot</label>
+          <input id="rnDefaultSysroot" class="input mono" placeholder="如 /opt/qnx800/target/qnx" />
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn" id="btnCancelRemoteNodeModal">取消</button>
+        <button type="button" class="btn btn-primary" id="btnSubmitRemoteNode">保存编译机</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- SCIP Binding Modal -->
+  <div class="modal-backdrop" id="scipBindingModal">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="scipBindingModalTitle">
+      <div class="modal-head">
+        <h2 id="scipBindingModalTitle" class="modal-title">绑定仓库 SCIP 远程构建任务</h2>
+        <button type="button" class="btn-xs subtle" id="btnCloseScipBindingModal">关闭</button>
+      </div>
+      <div id="scipBindingFormError" class="form-error hidden"></div>
+      <div class="form-grid">
+        <div class="field">
+          <label for="sbRepoId">目标仓库 *</label>
+          <select id="sbRepoId" class="select mono"></select>
+        </div>
+        <div class="field">
+          <label for="sbBranch">目标分支 *</label>
+          <input id="sbBranch" class="input mono" placeholder="如 develop_p35" />
+        </div>
+        <div class="field">
+          <label for="sbNodeId">远端编译机 *</label>
+          <select id="sbNodeId" class="select mono"></select>
+        </div>
+        <div class="field">
+          <label for="sbVariant">平台变体（variant）*</label>
+          <input id="sbVariant" class="input mono" placeholder="qnx / android / tbox" />
+        </div>
+        <div class="field full">
+          <label for="sbProjectRoot">远端代码仓库根目录 *</label>
+          <input id="sbProjectRoot" class="input mono" placeholder="如 /home/dev/work/lpCanEngine" />
+        </div>
+        <div class="field full">
+          <label for="sbCompdbPath">远端 compile_commands.json 路径 *</label>
+          <input id="sbCompdbPath" class="input mono" placeholder="如 /home/dev/work/lpCanEngine/build/compile_commands.json" />
+        </div>
+        <div class="field">
+          <label for="sbTarget">可选：覆盖 Target Triple</label>
+          <input id="sbTarget" class="input mono" placeholder="留空自动推断或用编译机默认" />
+        </div>
+        <div class="field">
+          <label for="sbSysroot">可选：覆盖 Sysroot</label>
+          <input id="sbSysroot" class="input mono" placeholder="留空自动探测或用编译机默认" />
+        </div>
+        <div class="field">
+          <label for="sbJobs">可选：并发线程数 (--jobs)</label>
+          <input id="sbJobs" class="input mono" type="number" placeholder="默认自动" />
+        </div>
+        <div class="field">
+          <label for="sbExtraArgs">可选：额外 Clang 参数（逗号分隔）</label>
+          <input id="sbExtraArgs" class="input mono" placeholder="如 -U__linux__, -DDEBUG" />
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn" id="btnCancelScipBindingModal">取消</button>
+        <button type="button" class="btn btn-primary" id="btnSubmitScipBinding">保存任务绑定</button>
+      </div>
+    </div>
   </div>
 
   <!-- Admin Login Modal (HttpOnly Session Cookie) -->
@@ -678,6 +886,7 @@
   <script src="/assets/js/graph.js"></script>
   <script src="/assets/js/connect.js"></script>
   <script src="/assets/js/audit.js"></script>
+  <script src="/assets/js/remote.js"></script>
   <script src="/assets/js/main.js"></script>
 </body>
 </html>

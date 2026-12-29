@@ -1,0 +1,314 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import type {
+  RemoteBuildNode,
+  RemoteBuildNodePublic,
+  RemoteScipBinding,
+} from "../types.js";
+
+const ENC_PREFIX = "enc:v1:";
+
+interface PersistedRemoteData {
+  nodes: RemoteBuildNode[];
+  bindings: RemoteScipBinding[];
+}
+
+export interface UpsertNodeInput {
+  id?: string;
+  name: string;
+  platform: string;
+  host: string;
+  port?: number;
+  username: string;
+  authType: "key" | "password";
+  privateKeyPath?: string;
+  /** Plaintext SSH password or inline PEM private key (encrypted before writing to disk) */
+  secret?: string;
+  /** Optional plaintext passphrase for encrypted private keys */
+  passphrase?: string;
+  scipClangPath: string;
+  nodePath?: string;
+  workDir?: string;
+  defaultSysroot?: string;
+  defaultTarget?: string;
+  description?: string;
+}
+
+export interface UpsertBindingInput {
+  id?: string;
+  repoId: string;
+  nodeId: string;
+  branch: string;
+  variant: string;
+  remoteProjectRoot: string;
+  remoteCompdbPath: string;
+  targetTriple?: string;
+  sysroot?: string;
+  extraArgs?: string[];
+  jobs?: number;
+  sample?: number;
+}
+
+function deriveAesKey(seed: string): Buffer {
+  return crypto.createHash("sha256").update(`${seed}:remote-node-aes256-v1`).digest();
+}
+
+export function encryptNodeSecret(plaintext: string, seed: string): string {
+  const key = deriveAesKey(seed);
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  const encrypted = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${ENC_PREFIX}${iv.toString("base64")}:${tag.toString("base64")}:${encrypted.toString("base64")}`;
+}
+
+export function decryptNodeSecret(encoded: string, seed: string): string {
+  if (!encoded.startsWith(ENC_PREFIX)) {
+    return encoded;
+  }
+  const rest = encoded.slice(ENC_PREFIX.length);
+  const parts = rest.split(":");
+  if (parts.length !== 3) {
+    throw new Error("Malformed encrypted remote node credential");
+  }
+  const [ivB64, tagB64, dataB64] = parts;
+  const key = deriveAesKey(seed);
+  const decipher = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(ivB64, "base64"));
+  decipher.setAuthTag(Buffer.from(tagB64, "base64"));
+  const decrypted = Buffer.concat([
+    decipher.update(Buffer.from(dataB64, "base64")),
+    decipher.final(),
+  ]);
+  return decrypted.toString("utf8");
+}
+
+function slugifyId(raw: string, fallbackPrefix: string): string {
+  const clean = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+  return clean || `${fallbackPrefix}-${crypto.randomBytes(3).toString("hex")}`;
+}
+
+export function toPublicRemoteNode(node: RemoteBuildNode): RemoteBuildNodePublic {
+  return {
+    id: node.id,
+    name: node.name,
+    platform: node.platform,
+    host: node.host,
+    port: node.port,
+    username: node.username,
+    authType: node.authType,
+    privateKeyPath: node.privateKeyPath,
+    hasSecret: Boolean(node.encryptedSecret),
+    hasPassphrase: Boolean(node.encryptedPassphrase),
+    scipClangPath: node.scipClangPath,
+    nodePath: node.nodePath || "node",
+    workDir: node.workDir || "/tmp/code-mcp-scip",
+    defaultSysroot: node.defaultSysroot,
+    defaultTarget: node.defaultTarget,
+    description: node.description,
+    createdAt: node.createdAt,
+    updatedAt: node.updatedAt,
+  };
+}
+
+/**
+ * Atomic JSON store for remote Linux build nodes and repository SCIP bindings.
+ * All SSH passwords / PEM secrets are encrypted at rest with AES-256-GCM and never returned by APIs.
+ */
+export class RemoteNodesStore {
+  private readonly filePath: string;
+  private readonly secretSeed: string;
+  private data: PersistedRemoteData = { nodes: [], bindings: [] };
+
+  constructor(filePath: string, secretSeed: string) {
+    this.filePath = path.resolve(filePath);
+    this.secretSeed = secretSeed;
+    this.loadFromDisk();
+  }
+
+  private loadFromDisk(): void {
+    if (!fs.existsSync(this.filePath)) {
+      this.data = { nodes: [], bindings: [] };
+      return;
+    }
+    try {
+      const parsed = JSON.parse(fs.readFileSync(this.filePath, "utf8")) as Partial<PersistedRemoteData>;
+      this.data = {
+        nodes: Array.isArray(parsed.nodes) ? parsed.nodes : [],
+        bindings: Array.isArray(parsed.bindings) ? parsed.bindings : [],
+      };
+    } catch {
+      this.data = { nodes: [], bindings: [] };
+    }
+  }
+
+  private saveAtomic(): void {
+    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
+    const tmp = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2) + "\n", {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+    fs.renameSync(tmp, this.filePath);
+  }
+
+  listNodesPublic(): RemoteBuildNodePublic[] {
+    return this.data.nodes
+      .map(toPublicRemoteNode)
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  getNodeInternal(id: string): RemoteBuildNode | undefined {
+    return this.data.nodes.find((n) => n.id === id);
+  }
+
+  decryptNodeCredentials(node: RemoteBuildNode): { secret?: string; passphrase?: string } {
+    return {
+      secret: node.encryptedSecret ? decryptNodeSecret(node.encryptedSecret, this.secretSeed) : undefined,
+      passphrase: node.encryptedPassphrase
+        ? decryptNodeSecret(node.encryptedPassphrase, this.secretSeed)
+        : undefined,
+    };
+  }
+
+  upsertNode(input: UpsertNodeInput): RemoteBuildNodePublic {
+    const now = new Date().toISOString();
+    const existing = input.id ? this.data.nodes.find((n) => n.id === input.id) : undefined;
+    const id = existing
+      ? existing.id
+      : (() => {
+          let base = slugifyId(input.id || input.name, "node");
+          if (this.data.nodes.some((n) => n.id === base)) {
+            base = `${base}-${crypto.randomBytes(2).toString("hex")}`;
+          }
+          return base;
+        })();
+
+    const encryptedSecret =
+      input.secret && input.secret.length > 0
+        ? encryptNodeSecret(input.secret, this.secretSeed)
+        : existing?.encryptedSecret;
+    const encryptedPassphrase =
+      input.passphrase && input.passphrase.length > 0
+        ? encryptNodeSecret(input.passphrase, this.secretSeed)
+        : existing?.encryptedPassphrase;
+
+    const record: RemoteBuildNode = {
+      id,
+      name: input.name.trim(),
+      platform: input.platform.trim().toLowerCase() || "qnx",
+      host: input.host.trim(),
+      port: Math.max(1, Math.min(65535, Math.floor(input.port ?? 22))),
+      username: input.username.trim(),
+      authType: input.authType,
+      privateKeyPath: input.privateKeyPath?.trim() || undefined,
+      encryptedSecret,
+      encryptedPassphrase,
+      scipClangPath: input.scipClangPath.trim() || "scip-clang",
+      nodePath: input.nodePath?.trim() || "node",
+      workDir: input.workDir?.trim() || "/tmp/code-mcp-scip",
+      defaultSysroot: input.defaultSysroot?.trim() || undefined,
+      defaultTarget: input.defaultTarget?.trim() || undefined,
+      description: input.description?.trim() || undefined,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
+
+    if (existing) {
+      this.data.nodes = this.data.nodes.map((n) => (n.id === id ? record : n));
+    } else {
+      this.data.nodes.push(record);
+    }
+    this.saveAtomic();
+    return toPublicRemoteNode(record);
+  }
+
+  deleteNode(id: string): boolean {
+    const before = this.data.nodes.length;
+    this.data.nodes = this.data.nodes.filter((n) => n.id !== id);
+    if (this.data.nodes.length === before) return false;
+    this.data.bindings = this.data.bindings.filter((b) => b.nodeId !== id);
+    this.saveAtomic();
+    return true;
+  }
+
+  listBindings(repoId?: string): RemoteScipBinding[] {
+    const list = repoId
+      ? this.data.bindings.filter((b) => b.repoId === repoId)
+      : [...this.data.bindings];
+    return list.sort(
+      (a, b) =>
+        a.repoId.localeCompare(b.repoId) ||
+        a.branch.localeCompare(b.branch) ||
+        a.variant.localeCompare(b.variant)
+    );
+  }
+
+  getBinding(id: string): RemoteScipBinding | undefined {
+    return this.data.bindings.find((b) => b.id === id);
+  }
+
+  upsertBinding(input: UpsertBindingInput): RemoteScipBinding {
+    if (!this.getNodeInternal(input.nodeId)) {
+      throw new Error(`远端编译机不存在: ${input.nodeId}`);
+    }
+    const now = new Date().toISOString();
+    const existing = input.id
+      ? this.data.bindings.find((b) => b.id === input.id)
+      : this.data.bindings.find(
+          (b) =>
+            b.repoId === input.repoId.trim() &&
+            b.branch === input.branch.trim() &&
+            b.variant === input.variant.trim().toLowerCase()
+        );
+    const id = existing
+      ? existing.id
+      : slugifyId(`${input.repoId}-${input.branch}-${input.variant}`, "bind");
+
+    const record: RemoteScipBinding = {
+      id,
+      repoId: input.repoId.trim(),
+      nodeId: input.nodeId.trim(),
+      branch: input.branch.trim() || "main",
+      variant: input.variant.trim().toLowerCase() || "default",
+      remoteProjectRoot: input.remoteProjectRoot.trim(),
+      remoteCompdbPath: input.remoteCompdbPath.trim(),
+      targetTriple: input.targetTriple?.trim() || undefined,
+      sysroot: input.sysroot?.trim() || undefined,
+      extraArgs: (input.extraArgs ?? []).map((s) => s.trim()).filter(Boolean),
+      jobs: typeof input.jobs === "number" && input.jobs > 0 ? Math.floor(input.jobs) : undefined,
+      sample: typeof input.sample === "number" && input.sample > 0 ? Math.floor(input.sample) : undefined,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
+
+    if (existing) {
+      this.data.bindings = this.data.bindings.map((b) => (b.id === id ? record : b));
+    } else {
+      this.data.bindings.push(record);
+    }
+    this.saveAtomic();
+    return record;
+  }
+
+  deleteBinding(id: string): boolean {
+    const before = this.data.bindings.length;
+    this.data.bindings = this.data.bindings.filter((b) => b.id !== id);
+    if (this.data.bindings.length === before) return false;
+    this.saveAtomic();
+    return true;
+  }
+
+  removeRepoBindings(repoId: string): void {
+    const before = this.data.bindings.length;
+    this.data.bindings = this.data.bindings.filter((b) => b.repoId !== repoId);
+    if (this.data.bindings.length !== before) {
+      this.saveAtomic();
+    }
+  }
+}

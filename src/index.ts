@@ -16,6 +16,8 @@ import { GitLabProvider } from "./providers/gitlabProvider.js";
 import type { GitAuthProvider } from "./providers/gitProvider.js";
 import { StaticAuthProvider } from "./providers/staticProvider.js";
 import { LocalSearchBackend } from "./search/localBackend.js";
+import { RemoteNodesStore } from "./remote/remoteNodesStore.js";
+import { RemoteScipRunner } from "./remote/remoteScipRunner.js";
 import { SearchService } from "./search/searchService.js";
 import { ZoektSearchBackend } from "./search/zoektBackend.js";
 import { RefreshManager } from "./sync/refreshManager.js";
@@ -50,6 +52,13 @@ async function main(): Promise<void> {
   const refreshManager = new RefreshManager(registry, callGraphStore, config, {
     contentCache,
   });
+  const remoteNodesStore = new RemoteNodesStore(
+    config.remoteNodesConfigPath,
+    config.adminSessionSecret
+  );
+  const remoteScipRunner = new RemoteScipRunner(remoteNodesStore, scipStore, {
+    onScipImported: () => refreshManager.notifyReposChanged(),
+  });
 
   const providers = buildProviders(config);
   const permissionCache = new PermissionCache(config.permissionCacheTtlMs);
@@ -77,6 +86,8 @@ async function main(): Promise<void> {
     scipStore,
     callGraphStore,
     refreshManager,
+    remoteNodesStore,
+    remoteScipRunner,
     metrics,
     rateLimiter,
     contentCache,

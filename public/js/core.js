@@ -3,6 +3,7 @@ const VIEW_META = {
   repos: { title: 'Code MCP 服务台 · 仓库与分支', desc: '已接入代码仓库目录、追踪分支索引状态与知识图谱快捷入口' },
   graph: { title: 'Code MCP 服务台 · 代码知识图谱', desc: '交互式函数调用关系图谱（Call Graph）与文件模块依赖图谱可视化探索' },
   connect: { title: 'Code MCP 服务台 · MCP 接入指南', desc: 'IDE / AI Agent 一键接入配置生成、个人 Token 权限实时自检与工具能力速查' },
+  remote: { title: 'Code MCP 管理台 · 远端编译机', desc: '绑定远端 Linux 编译机（SSH/SFTP），网页一键触发 QNX / Android / T-Box SCIP L2 精准索引并自动回传入库' },
   audit: { title: 'Code MCP 管理台 · MCP 权限审计', desc: '终端用户 Token 鉴权决策、工具调用明细与响应延迟实时追踪（仅管理员可见）' }
 };
 
@@ -140,7 +141,9 @@ async function submitLogin() {
     }
     closeLoginModal();
     showToast('已登录管理员账号：' + (data.username || username), 'success');
+    connectSse();
     await loadOverview();
+    if (typeof loadRemoteNodes === 'function') loadRemoteNodes();
   } catch (err) {
     errEl.textContent = err.message || '网络异常，请重试';
     errEl.classList.remove('hidden');
@@ -153,7 +156,8 @@ async function submitLogin() {
 async function performLogout() {
   try {
     await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
-    if (activeView === 'audit') switchView('overview');
+    if (activeView === 'audit' || activeView === 'remote') switchView('overview');
+    connectSse();
     await loadOverview();
     showToast('已退出管理模式，当前为游客只读视角', 'info');
   } catch (err) {
@@ -178,7 +182,7 @@ function renderRoleChrome() {
   const goBtn = document.getElementById('btnGoReposFromOverview');
   if (goBtn) goBtn.textContent = admin ? '管理仓库' : '浏览仓库';
 
-  if (!admin && activeView === 'audit') {
+  if (!admin && (activeView === 'audit' || activeView === 'remote')) {
     switchView('overview');
   }
 }
@@ -198,9 +202,9 @@ async function api(urlPath, options = {}) {
 
 function switchView(viewName) {
   if (!VIEW_META[viewName]) return;
-  if (viewName === 'audit' && !isAdmin()) {
+  if ((viewName === 'audit' || viewName === 'remote') && !isAdmin()) {
     openLoginModal();
-    showToast('请先登录管理员账号后查看权限审计', 'info');
+    showToast('请先登录管理员账号后访问管理模块', 'info');
     return;
   }
   activeView = viewName;
@@ -216,6 +220,8 @@ function switchView(viewName) {
 
   if (viewName === 'connect') {
     renderConnectGuide();
+  } else if (viewName === 'remote') {
+    if (typeof loadRemoteNodes === 'function') loadRemoteNodes();
   } else if (viewName === 'graph') {
     syncGraphSelectors();
     if (graphState.repo && (!graphState.data || graphState.data.repo !== graphState.repo || graphState.data.branch !== graphState.branch)) {
@@ -280,6 +286,12 @@ function connectSse() {
     loadOverview();
   });
   eventSource.addEventListener('repos_changed', () => loadOverview());
+  eventSource.addEventListener('scip_job_progress', (ev) => {
+    try { if (typeof handleScipJobEvent === 'function') handleScipJobEvent(JSON.parse(ev.data), false); } catch {}
+  });
+  eventSource.addEventListener('scip_job_finished', (ev) => {
+    try { if (typeof handleScipJobEvent === 'function') handleScipJobEvent(JSON.parse(ev.data), true); } catch {}
+  });
 }
 
 function classifyRepoStatus(r) {
@@ -311,4 +323,7 @@ function renderAll() {
   renderAudit();
   renderConnectGuide();
   syncGraphSelectors();
+  if (isAdmin() && typeof remoteState !== 'undefined' && !remoteState.loaded && typeof loadRemoteNodes === 'function') {
+    loadRemoteNodes();
+  }
 }

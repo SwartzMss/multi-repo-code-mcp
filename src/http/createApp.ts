@@ -20,11 +20,13 @@ import type { RepoRegistry } from "../code/repoRegistry.js";
 import type { ScipIndexStore } from "../code/scipStore.js";
 import { assertSafeRepoId, loadRepoConfigs, type AppConfig } from "../config.js";
 import { createCodeMcpServer } from "../mcp/createMcpServer.js";
+import type { RemoteNodesStore } from "../remote/remoteNodesStore.js";
+import type { RemoteScipRunner } from "../remote/remoteScipRunner.js";
 import type { SearchService } from "../search/searchService.js";
 import { writeReposConfigAtomic } from "../sync/discover.js";
 import { detectRemoteBranches, syncAllRepositories, syncRepository } from "../sync/gitSync.js";
 import type { RefreshManager } from "../sync/refreshManager.js";
-import type { RefreshJobProgress, RepoConfig } from "../types.js";
+import type { RefreshJobProgress, RemoteScipJob, RepoConfig } from "../types.js";
 import { renderAdminUiHtml, resolvePortalPublicDir } from "./adminUi.js";
 import { MetricsRegistry } from "./metrics.js";
 import { UserRateLimiter } from "./rateLimit.js";
@@ -38,10 +40,46 @@ export interface AppDependencies {
   scipStore?: ScipIndexStore;
   callGraphStore?: CallGraphStore;
   refreshManager?: RefreshManager;
+  remoteNodesStore?: RemoteNodesStore;
+  remoteScipRunner?: RemoteScipRunner;
   metrics?: MetricsRegistry;
   rateLimiter?: UserRateLimiter;
   contentCache?: LruCache<unknown>;
 }
+
+const RemoteNodeUpsertSchema = z.object({
+  id: z.string().max(80).optional(),
+  name: z.string().trim().min(1, "请填写编译机名称").max(80),
+  platform: z.string().trim().min(1).max(32).default("qnx"),
+  host: z.string().trim().min(1, "请填写远端主机 IP 或域名").max(200),
+  port: z.coerce.number().int().min(1).max(65535).optional().default(22),
+  username: z.string().trim().min(1, "请填写 SSH 登录用户名").max(80),
+  authType: z.enum(["key", "password"]).default("key"),
+  privateKeyPath: z.string().max(400).optional(),
+  secret: z.string().max(16_000).optional(),
+  passphrase: z.string().max(500).optional(),
+  scipClangPath: z.string().trim().min(1, "请填写远端 scip-clang 路径").max(400),
+  nodePath: z.string().max(200).optional(),
+  workDir: z.string().max(400).optional(),
+  defaultSysroot: z.string().max(400).optional(),
+  defaultTarget: z.string().max(120).optional(),
+  description: z.string().max(400).optional(),
+});
+
+const ScipBindingUpsertSchema = z.object({
+  id: z.string().max(120).optional(),
+  repoId: z.string().trim().min(1, "请选择仓库"),
+  nodeId: z.string().trim().min(1, "请选择远端编译机"),
+  branch: z.string().trim().min(1, "请填写目标分支").max(120),
+  variant: z.string().trim().min(1, "请填写平台变体（如 qnx / android / tbox）").max(40),
+  remoteProjectRoot: z.string().trim().min(1, "请填写远端代码根目录").max(500),
+  remoteCompdbPath: z.string().trim().min(1, "请填写远端 compile_commands.json 路径").max(500),
+  targetTriple: z.string().max(120).optional(),
+  sysroot: z.string().max(500).optional(),
+  extraArgs: z.array(z.string().max(200)).max(30).optional(),
+  jobs: z.coerce.number().int().min(1).max(128).optional(),
+  sample: z.coerce.number().int().min(1).max(5000).optional(),
+});
 
 type AuthenticatedRequest = Request & { auth?: AuthInfo };
 
@@ -680,8 +718,9 @@ export function createApp(deps: AppDependencies): Express {
     });
   });
 
-  // Real-time SSE stream of refresh job progress for the Admin UI
+  // Real-time SSE stream of refresh job progress (Admin sessions also receive live remote SCIP build logs)
   app.get("/admin/api/events", (req: Request, res: Response) => {
+    const isAdmin = resolveWebSession(req, deps.config).role === "admin";
     res.setHeader("Content-Type", "text/event-stream");
     res.setHeader("Cache-Control", "no-cache");
     res.setHeader("Connection", "keep-alive");
@@ -691,13 +730,21 @@ export function createApp(deps: AppDependencies): Express {
       res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     };
 
-    const onProgress = (job: RefreshJobProgress) => send("progress", job);
-    const onFinished = (job: RefreshJobProgress) => send("job_finished", job);
+    const onProgress = (job: RefreshJobProgress) =>
+      send("progress", isAdmin ? job : { ...job, logs: [] });
+    const onFinished = (job: RefreshJobProgress) =>
+      send("job_finished", isAdmin ? job : { ...job, logs: [] });
     const onReposChanged = () => send("repos_changed", { ts: Date.now() });
+    const onScipProgress = (job: RemoteScipJob) => send("scip_job_progress", job);
+    const onScipFinished = (job: RemoteScipJob) => send("scip_job_finished", job);
 
     deps.refreshManager?.on("progress", onProgress);
     deps.refreshManager?.on("job_finished", onFinished);
     deps.refreshManager?.on("repos_changed", onReposChanged);
+    if (isAdmin) {
+      deps.remoteScipRunner?.on("scip_job_progress", onScipProgress);
+      deps.remoteScipRunner?.on("scip_job_finished", onScipFinished);
+    }
 
     const keepalive = setInterval(() => {
       res.write(": ping\n\n");
@@ -709,7 +756,144 @@ export function createApp(deps: AppDependencies): Express {
       deps.refreshManager?.off("progress", onProgress);
       deps.refreshManager?.off("job_finished", onFinished);
       deps.refreshManager?.off("repos_changed", onReposChanged);
+      if (isAdmin) {
+        deps.remoteScipRunner?.off("scip_job_progress", onScipProgress);
+        deps.remoteScipRunner?.off("scip_job_finished", onScipFinished);
+      }
     });
+  });
+
+  // --- Admin-Only Remote Linux Build Nodes & One-Click Remote SCIP L2 Indexing ---
+  app.get("/admin/api/remote-nodes", (req: Request, res: Response) => {
+    if (!requireAdmin(req, res)) return;
+    res.json({
+      enabled: Boolean(deps.remoteNodesStore && deps.remoteScipRunner),
+      nodes: deps.remoteNodesStore?.listNodesPublic() ?? [],
+      bindings: deps.remoteNodesStore?.listBindings() ?? [],
+      jobs: deps.remoteScipRunner?.getJobs(30) ?? [],
+    });
+  });
+
+  app.post("/admin/api/remote-nodes", (req: Request, res: Response) => {
+    if (!requireAdmin(req, res)) return;
+    if (!deps.remoteNodesStore) {
+      res.status(501).json({ error: "Remote build nodes store not enabled" });
+      return;
+    }
+    const parsed = RemoteNodeUpsertSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues.map((i) => i.message).join("; ") });
+      return;
+    }
+    const saved = deps.remoteNodesStore.upsertNode(parsed.data);
+    res.json({ ok: true, node: saved });
+  });
+
+  app.delete("/admin/api/remote-nodes", (req: Request, res: Response) => {
+    if (!requireAdmin(req, res)) return;
+    if (!deps.remoteNodesStore) {
+      res.status(501).json({ error: "Remote build nodes store not enabled" });
+      return;
+    }
+    const id = typeof req.query.id === "string" ? req.query.id.trim() : "";
+    if (!id || !deps.remoteNodesStore.deleteNode(id)) {
+      res.status(404).json({ error: "远端编译机不存在" });
+      return;
+    }
+    res.json({ ok: true, removed: id });
+  });
+
+  app.post("/admin/api/remote-nodes/test", async (req: Request, res: Response) => {
+    if (!requireAdmin(req, res)) return;
+    if (!deps.remoteScipRunner) {
+      res.status(501).json({ error: "Remote SCIP runner not enabled" });
+      return;
+    }
+    const id = typeof (req.body as { id?: string })?.id === "string" ? (req.body as { id: string }).id.trim() : "";
+    if (!id) {
+      res.status(400).json({ error: "缺少编译机 id" });
+      return;
+    }
+    try {
+      const probe = await deps.remoteScipRunner.testNodeConnection(id);
+      res.json(probe);
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post("/admin/api/scip-bindings", (req: Request, res: Response) => {
+    if (!requireAdmin(req, res)) return;
+    if (!deps.remoteNodesStore) {
+      res.status(501).json({ error: "Remote build nodes store not enabled" });
+      return;
+    }
+    const parsed = ScipBindingUpsertSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues.map((i) => i.message).join("; ") });
+      return;
+    }
+    if (!deps.registry.getConfig(parsed.data.repoId)) {
+      res.status(400).json({ error: `仓库不存在: ${parsed.data.repoId}` });
+      return;
+    }
+    try {
+      const binding = deps.remoteNodesStore.upsertBinding(parsed.data);
+      res.json({ ok: true, binding });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.delete("/admin/api/scip-bindings", (req: Request, res: Response) => {
+    if (!requireAdmin(req, res)) return;
+    if (!deps.remoteNodesStore) {
+      res.status(501).json({ error: "Remote build nodes store not enabled" });
+      return;
+    }
+    const id = typeof req.query.id === "string" ? req.query.id.trim() : "";
+    if (!id || !deps.remoteNodesStore.deleteBinding(id)) {
+      res.status(404).json({ error: "SCIP 远程任务绑定不存在" });
+      return;
+    }
+    res.json({ ok: true, removed: id });
+  });
+
+  app.get("/admin/api/scip-jobs", (req: Request, res: Response) => {
+    if (!requireAdmin(req, res)) return;
+    res.json({ jobs: deps.remoteScipRunner?.getJobs(30) ?? [] });
+  });
+
+  app.post("/admin/api/scip-jobs/run", async (req: Request, res: Response) => {
+    if (!requireAdmin(req, res)) return;
+    if (!deps.remoteScipRunner) {
+      res.status(501).json({ error: "Remote SCIP runner not enabled" });
+      return;
+    }
+    const body = req.body as { bindingId?: string; sample?: number };
+    const bindingId = typeof body?.bindingId === "string" ? body.bindingId.trim() : "";
+    if (!bindingId) {
+      res.status(400).json({ error: "缺少 bindingId" });
+      return;
+    }
+    const sample =
+      typeof body?.sample === "number" && Number.isFinite(body.sample) && body.sample > 0
+        ? Math.floor(body.sample)
+        : undefined;
+    const wait = req.query.wait === "true";
+
+    try {
+      const promise = deps.remoteScipRunner.triggerBindingJob(bindingId, { sample });
+      if (wait) {
+        const job = await promise;
+        res.json({ ok: job.state === "completed", job });
+      } else {
+        void promise;
+        res.status(202).json({ ok: true, started: bindingId });
+      }
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
   });
 
   // Auto-detect remote defaultBranch and branch list via `git ls-remote --symref --heads` (zero clone)
@@ -890,6 +1074,7 @@ export function createApp(deps: AppDependencies): Express {
     deps.registry.reload(updated);
     deps.callGraphStore?.removeRepo(repoId);
     deps.scipStore?.removeRepo(repoId);
+    deps.remoteNodesStore?.removeRepoBindings(repoId);
     deps.refreshManager?.removeRepo(repoId);
     deps.contentCache?.deleteByPrefix(`file:${repoId}:`);
     deps.contentCache?.deleteByPrefix(`tree:${repoId}:`);

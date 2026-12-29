@@ -122,19 +122,74 @@ document.querySelectorAll('.nav-item[data-view]').forEach(btn => {
   btn.addEventListener('click', () => switchView(btn.dataset.view));
 });
 
-['repoModal', 'logModal', 'confirmModal', 'loginModal'].forEach(modalId => {
+['repoModal', 'logModal', 'confirmModal', 'loginModal', 'remoteNodeModal', 'scipBindingModal'].forEach(modalId => {
   const el = document.getElementById(modalId);
+  if (!el) return;
   el.addEventListener('click', (ev) => {
     if (ev.target === el) {
       if (modalId === 'repoModal') closeRepoModal();
       else if (modalId === 'confirmModal') closeDeleteConfirm();
       else if (modalId === 'loginModal') closeLoginModal();
+      else if (modalId === 'remoteNodeModal') closeRemoteNodeModal();
+      else if (modalId === 'scipBindingModal') closeScipBindingModal();
       else el.classList.remove('open');
     }
   });
 });
 document.addEventListener('keydown', (ev) => {
-  if (ev.key === 'Escape') { closeRepoModal(); closeDeleteConfirm(); closeLoginModal(); document.getElementById('logModal').classList.remove('open'); }
+  if (ev.key === 'Escape') {
+    closeRepoModal();
+    closeDeleteConfirm();
+    closeLoginModal();
+    closeRemoteNodeModal();
+    closeScipBindingModal();
+    document.getElementById('logModal').classList.remove('open');
+  }
+});
+
+// Remote Build Nodes & SCIP Job controls
+document.getElementById('btnAddRemoteNode').addEventListener('click', () => openRemoteNodeModal(null));
+document.getElementById('btnCloseRemoteNodeModal').addEventListener('click', closeRemoteNodeModal);
+document.getElementById('btnCancelRemoteNodeModal').addEventListener('click', closeRemoteNodeModal);
+document.getElementById('btnSubmitRemoteNode').addEventListener('click', submitRemoteNodeForm);
+document.getElementById('rnAuthType').addEventListener('change', syncNodeAuthFields);
+
+document.getElementById('btnAddScipBinding').addEventListener('click', () => openScipBindingModal(null));
+document.getElementById('btnCloseScipBindingModal').addEventListener('click', closeScipBindingModal);
+document.getElementById('btnCancelScipBindingModal').addEventListener('click', closeScipBindingModal);
+document.getElementById('btnSubmitScipBinding').addEventListener('click', submitScipBindingForm);
+document.getElementById('sbRepoId').addEventListener('change', (ev) => {
+  const repo = (state.repos || []).find(r => r.id === ev.target.value);
+  if (repo && repo.defaultBranch) document.getElementById('sbBranch').value = repo.defaultBranch;
+});
+document.getElementById('sbNodeId').addEventListener('change', (ev) => {
+  const node = (remoteState.nodes || []).find(n => n.id === ev.target.value);
+  if (node && node.platform) document.getElementById('sbVariant').value = node.platform;
+});
+
+document.getElementById('view-remote').addEventListener('click', (ev) => {
+  const btn = ev.target.closest('button[data-remote-action]');
+  if (!btn) return;
+  const act = btn.dataset.remoteAction;
+  const id = btn.dataset.id;
+  if (act === 'test-node') testRemoteNode(id);
+  else if (act === 'edit-node') openRemoteNodeModal(id);
+  else if (act === 'del-node') deleteRemoteNode(id);
+  else if (act === 'run-binding') runRemoteScipBinding(id);
+  else if (act === 'sample-binding') runRemoteScipBinding(id, 10);
+  else if (act === 'edit-binding') openScipBindingModal(id);
+  else if (act === 'del-binding') deleteScipBinding(id);
+  else if (act === 'job-logs') openScipJobLogs(id);
+  else if (act === 'job-graph') {
+    graphState.repo = btn.dataset.repoId;
+    graphState.branch = btn.dataset.branch || '';
+    graphState.source = 'scip';
+    graphState.variant = btn.dataset.variant || '';
+    graphState.focusSymbol = '';
+    switchView('graph');
+    syncGraphSelectors();
+    loadGraphData();
+  }
 });
 
 // Overview bar or SCIP repo chip click -> open graph directly
