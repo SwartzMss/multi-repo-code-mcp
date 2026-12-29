@@ -1,10 +1,10 @@
 const VIEW_META = {
-  overview: { title: 'Code MCP 服务台 · 总览大盘', desc: '多仓库代码知识规模、索引覆盖率、符号分布与高并发底座实时监控' },
-  repos: { title: 'Code MCP 服务台 · 仓库与分支', desc: '已接入代码仓库目录、追踪分支索引状态与知识图谱快捷入口' },
-  graph: { title: 'Code MCP 服务台 · 代码知识图谱', desc: '交互式函数调用关系图谱（Call Graph）与文件模块依赖图谱可视化探索' },
-  connect: { title: 'Code MCP 服务台 · MCP 接入指南', desc: 'IDE / AI Agent 一键接入配置生成、个人 Token 权限实时自检与工具能力速查' },
-  remote: { title: 'Code MCP 管理台 · 远端编译机', desc: '绑定远端 Linux 编译机（SSH/SFTP），网页一键触发 QNX / Android / T-Box SCIP L2 精准索引并自动回传入库' },
-  audit: { title: 'Code MCP 管理台 · MCP 权限审计', desc: '终端用户 Token 鉴权决策、工具调用明细与响应延迟实时追踪（仅管理员可见）' }
+  overview: { title: 'Code MCP 服务台 · 总览大盘' },
+  repos: { title: 'Code MCP 服务台 · 仓库与分支' },
+  graph: { title: 'Code MCP 服务台 · 代码知识图谱' },
+  connect: { title: 'Code MCP 服务台 · MCP 接入指南' },
+  remote: { title: 'Code MCP 管理台 · 远端编译机' },
+  audit: { title: 'Code MCP 管理台 · MCP 权限审计' }
 };
 
 let activeView = 'overview';
@@ -216,7 +216,6 @@ function switchView(viewName) {
     if (el) el.classList.toggle('hidden', k !== viewName);
   });
   document.getElementById('viewTitle').textContent = VIEW_META[viewName].title;
-  document.getElementById('viewSubtitle').textContent = VIEW_META[viewName].desc;
 
   if (viewName === 'connect') {
     renderConnectGuide();
