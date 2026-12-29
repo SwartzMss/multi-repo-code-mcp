@@ -1,0 +1,626 @@
+#!/usr/bin/env node
+/**
+ * QNX / 交叉编译 C/C++ compile_commands.json 自动适配 + scip-clang 索引 + 上传一体化工具
+ * （纯 Node.js 原生标准库，零第三方依赖，拷贝单文件即可在任意 Node 18+ Linux 构建机运行）
+ *
+ * 使用示例：
+ *   # 第一步：先抽样 10 个文件，10 秒内快速验证 aarch64-nto-qnx 兼容性
+ *   node scripts/qnx-scip-index.mjs \
+ *     --compdb build/compile_commands.json \
+ *     --scip-clang ./scip-clang-x86_64-linux \
+ *     --sample 10
+ *
+ *   # 第二步：全量生成并一键上传至 multi-repo-code-mcp 服务端
+ *   node scripts/qnx-scip-index.mjs \
+ *     --compdb build/compile_commands.json \
+ *     --scip-clang ./scip-clang-x86_64-linux \
+ *     --mcp-url http://10.0.0.10:3100 \
+ *     --repo team/qnx-engine \
+ *     --branch main \
+ *     --token "$CODE_MCP_ADMIN_TOKEN"
+ */
+
+import { execFileSync, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+
+const CPP_EXTS = new Set([".cc", ".cpp", ".cxx", ".c++", ".hh", ".hpp", ".hxx", ".mm"]);
+
+const DROP_EXACT_FLAGS = new Set([
+  "-Werror",
+  "-lang-c++",
+  "-lang-c",
+  "-fconserve-stack",
+  "-fvar-tracking-assignments",
+  "-fno-var-tracking-assignments",
+  "-fmerge-constants",
+  "-fipa-sra",
+  "-fno-ipa-sra",
+  "-fno-tree-loop-distribute-patterns",
+  "-mno-outline-atomics",
+  "-moutline-atomics",
+  "-fext-numeric-literals",
+  "-Wno-psabi",
+  "-Wlogical-op",
+  "-Wduplicated-cond",
+  "-Wduplicated-branches",
+  "-Wrestrict",
+  "-Wno-format-truncation",
+  "-Wno-stringop-truncation",
+  "-Wno-stringop-overflow",
+  "-Wno-class-memaccess",
+]);
+
+const DROP_PREFIX_FLAGS = [
+  "-V", // QNX qcc target selector e.g. -Vgcc_ntoaarch64le
+  "-Y", // QNX qcc C++ stdlib selector e.g. -Y_gpp / -Y_cxx
+  "-Werror=",
+  "-ftrack-macro-expansion",
+  "-fdiagnostics-color",
+  "-fdiagnostics-show-option",
+  "-fno-tree-",
+  "-ftree-",
+  "-fipa-",
+  "-falign-",
+  "-mfix-cortex-",
+  "-Wl,",
+  "--param=",
+];
+
+const DROP_WITH_VALUE_FLAGS = new Set(["-V", "-Y", "-B", "-specs"]);
+
+const MACRO_ALLOW_PREFIXES = [
+  "__QNX",
+  "_QNX",
+  "__NTO",
+  "_NTO_",
+  "__LITTLEENDIAN__",
+  "__BIGENDIAN__",
+  "__aarch64__",
+  "__AARCH64",
+  "__ARM_ARCH",
+  "__ARM_NEON",
+  "__unix",
+  "__ELF__",
+];
+
+function splitShellCommand(cmd) {
+  const out = [];
+  let cur = "";
+  let quote = null;
+  let escaped = false;
+  for (let i = 0; i < cmd.length; i++) {
+    const ch = cmd[i];
+    if (escaped) {
+      cur += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\" && quote !== "'") {
+      escaped = true;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = null;
+      else cur += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (cur.length > 0) {
+        out.push(cur);
+        cur = "";
+      }
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.length > 0) out.push(cur);
+  return out;
+}
+
+function parseEntryArgs(entry) {
+  if (Array.isArray(entry.arguments) && entry.arguments.length > 0) {
+    return entry.arguments.map(String);
+  }
+  if (typeof entry.command === "string" && entry.command.trim()) {
+    return splitShellCommand(entry.command);
+  }
+  return [];
+}
+
+function isCppEntry(compiler, filePath, args) {
+  const ext = path.extname(filePath).toLowerCase();
+  if (CPP_EXTS.has(ext)) return true;
+  const base = path.posix.basename(compiler.replace(/\\/g, "/")).toLowerCase();
+  if (["g++", "q++", "clang++", "c++"].some((t) => base.includes(t))) return true;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "-lang-c++" || a === "-xc++" || a.startsWith("-Y_gpp") || a.startsWith("-Y_cxx")) {
+      return true;
+    }
+    if (a === "-x" && i + 1 < args.length && args[i + 1].includes("c++")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isQnxCompiler(compiler, args) {
+  const low = compiler.toLowerCase();
+  if (["qcc", "q++", "nto", "qnx"].some((k) => low.includes(k))) return true;
+  if (args.some((a) => a.toLowerCase().includes("nto") || a.toLowerCase().includes("qnx"))) return true;
+  return Boolean(process.env.QNX_TARGET);
+}
+
+function inferQnxTargetTriple(compiler, args, sysroot, explicitTarget) {
+  if (explicitTarget) return explicitTarget;
+  const joined = [compiler, ...args, sysroot || "", process.env.QNX_TARGET || ""].join(" ").toLowerCase();
+  if (!["qnx", "nto", "qcc", "q++"].some((k) => joined.includes(k))) return undefined;
+
+  // Match target arch from compiler basename and flags first (avoid matching host path like /host/linux/x86_64/)
+  const compilerName = path.posix.basename(compiler.replace(/\\/g, "/")).toLowerCase();
+  const targetHints = [compilerName, ...args.map((a) => a.toLowerCase())].join(" ");
+
+  let arch = "aarch64";
+  if (targetHints.includes("aarch64") || targetHints.includes("ntoaarch64")) {
+    arch = "aarch64";
+  } else if (
+    targetHints.includes("ntox86_64") ||
+    targetHints.includes("x86_64-unknown-nto") ||
+    targetHints.includes("x86_64-pc-nto")
+  ) {
+    arch = "x86_64";
+  } else if (
+    targetHints.includes("armle") ||
+    targetHints.includes("armv7") ||
+    targetHints.includes("ntoarm")
+  ) {
+    arch = "armv7";
+  }
+
+  let version = "7.1.0";
+  if (joined.includes("qnx800") || joined.includes("qnx8.0") || joined.includes("8.0.0")) {
+    version = "8.0.0";
+  } else if (joined.includes("qnx700") || joined.includes("qnx7.0") || joined.includes("7.0.0")) {
+    version = "7.0.0";
+  } else if (joined.includes("qnx710") || joined.includes("qnx7.1") || joined.includes("7.1.0")) {
+    version = "7.1.0";
+  }
+
+  return `${arch}-unknown-nto-qnx${version}`;
+}
+
+function extractDriverProbeFlags(args) {
+  const probeFlags = [];
+  for (let i = 1; i < args.length; i++) {
+    const a = args[i];
+    if ((a === "-V" || a === "-Y" || a === "--sysroot") && i + 1 < args.length) {
+      probeFlags.push(a, args[i + 1]);
+      i += 1;
+      continue;
+    }
+    if (a.startsWith("-V") || a.startsWith("-Y") || a.startsWith("--sysroot=") || a.startsWith("-std=")) {
+      probeFlags.push(a);
+    }
+  }
+  return probeFlags;
+}
+
+function resolveExecutable(cmd) {
+  if (!cmd) return undefined;
+  if (cmd.includes("/") || cmd.includes("\\")) {
+    return fs.existsSync(cmd) ? cmd : undefined;
+  }
+  const pathVar = process.env.PATH || "";
+  const sep = process.platform === "win32" ? ";" : ":";
+  const exts = process.platform === "win32" ? ["", ".exe", ".cmd", ".bat"] : [""];
+  for (const dir of pathVar.split(sep)) {
+    if (!dir) continue;
+    for (const ext of exts) {
+      const candidate = path.join(dir, cmd + ext);
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+        return candidate;
+      }
+    }
+  }
+  return undefined;
+}
+
+function probeCompilerDriver(compiler, isCpp, probeFlags, cwd) {
+  const resolved = resolveExecutable(compiler);
+  if (!resolved) return { includes: [], macros: [] };
+
+  const lang = isCpp ? "c++" : "c";
+  const nullDev = process.platform === "win32" ? "NUL" : "/dev/null";
+  const workDir = cwd && fs.existsSync(cwd) ? cwd : undefined;
+  const includes = [];
+  const macros = [];
+
+  // 1. Extract real -isystem search dirs
+  try {
+    const res = spawnSync(resolved, [...probeFlags, "-E", "-x", lang, "-v", nullDev], {
+      cwd: workDir,
+      encoding: "utf8",
+      timeout: 15_000,
+    });
+    let inBlock = false;
+    for (const rawLine of (res.stderr || "").split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (line.startsWith("#include <...> search starts here:")) {
+        inBlock = true;
+        continue;
+      }
+      if (line.startsWith("End of search list.")) {
+        break;
+      }
+      if (inBlock && line) {
+        if (line.endsWith("include-fixed")) continue;
+        const norm = path.normalize(line);
+        if (fs.existsSync(norm) && fs.statSync(norm).isDirectory() && !includes.includes(norm)) {
+          includes.push(norm);
+        }
+      }
+    }
+  } catch {
+    // ignore probe failure
+  }
+
+  // 2. Extract allow-listed QNX/target macros
+  try {
+    const res = spawnSync(resolved, [...probeFlags, "-dM", "-E", "-x", lang, nullDev], {
+      cwd: workDir,
+      encoding: "utf8",
+      timeout: 15_000,
+    });
+    for (const rawLine of (res.stdout || "").split(/\r?\n/)) {
+      const m = /^#define\s+([A-Za-z_]\w*)(?:\s+(.*))?$/.exec(rawLine.trim());
+      if (!m) continue;
+      const name = m[1];
+      const val = (m[2] || "").trim();
+      if (MACRO_ALLOW_PREFIXES.some((p) => name.startsWith(p))) {
+        macros.push(val ? `-D${name}=${val}` : `-D${name}`);
+      }
+    }
+  } catch {
+    // ignore probe failure
+  }
+
+  return { includes, macros };
+}
+
+export function convertCompileCommands(rawEntries, options = {}) {
+  const {
+    explicitTarget,
+    explicitSysroot,
+    extraArgs = [],
+    enableProbe = true,
+    sampleLimit,
+  } = options;
+
+  const entries = sampleLimit && sampleLimit > 0 ? rawEntries.slice(0, sampleLimit) : rawEntries;
+  const probeCache = new Map();
+  const converted = [];
+  let qnxEntriesDetected = 0;
+  let probedDrivers = 0;
+
+  for (const entry of entries) {
+    const args = parseEntryArgs(entry);
+    if (args.length === 0) continue;
+
+    const directory = String(entry.directory || process.cwd());
+    const filePath = String(entry.file || "");
+    const origCompiler = args[0];
+    const isCpp = isCppEntry(origCompiler, filePath, args);
+    const isQnx = isQnxCompiler(origCompiler, args);
+    if (isQnx) qnxEntriesDetected += 1;
+
+    const sysroot = explicitSysroot || process.env.QNX_TARGET || undefined;
+    const targetTriple = inferQnxTargetTriple(origCompiler, args, sysroot, explicitTarget);
+
+    let probedIncludes = [];
+    let probedMacros = [];
+    if (enableProbe && isQnx) {
+      const pflags = extractDriverProbeFlags(args);
+      const key = JSON.stringify([origCompiler, isCpp, pflags]);
+      if (!probeCache.has(key)) {
+        const res = probeCompilerDriver(origCompiler, isCpp, pflags, directory);
+        probeCache.set(key, res);
+        if (res.includes.length > 0 || res.macros.length > 0) probedDrivers += 1;
+      }
+      const cached = probeCache.get(key);
+      probedIncludes = cached.includes;
+      probedMacros = cached.macros;
+    }
+
+    const newArgs = [isCpp ? "clang++" : "clang"];
+    if (targetTriple) newArgs.push(`--target=${targetTriple}`);
+    if (sysroot) newArgs.push(`--sysroot=${sysroot}`);
+
+    if (isQnx) {
+      if (probedMacros.length > 0) {
+        newArgs.push(...probedMacros);
+      } else {
+        newArgs.push("-D__QNX__", "-D__QNXNTO__", "-D__LITTLEENDIAN__", "-D__aarch64__");
+      }
+
+      if (probedIncludes.length > 0) {
+        for (const inc of probedIncludes) newArgs.push("-isystem", inc);
+      } else if (sysroot) {
+        const joinFn = sysroot.startsWith("/") ? path.posix.join : path.join;
+        const candidates = [joinFn(sysroot, "usr", "include")];
+        if (isCpp) candidates.unshift(joinFn(sysroot, "usr", "include", "c++", "v1"));
+        for (const cand of candidates) {
+          if (!fs.existsSync(sysroot) || fs.existsSync(cand)) {
+            newArgs.push("-isystem", cand);
+          }
+        }
+      }
+    }
+
+    let hasTarget = Boolean(targetTriple);
+    let hasSysroot = Boolean(sysroot);
+
+    for (let i = 1; i < args.length; i++) {
+      const tok = args[i];
+
+      // Unwrap QNX -Wc,<a,b> and -Wp,<a,b>
+      if (tok.startsWith("-Wc,") || tok.startsWith("-Wp,")) {
+        for (const sub of tok.slice(4).split(",").filter(Boolean)) {
+          if (DROP_EXACT_FLAGS.has(sub) || DROP_PREFIX_FLAGS.some((p) => sub.startsWith(p))) continue;
+          newArgs.push(sub);
+        }
+        continue;
+      }
+
+      if (DROP_WITH_VALUE_FLAGS.has(tok)) {
+        i += 1;
+        continue;
+      }
+
+      if (DROP_EXACT_FLAGS.has(tok) || DROP_PREFIX_FLAGS.some((p) => tok.startsWith(p))) {
+        continue;
+      }
+
+      if (tok === "--sysroot" && i + 1 < args.length) {
+        if (!hasSysroot) {
+          newArgs.push(tok, args[i + 1]);
+          hasSysroot = true;
+        }
+        i += 1;
+        continue;
+      }
+      if (tok.startsWith("--sysroot=")) {
+        if (!hasSysroot) {
+          newArgs.push(tok);
+          hasSysroot = true;
+        }
+        continue;
+      }
+
+      if ((tok === "-target" || tok === "--target") && i + 1 < args.length) {
+        if (!hasTarget) {
+          newArgs.push(`--target=${args[i + 1]}`);
+          hasTarget = true;
+        }
+        i += 1;
+        continue;
+      }
+      if (tok.startsWith("--target=")) {
+        if (!hasTarget) {
+          newArgs.push(tok);
+          hasTarget = true;
+        }
+        continue;
+      }
+
+      // Drop accidental linker flags
+      if (tok.startsWith("-l") && tok.length > 2 && !tok.startsWith("-lang")) {
+        continue;
+      }
+
+      newArgs.push(tok);
+    }
+
+    newArgs.push("-Wno-everything", ...extraArgs);
+    converted.push({ directory, file: filePath, arguments: newArgs });
+  }
+
+  return {
+    converted,
+    stats: {
+      inputEntries: rawEntries.length,
+      processedEntries: converted.length,
+      qnxEntriesDetected,
+      probedDrivers,
+    },
+  };
+}
+
+function parseCliArgs(argv) {
+  const opts = {
+    scipClang: process.env.SCIP_CLANG_BIN || "scip-clang",
+    output: "index.scip",
+    projectRoot: ".",
+    branch: "main",
+    token: process.env.CODE_MCP_ADMIN_TOKEN,
+    extraArgs: [],
+    noProbe: false,
+    convertOnly: false,
+  };
+
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    const next = () => {
+      if (i + 1 >= argv.length) throw new Error(`参数 ${a} 缺少值`);
+      return argv[++i];
+    };
+    if (a === "--compdb") opts.compdb = next();
+    else if (a === "--out-compdb") opts.outCompdb = next();
+    else if (a === "--scip-clang") opts.scipClang = next();
+    else if (a === "--output") opts.output = next();
+    else if (a === "--project-root") opts.projectRoot = next();
+    else if (a === "--target") opts.target = next();
+    else if (a === "--sysroot") opts.sysroot = next();
+    else if (a === "--extra-arg") opts.extraArgs.push(next());
+    else if (a === "--jobs") opts.jobs = Number(next());
+    else if (a === "--sample") opts.sample = Number(next());
+    else if (a === "--no-probe") opts.noProbe = true;
+    else if (a === "--convert-only") opts.convertOnly = true;
+    else if (a === "--mcp-url") opts.mcpUrl = next();
+    else if (a === "--repo") opts.repo = next();
+    else if (a === "--branch") opts.branch = next();
+    else if (a === "--sha") opts.sha = next();
+    else if (a === "--token") opts.token = next();
+    else if (a === "-h" || a === "--help") opts.help = true;
+    else throw new Error(`未知参数: ${a}`);
+  }
+  return opts;
+}
+
+function printHelp() {
+  console.log(`用法: node scripts/qnx-scip-index.mjs --compdb <compile_commands.json> [选项]
+
+选项:
+  --compdb <path>        原始 compile_commands.json 路径（必填）
+  --out-compdb <path>    转换后的 Clang 兼容输出路径（默认同目录 compile_commands.clang.json）
+  --scip-clang <path>    scip-clang 二进制路径（如 ./scip-clang-x86_64-linux）
+  --output <path>        输出的 .scip 路径（默认 index.scip）
+  --project-root <dir>   代码仓库根目录（默认当前目录）
+  --target <triple>      显式指定 target triple（默认自动推断，如 aarch64-unknown-nto-qnx7.1.0）
+  --sysroot <dir>        显式指定 QNX sysroot（默认读取环境变量 QNX_TARGET）
+  --extra-arg <arg>      附加传递给 Clang 的额外参数（可重复传入）
+  --jobs <n>             scip-clang 并发线程数
+  --sample <n>           仅抽样前 N 个文件快速实测 QNX 兼容性（如 --sample 10）
+  --no-probe             跳过真实编译器 -E -v 探测
+  --convert-only         仅转换 compile_commands.json，不执行 scip-clang
+  --mcp-url <url>        索引完成后直接上传至 MCP Server（如 http://10.0.0.10:3100）
+  --repo <repo_id>       上传目标仓库 ID（如 team/qnx-engine）
+  --branch <branch>      上传目标分支名（默认 main）
+  --sha <commit_sha>     Commit SHA（留空自动读取 git HEAD）
+  --token <admin_token>  MCP ADMIN_TOKEN（默认读取 CODE_MCP_ADMIN_TOKEN）`);
+}
+
+function detectGitSha(projectRoot) {
+  try {
+    return (
+      execFileSync("git", ["-C", projectRoot, "rev-parse", "--short", "HEAD"], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+        timeout: 5_000,
+      }).trim() || "unknown"
+    );
+  } catch {
+    return "unknown";
+  }
+}
+
+async function main() {
+  const opts = parseCliArgs(process.argv.slice(2));
+  if (opts.help || !opts.compdb) {
+    printHelp();
+    process.exit(opts.help ? 0 : 1);
+  }
+
+  const compdbPath = path.resolve(opts.compdb);
+  if (!fs.existsSync(compdbPath)) {
+    console.error(`[错误] 找不到 compile_commands.json: ${compdbPath}`);
+    process.exit(1);
+  }
+
+  const rawEntries = JSON.parse(fs.readFileSync(compdbPath, "utf8"));
+  if (!Array.isArray(rawEntries)) {
+    console.error("[错误] compile_commands.json 格式无效（根节点应为 JSON 数组）");
+    process.exit(1);
+  }
+
+  const outCompdb = opts.outCompdb
+    ? path.resolve(opts.outCompdb)
+    : path.join(path.dirname(compdbPath), "compile_commands.clang.json");
+
+  console.log(`[1/3] 正在分析并转换 ${compdbPath} (共 ${rawEntries.length} 条编译记录)...`);
+  const { converted, stats } = convertCompileCommands(rawEntries, {
+    explicitTarget: opts.target,
+    explicitSysroot: opts.sysroot,
+    extraArgs: opts.extraArgs,
+    enableProbe: !opts.noProbe,
+    sampleLimit: opts.sample,
+  });
+  fs.writeFileSync(outCompdb, JSON.stringify(converted, null, 2), "utf8");
+  console.log(
+    `      转换完成 -> ${outCompdb}\n` +
+      `      处理条数: ${stats.processedEntries}/${stats.inputEntries} | ` +
+      `识别 QNX 条目: ${stats.qnxEntriesDetected} | ` +
+      `实测探测驱动: ${stats.probedDrivers}`
+  );
+
+  if (opts.convertOnly) return;
+
+  const scipBin = resolveExecutable(opts.scipClang);
+  if (!scipBin) {
+    console.error(
+      `[错误] 找不到 scip-clang 可执行文件: ${opts.scipClang}\n` +
+        `请通过 --scip-clang ./scip-clang-x86_64-linux 指定路径（Linux 上请先 chmod +x）。`
+    );
+    process.exit(1);
+  }
+
+  const outScip = path.resolve(opts.output);
+  const projectRoot = path.resolve(opts.projectRoot);
+  const scipArgs = [
+    `--compdb-path=${outCompdb}`,
+    `--index-output-path=${outScip}`,
+    "--log-level=info",
+  ];
+  if (opts.jobs && opts.jobs > 0) scipArgs.push(`--jobs=${opts.jobs}`);
+
+  console.log(`[2/3] 正在运行 scip-clang: ${scipBin} ${scipArgs.join(" ")}`);
+  const runRes = spawnSync(scipBin, scipArgs, { cwd: projectRoot, stdio: "inherit" });
+  if (!fs.existsSync(outScip) || fs.statSync(outScip).size === 0) {
+    console.error(`[错误] scip-clang 未生成有效索引文件 (exit=${runRes.status})`);
+    process.exit(runRes.status || 1);
+  }
+
+  const sizeMb = (fs.statSync(outScip).size / (1024 * 1024)).toFixed(2);
+  console.log(`      索引生成完成 -> ${outScip} (${sizeMb} MB, exit=${runRes.status})`);
+
+  if (opts.mcpUrl) {
+    if (!opts.repo) {
+      console.error("[错误] 指定 --mcp-url 时必须同时提供 --repo <仓库ID>");
+      process.exit(1);
+    }
+    const sha = opts.sha || detectGitSha(projectRoot);
+    const qs = new URLSearchParams({ repo: opts.repo, branch: opts.branch, sha }).toString();
+    const url = `${opts.mcpUrl.replace(/\/+$/, "")}/admin/scip/upload?${qs}`;
+    console.log(`[3/3] 正在上传 ${path.basename(outScip)} 至 ${url}...`);
+    const headers = { "Content-Type": "application/octet-stream" };
+    if (opts.token) headers["X-Admin-Token"] = opts.token;
+    const resp = await fetch(url, {
+      method: "POST",
+      headers,
+      body: fs.readFileSync(outScip),
+    });
+    const text = await resp.text();
+    if (!resp.ok) {
+      console.error(`[错误] 上传失败 HTTP ${resp.status}: ${text}`);
+      process.exit(1);
+    }
+    console.log(`      上传成功: ${text}`);
+  } else {
+    console.log("[3/3] 未指定 --mcp-url，跳过自动上传（可稍后加上 --mcp-url 直接推送）。");
+  }
+
+  if (runRes.status && runRes.status !== 0) process.exit(runRes.status);
+}
+
+const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : "";
+const selfPath = path.resolve(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"));
+if (invokedPath && invokedPath.toLowerCase() === selfPath.toLowerCase()) {
+  main().catch((err) => {
+    console.error("[错误]", err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  });
+}
