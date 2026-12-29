@@ -306,13 +306,17 @@ export function createApp(deps: AppDependencies): Express {
         (typeof req.query.branch === "string" && req.query.branch.trim()) ||
         repoCfg.defaultBranch ||
         "main";
+      const variant =
+        (typeof req.query.variant === "string" && req.query.variant.trim()) ||
+        (typeof req.query.platform === "string" && req.query.platform.trim()) ||
+        "default";
       if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
         res.status(400).json({ error: "Empty application/octet-stream SCIP payload" });
         return;
       }
 
       try {
-        const result = deps.scipStore.importScipBuffer(repoId, req.body, commitSha, branch);
+        const result = deps.scipStore.importScipBuffer(repoId, req.body, commitSha, branch, variant);
         deps.refreshManager?.notifyReposChanged();
         res.json({ ok: true, ...result });
       } catch (err) {
@@ -362,6 +366,7 @@ export function createApp(deps: AppDependencies): Express {
           headSha: meta.headSha,
           synced: meta.exists,
           hasScipIndex: deps.scipStore?.hasIndex(cfg.id) ?? false,
+          scipVariants: deps.scipStore?.listRepoVariants(cfg.id) ?? [],
           branchCount: Math.max(gitBranches.length, indexedBranches.length),
           totalSymbols,
           totalCallEdges,
@@ -369,6 +374,7 @@ export function createApp(deps: AppDependencies): Express {
             ...b,
             isTracked: trackedSet.has(b.name),
             scipIndexed: deps.scipStore?.hasIndex(cfg.id, b.name) ?? false,
+            scipVariants: deps.scipStore?.listRepoVariants(cfg.id, b.name) ?? [],
           })),
           indexedBranches,
           latestJob: deps.refreshManager?.getLatestJob(cfg.id),

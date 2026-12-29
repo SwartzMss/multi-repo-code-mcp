@@ -74,10 +74,15 @@ const MACRO_ALLOW_PREFIXES = [
   "_QNX",
   "__NTO",
   "_NTO_",
+  "__ANDROID",
+  "ANDROID",
+  "__linux__",
+  "__gnu_linux__",
   "__LITTLEENDIAN__",
   "__BIGENDIAN__",
   "__aarch64__",
   "__AARCH64",
+  "__arm__",
   "__ARM_ARCH",
   "__ARM_NEON",
   "__unix",
@@ -149,49 +154,67 @@ function isCppEntry(compiler, filePath, args) {
   return false;
 }
 
-function isQnxCompiler(compiler, args) {
-  const low = compiler.toLowerCase();
-  if (["qcc", "q++", "nto", "qnx"].some((k) => low.includes(k))) return true;
-  if (args.some((a) => a.toLowerCase().includes("nto") || a.toLowerCase().includes("qnx"))) return true;
-  return Boolean(process.env.QNX_TARGET);
+function detectCrossPlatform(compiler, args) {
+  const compilerName = path.posix.basename(compiler.replace(/\\/g, "/")).toLowerCase();
+  const hints = [compilerName, ...args.map((a) => a.toLowerCase())].join(" ");
+  if (["qcc", "q++", "nto", "qnx"].some((k) => hints.includes(k))) return "qnx";
+  if (hints.includes("android") || hints.includes("ndk")) return "android";
+  if (
+    ["aarch64-linux", "arm-linux", "poky-linux", "oe-linux", "tbox"].some((k) => hints.includes(k))
+  ) {
+    return "tbox";
+  }
+  if (process.env.QNX_TARGET) return "qnx";
+  return "default";
 }
 
-function inferQnxTargetTriple(compiler, args, sysroot, explicitTarget) {
-  if (explicitTarget) return explicitTarget;
-  const joined = [compiler, ...args, sysroot || "", process.env.QNX_TARGET || ""].join(" ").toLowerCase();
-  if (!["qnx", "nto", "qcc", "q++"].some((k) => joined.includes(k))) return undefined;
+function isCrossCompiler(compiler, args) {
+  return detectCrossPlatform(compiler, args) !== "default";
+}
 
-  // Match target arch from compiler basename and flags first (avoid matching host path like /host/linux/x86_64/)
+function inferCrossTargetTriple(compiler, args, sysroot, explicitTarget) {
+  if (explicitTarget) return explicitTarget;
+  const platform = detectCrossPlatform(compiler, args);
   const compilerName = path.posix.basename(compiler.replace(/\\/g, "/")).toLowerCase();
   const targetHints = [compilerName, ...args.map((a) => a.toLowerCase())].join(" ");
+  const joined = [compiler, ...args, sysroot || "", process.env.QNX_TARGET || ""].join(" ").toLowerCase();
 
-  let arch = "aarch64";
-  if (targetHints.includes("aarch64") || targetHints.includes("ntoaarch64")) {
-    arch = "aarch64";
-  } else if (
-    targetHints.includes("ntox86_64") ||
-    targetHints.includes("x86_64-unknown-nto") ||
-    targetHints.includes("x86_64-pc-nto")
-  ) {
-    arch = "x86_64";
-  } else if (
-    targetHints.includes("armle") ||
-    targetHints.includes("armv7") ||
-    targetHints.includes("ntoarm")
-  ) {
-    arch = "armv7";
+  if (platform === "qnx") {
+    let arch = "aarch64";
+    if (targetHints.includes("aarch64") || targetHints.includes("ntoaarch64")) arch = "aarch64";
+    else if (
+      targetHints.includes("ntox86_64") ||
+      targetHints.includes("x86_64-unknown-nto") ||
+      targetHints.includes("x86_64-pc-nto")
+    ) {
+      arch = "x86_64";
+    } else if (
+      targetHints.includes("armle") ||
+      targetHints.includes("armv7") ||
+      targetHints.includes("ntoarm")
+    ) {
+      arch = "armv7";
+    }
+
+    let version = "7.1.0";
+    if (joined.includes("qnx800") || joined.includes("qnx8.0") || joined.includes("8.0.0")) version = "8.0.0";
+    else if (joined.includes("qnx700") || joined.includes("qnx7.0") || joined.includes("7.0.0")) version = "7.0.0";
+    return `${arch}-unknown-nto-qnx${version}`;
   }
 
-  let version = "7.1.0";
-  if (joined.includes("qnx800") || joined.includes("qnx8.0") || joined.includes("8.0.0")) {
-    version = "8.0.0";
-  } else if (joined.includes("qnx700") || joined.includes("qnx7.0") || joined.includes("7.0.0")) {
-    version = "7.0.0";
-  } else if (joined.includes("qnx710") || joined.includes("qnx7.1") || joined.includes("7.1.0")) {
-    version = "7.1.0";
+  if (platform === "android") {
+    const m = /((?:aarch64|armv7a|x86_64|i686)-linux-android[a-z]*\d*)/.exec(targetHints);
+    return m ? m[1] : "aarch64-linux-android30";
   }
 
-  return `${arch}-unknown-nto-qnx${version}`;
+  if (platform === "tbox") {
+    if (targetHints.includes("arm-linux-gnueabihf") || targetHints.includes("armv7")) {
+      return "armv7-unknown-linux-gnueabihf";
+    }
+    return "aarch64-unknown-linux-gnu";
+  }
+
+  return undefined;
 }
 
 function extractDriverProbeFlags(args) {
@@ -304,8 +327,9 @@ export function convertCompileCommands(rawEntries, options = {}) {
   const entries = sampleLimit && sampleLimit > 0 ? rawEntries.slice(0, sampleLimit) : rawEntries;
   const probeCache = new Map();
   const converted = [];
-  let qnxEntriesDetected = 0;
+  let crossEntriesDetected = 0;
   let probedDrivers = 0;
+  const detectedPlatforms = new Set();
 
   for (const entry of entries) {
     const args = parseEntryArgs(entry);
@@ -315,15 +339,20 @@ export function convertCompileCommands(rawEntries, options = {}) {
     const filePath = String(entry.file || "");
     const origCompiler = args[0];
     const isCpp = isCppEntry(origCompiler, filePath, args);
-    const isQnx = isQnxCompiler(origCompiler, args);
-    if (isQnx) qnxEntriesDetected += 1;
+    const platform = detectCrossPlatform(origCompiler, args);
+    const isCross = isCrossCompiler(origCompiler, args);
+    if (isCross) {
+      crossEntriesDetected += 1;
+      detectedPlatforms.add(platform);
+    }
 
-    const sysroot = explicitSysroot || process.env.QNX_TARGET || undefined;
-    const targetTriple = inferQnxTargetTriple(origCompiler, args, sysroot, explicitTarget);
+    const sysroot =
+      explicitSysroot || (platform === "qnx" ? process.env.QNX_TARGET : undefined) || undefined;
+    const targetTriple = inferCrossTargetTriple(origCompiler, args, sysroot, explicitTarget);
 
     let probedIncludes = [];
     let probedMacros = [];
-    if (enableProbe && isQnx) {
+    if (enableProbe && isCross) {
       const pflags = extractDriverProbeFlags(args);
       const key = JSON.stringify([origCompiler, isCpp, pflags]);
       if (!probeCache.has(key)) {
@@ -340,16 +369,20 @@ export function convertCompileCommands(rawEntries, options = {}) {
     if (targetTriple) newArgs.push(`--target=${targetTriple}`);
     if (sysroot) newArgs.push(`--sysroot=${sysroot}`);
 
-    if (isQnx) {
+    if (isCross) {
       if (probedMacros.length > 0) {
         newArgs.push(...probedMacros);
-      } else {
+      } else if (platform === "qnx") {
         newArgs.push("-D__QNX__", "-D__QNXNTO__", "-D__LITTLEENDIAN__", "-D__aarch64__");
+      } else if (platform === "android") {
+        newArgs.push("-D__ANDROID__", "-D__aarch64__");
+      } else if (platform === "tbox") {
+        newArgs.push("-D__linux__", "-D__aarch64__");
       }
 
       if (probedIncludes.length > 0) {
         for (const inc of probedIncludes) newArgs.push("-isystem", inc);
-      } else if (sysroot) {
+      } else if (sysroot && platform === "qnx") {
         const joinFn = sysroot.startsWith("/") ? path.posix.join : path.join;
         const candidates = [joinFn(sysroot, "usr", "include")];
         if (isCpp) candidates.unshift(joinFn(sysroot, "usr", "include", "c++", "v1"));
@@ -434,7 +467,8 @@ export function convertCompileCommands(rawEntries, options = {}) {
     stats: {
       inputEntries: rawEntries.length,
       processedEntries: converted.length,
-      qnxEntriesDetected,
+      crossEntriesDetected,
+      detectedPlatform: [...detectedPlatforms][0] || "default",
       probedDrivers,
     },
   };
@@ -473,6 +507,7 @@ function parseCliArgs(argv) {
     else if (a === "--mcp-url") opts.mcpUrl = next();
     else if (a === "--repo") opts.repo = next();
     else if (a === "--branch") opts.branch = next();
+    else if (a === "--variant" || a === "--platform") opts.variant = next();
     else if (a === "--sha") opts.sha = next();
     else if (a === "--token") opts.token = next();
     else if (a === "-h" || a === "--help") opts.help = true;
@@ -500,6 +535,7 @@ function printHelp() {
   --mcp-url <url>        索引完成后直接上传至 MCP Server（如 http://10.0.0.10:3100）
   --repo <repo_id>       上传目标仓库 ID（如 team/qnx-engine）
   --branch <branch>      上传目标分支名（默认 main）
+  --variant <platform>   平台/构建变体标识（如 qnx / android / tbox，留空自动识别）
   --sha <commit_sha>     Commit SHA（留空自动读取 git HEAD）
   --token <admin_token>  MCP ADMIN_TOKEN（默认读取 CODE_MCP_ADMIN_TOKEN）`);
 }
@@ -553,7 +589,7 @@ async function main() {
   console.log(
     `      转换完成 -> ${outCompdb}\n` +
       `      处理条数: ${stats.processedEntries}/${stats.inputEntries} | ` +
-      `识别 QNX 条目: ${stats.qnxEntriesDetected} | ` +
+      `识别交叉编译平台: ${stats.detectedPlatform} (${stats.crossEntriesDetected} 条) | ` +
       `实测探测驱动: ${stats.probedDrivers}`
   );
 
@@ -593,7 +629,13 @@ async function main() {
       process.exit(1);
     }
     const sha = opts.sha || detectGitSha(projectRoot);
-    const qs = new URLSearchParams({ repo: opts.repo, branch: opts.branch, sha }).toString();
+    const variant = opts.variant || stats.detectedPlatform || "default";
+    const qs = new URLSearchParams({
+      repo: opts.repo,
+      branch: opts.branch,
+      variant,
+      sha,
+    }).toString();
     const url = `${opts.mcpUrl.replace(/\/+$/, "")}/admin/scip/upload?${qs}`;
     console.log(`[3/3] 正在上传 ${path.basename(outScip)} 至 ${url}...`);
     const headers = { "Content-Type": "application/octet-stream" };

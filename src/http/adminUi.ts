@@ -1547,7 +1547,13 @@ function renderRepos() {
           '<div style="display:flex;align-items:center;gap:6px;">' +
             '<span class="mono" style="font-weight:500;">' + esc(b.name) + '</span>' +
             (b.isDefault ? '<span class="pill-default">default</span>' : '') +
-            (b.scipIndexed ? '<span class="scip-chip">SCIP</span>' : '') +
+            (b.scipIndexed
+              ? ('<span class="scip-chip">SCIP' +
+                  ((b.scipVariants && b.scipVariants.some(v => v !== 'default'))
+                    ? (' · ' + esc(b.scipVariants.filter(v => v !== 'default').join('/')))
+                    : '') +
+                  '</span>')
+              : '') +
             (isIndexingThis ? '<span class="pill-indexing">索引中</span>' : (b.isTracked && !b.isDefault ? '<span class="pill-tracked">tracked</span>' : '')) +
           '</div>' +
         '</td>' +
@@ -1571,7 +1577,13 @@ function renderRepos() {
         '<div class="repo-head">' +
           '<span class="repo-id">' + esc(r.id) + '</span>' +
           '<span class="meta-chip">' + esc(r.provider) + '</span>' +
-          (r.hasScipIndex ? '<span class="scip-chip">SCIP L2</span>' : '') +
+          (r.hasScipIndex
+            ? ('<span class="scip-chip">SCIP L2' +
+                ((r.scipVariants && r.scipVariants.some(v => v !== 'default'))
+                  ? (' · ' + esc(r.scipVariants.filter(v => v !== 'default').join(' / ')))
+                  : '') +
+                '</span>')
+            : '') +
           (r.enabled === false ? '<span class="disabled-chip">已停用</span>' : '') +
         '</div>' +
       '</td>' +

@@ -118,6 +118,7 @@ export function createCodeMcpServer(deps: McpServerDeps): McpServer {
               headSha: m.headSha,
               synced: m.exists,
               hasScipIndex: deps.scipStore?.hasIndex(m.id) ?? false,
+              scipVariants: deps.scipStore?.listRepoVariants(m.id) ?? [],
               branchCount: Math.max(gitBranches.length, indexedBranches.length),
               indexedBranches: indexedBranches.map((b) => ({
                 branch: b.branch,
@@ -190,6 +191,7 @@ export function createCodeMcpServer(deps: McpServerDeps): McpServer {
             isTracked: trackedSet.has(b.name),
             knowledgeIndexed: Boolean(idx),
             scipIndexed: deps.scipStore?.hasIndex(meta.id, b.name) ?? false,
+            scipVariants: deps.scipStore?.listRepoVariants(meta.id, b.name) ?? [],
             fileCount: idx?.fileCount,
             symbolCount: idx?.symbolCount,
             callEdgeCount: idx?.callEdgeCount,
@@ -469,13 +471,13 @@ export function createCodeMcpServer(deps: McpServerDeps): McpServer {
     }
   );
 
-  // 6. find_symbol (SQLite WAL multi-branch SCIP L2 + cross-repo symbol linkage + L1 fallback)
+  // 6. find_symbol (SQLite WAL multi-branch & multi-platform SCIP L2 + platformMatrix + cross-repo linkage)
   server.registerTool(
     "find_symbol",
     {
       title: "Find Symbol Definitions or References",
       description:
-        "Locate symbol definitions or usages across one or more authorized repositories (uses multi-branch L2 SCIP index with cross-repo symbol linkage when available, falls back to branch-aware search).",
+        "Locate symbol definitions or usages across authorized repositories using multi-branch & multi-platform L2 SCIP (e.g. QNX / Android / T-Box). Returns platformMatrix showing which build variants compiled vs excluded the symbol, plus crossRepoSymbols linkage.",
       inputSchema: {
         symbol: z.string().min(1).describe("Symbol name, e.g. OrderService or EdgeProxy::handle"),
         repos: z
@@ -483,6 +485,10 @@ export function createCodeMcpServer(deps: McpServerDeps): McpServer {
           .optional()
           .describe("Optional repo IDs to scope the lookup; defaults to all authorized repos"),
         branch: z.string().optional().describe("Optional branch name for branch-scoped lookup"),
+        variant: z
+          .string()
+          .optional()
+          .describe("Optional build platform/variant filter (e.g. qnx, android, tbox); omit to compare across all indexed variants"),
         mode: z
           .enum(["definition", "references", "all"])
           .optional()
@@ -491,7 +497,7 @@ export function createCodeMcpServer(deps: McpServerDeps): McpServer {
       },
       annotations: { readOnlyHint: true },
     },
-    async ({ symbol, repos, branch, mode, maxResults }, extra) => {
+    async ({ symbol, repos, branch, variant, mode, maxResults }, extra) => {
       const start = Date.now();
       const auth = getAuthContext(extra.authInfo);
       try {
@@ -499,13 +505,20 @@ export function createCodeMcpServer(deps: McpServerDeps): McpServer {
         const lookupMode = mode ?? "all";
         const limit = maxResults ?? 30;
 
-        // Multi-branch L2 SCIP query with cross-repo exact symbol_id linkage (ACL-scoped)
+        // Multi-branch & multi-platform L2 SCIP query with platform compilation diff + cross-repo linkage
         const scipResult = deps.scipStore
           ? deps.scipStore.querySymbol(targetRepos, symbol, lookupMode, limit, {
               branch,
+              variant,
               defaultBranches: deps.registry.getDefaultBranchMap(),
             })
-          : { hits: [], coveredRepos: [], missingRepos: targetRepos, crossRepoSymbols: [] };
+          : {
+              hits: [],
+              coveredRepos: [],
+              missingRepos: targetRepos,
+              crossRepoSymbols: [],
+              platformMatrix: [],
+            };
 
         let fallbackBackend: string | undefined;
         let fallbackHits: Array<Record<string, unknown>> = [];
@@ -532,6 +545,7 @@ export function createCodeMcpServer(deps: McpServerDeps): McpServer {
         deps.audit.log(auth, "find_symbol", targetRepos, true, Date.now() - start, combinedHits.length, {
           symbol,
           branch,
+          variant,
           mode: lookupMode,
           scipRepos: scipResult.coveredRepos.length,
           crossRepoLinks: scipResult.crossRepoSymbols.length,
@@ -541,9 +555,11 @@ export function createCodeMcpServer(deps: McpServerDeps): McpServer {
         return jsonContent({
           symbol,
           branch: branch ?? "default",
+          variant: variant ?? "all",
           mode: lookupMode,
           scipRepos: scipResult.coveredRepos,
           fallbackRepos: scipResult.missingRepos,
+          platformMatrix: scipResult.platformMatrix,
           crossRepoSymbols: scipResult.crossRepoSymbols,
           fallbackBackend,
           count: combinedHits.length,

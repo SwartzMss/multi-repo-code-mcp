@@ -506,4 +506,114 @@ describe("Phase 1 & 2 E2E: SQLite WAL multi-branch SCIP, cross-repo linkage, LRU
     expect(mainCg?.callees.map((c) => c.calleeName)).toContain("validate");
     expect(relCg?.callees.map((c) => c.calleeName)).toContain("validateV2");
   });
+
+  it("compares multi-platform C++ compilation variants (qnx / android / tbox) on a shared codebase via platformMatrix", async () => {
+    const canInitSym = "cxx . . $ vehicle/CanBus#initCanBus().";
+    const androidAudioSym = "cxx . . $ vehicle/AudioHal#openAndroidAudio().";
+
+    // Upload QNX variant: compiles initCanBus in src/can_qnx.cpp#L42 (does NOT compile openAndroidAudio)
+    const qnxScip = encodeScipBinary({
+      documents: [
+        {
+          relativePath: "src/can_qnx.cpp",
+          language: "cpp",
+          occurrences: [
+            { line: 42, col: 6, symbol: canInitSym, symbolRoles: SCIP_ROLE_DEFINITION },
+            { line: 88, col: 4, symbol: canInitSym, symbolRoles: SCIP_ROLE_READ_ACCESS },
+          ],
+          symbols: [{ symbol: canInitSym, displayName: "initCanBus", documentation: ["QNX Neutrino CAN driver"] }],
+        },
+      ],
+    });
+    const rQnx = await fetch(
+      `${baseUrl}/admin/scip/upload?repo=risk/anti-fraud-engine&branch=main&variant=qnx&sha=aaaa1111`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream", "X-Admin-Token": "phase2-admin" },
+        body: Buffer.from(qnxScip),
+      }
+    );
+    expect(rQnx.status).toBe(200);
+    expect(((await rQnx.json()) as any).variant).toBe("qnx");
+
+    // Upload T-Box variant: compiles initCanBus in src/can_tbox.cpp#L19
+    const tboxScip = encodeScipBinary({
+      documents: [
+        {
+          relativePath: "src/can_tbox.cpp",
+          language: "cpp",
+          occurrences: [
+            { line: 19, col: 6, symbol: canInitSym, symbolRoles: SCIP_ROLE_DEFINITION },
+          ],
+          symbols: [{ symbol: canInitSym, displayName: "initCanBus", documentation: ["T-Box SocketCAN driver"] }],
+        },
+      ],
+    });
+    const rTbox = await fetch(
+      `${baseUrl}/admin/scip/upload?repo=risk/anti-fraud-engine&branch=main&variant=tbox&sha=aaaa1111`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream", "X-Admin-Token": "phase2-admin" },
+        body: Buffer.from(tboxScip),
+      }
+    );
+    expect(rTbox.status).toBe(200);
+
+    // Upload Android variant: does NOT compile initCanBus, compiles openAndroidAudio instead
+    const androidScip = encodeScipBinary({
+      documents: [
+        {
+          relativePath: "src/audio_android.cpp",
+          language: "cpp",
+          occurrences: [
+            { line: 10, col: 6, symbol: androidAudioSym, symbolRoles: SCIP_ROLE_DEFINITION },
+          ],
+          symbols: [{ symbol: androidAudioSym, displayName: "openAndroidAudio", documentation: [] }],
+        },
+      ],
+    });
+    const rAndroid = await fetch(
+      `${baseUrl}/admin/scip/upload?repo=risk/anti-fraud-engine&branch=main&variant=android&sha=aaaa1111`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream", "X-Admin-Token": "phase2-admin" },
+        body: Buffer.from(androidScip),
+      }
+    );
+    expect(rAndroid.status).toBe(200);
+
+    // Query find_symbol WITHOUT variant -> returns cross-platform platformMatrix (compiledIn vs notCompiledIn)
+    const diffRes = await callMcp(baseUrl, "full-access-tok", {
+      jsonrpc: "2.0",
+      id: 30,
+      method: "tools/call",
+      params: {
+        name: "find_symbol",
+        arguments: { symbol: "initCanBus", repos: ["risk/anti-fraud-engine"], mode: "all" },
+      },
+    });
+    const diffData = JSON.parse(diffRes.json.result.content[0].text);
+    expect(diffData.platformMatrix).toHaveLength(1);
+    const matrix = diffData.platformMatrix[0];
+    expect(matrix.indexedVariants).toEqual(["android", "default", "qnx", "tbox"]);
+    expect(matrix.compiledIn.map((c: any) => c.variant)).toEqual(["qnx", "tbox"]);
+    expect(matrix.compiledIn.find((c: any) => c.variant === "qnx").definitions).toEqual(["src/can_qnx.cpp#L42"]);
+    expect(matrix.compiledIn.find((c: any) => c.variant === "tbox").definitions).toEqual(["src/can_tbox.cpp#L19"]);
+    expect(matrix.notCompiledIn).toContain("android");
+
+    // Query with explicit variant="qnx" -> filters strictly to QNX hits with [qnx] citation
+    const qnxOnlyRes = await callMcp(baseUrl, "full-access-tok", {
+      jsonrpc: "2.0",
+      id: 31,
+      method: "tools/call",
+      params: {
+        name: "find_symbol",
+        arguments: { symbol: "initCanBus", repos: ["risk/anti-fraud-engine"], variant: "qnx", mode: "definition" },
+      },
+    });
+    const qnxOnlyData = JSON.parse(qnxOnlyRes.json.result.content[0].text);
+    expect(qnxOnlyData.hits).toHaveLength(1);
+    expect(qnxOnlyData.hits[0].variant).toBe("qnx");
+    expect(qnxOnlyData.hits[0].citation).toBe("risk/anti-fraud-engine@main[qnx](aaaa1111):src/can_qnx.cpp#L42");
+  });
 });
