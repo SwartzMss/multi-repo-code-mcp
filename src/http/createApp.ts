@@ -55,7 +55,7 @@ const RepoUpsertSchema = z.object({
   providerPath: z.string().optional(),
   remoteUrl: z.string().optional(),
   localPath: z.string().optional(),
-  defaultBranch: z.string().min(1).default("main"),
+  defaultBranch: z.string().optional(),
   trackedBranches: z.array(z.string()).optional(),
   languages: z.array(z.string()).optional(),
   visibility: z.enum(["private", "internal", "public"]).default("private"),
@@ -243,11 +243,14 @@ function normalizeRepoInput(
   parsed: z.infer<typeof RepoUpsertSchema>,
   config?: Pick<AppConfig, "gitlabUrl" | "githubApiUrl" | "authProviders">
 ): RepoConfig {
-  const defaultBranch = parsed.defaultBranch.trim() || "main";
+  const defaultBranch = parsed.defaultBranch?.trim() || undefined;
+  const cleanedTracked = (parsed.trackedBranches ?? []).map((s) => s.trim()).filter(Boolean);
   const tracked =
-    parsed.trackedBranches && parsed.trackedBranches.length > 0
-      ? [...new Set([defaultBranch, ...parsed.trackedBranches.map((s) => s.trim()).filter(Boolean)])]
-      : [defaultBranch];
+    cleanedTracked.length > 0
+      ? [...new Set([...(defaultBranch ? [defaultBranch] : []), ...cleanedTracked])]
+      : defaultBranch
+        ? [defaultBranch]
+        : [];
   const remoteUrl = normalizeRemoteUrl(parsed.remoteUrl);
   const localPath = parsed.localPath?.trim() || undefined;
   const resolvedId = parsed.id || inferRepoId(remoteUrl, localPath);
@@ -580,8 +583,8 @@ export function createApp(deps: AppDependencies): Express {
     res.status(400).json({ error: "请先填写 Git Remote URL 再检测分支" });
   });
 
-  // Manual repo onboarding (POST) — persists to repos.json & hot-reloads immediately
-  app.post("/admin/api/repos", (req: Request, res: Response) => {
+  // Manual repo onboarding (POST) — auto-detects real remote defaultBranch if omitted, persists & hot-reloads
+  app.post("/admin/api/repos", async (req: Request, res: Response) => {
     if (!verifyAdminSecret(req, deps.config.adminToken)) {
       res.status(401).json({ error: "Invalid admin token" });
       return;
@@ -602,6 +605,22 @@ export function createApp(deps: AppDependencies): Express {
     if (deps.registry.getConfig(repoCfg.id)) {
       res.status(409).json({ error: `Repository already exists: ${repoCfg.id}` });
       return;
+    }
+
+    // If defaultBranch was not explicitly provided, probe remote HEAD automatically (never hardcode "main")
+    if (!repoCfg.defaultBranch && repoCfg.provider !== "local" && repoCfg.remoteUrl) {
+      try {
+        const detected = await detectRemoteBranches(repoCfg.remoteUrl, repoCfg.provider, deps.config, 3_000);
+        if (detected.defaultBranch) {
+          repoCfg = {
+            ...repoCfg,
+            defaultBranch: detected.defaultBranch,
+            trackedBranches: [...new Set([detected.defaultBranch, ...(repoCfg.trackedBranches ?? [])])],
+          };
+        }
+      } catch {
+        // Offline or auth pending — RefreshManager will auto-detect upon first clone
+      }
     }
 
     const updated = [...deps.registry.getAllConfigs(), repoCfg].sort((a, b) =>

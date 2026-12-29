@@ -14,6 +14,7 @@ export interface SyncResult {
   repo: string;
   status: "cloned" | "updated" | "skipped" | "error";
   message?: string;
+  detectedDefaultBranch?: string;
 }
 
 export interface RemoteBranchDetectionResult {
@@ -91,7 +92,8 @@ export function assertSafeRemoteUrl(rawUrl: string): string {
 export async function detectRemoteBranches(
   remoteUrl: string,
   provider: "gitlab" | "github" | "local",
-  config: AppConfig
+  config: AppConfig,
+  timeoutMs = 12_000
 ): Promise<RemoteBranchDetectionResult> {
   const safeUrl = assertSafeRemoteUrl(remoteUrl);
   const cleanUrl = stripUrlCredentials(safeUrl);
@@ -104,7 +106,7 @@ export async function detectRemoteBranches(
     const { stdout } = await execFileAsync(
       "git",
       ["ls-remote", "--symref", "--heads", "--", cleanUrl],
-      { env, timeout: 12_000, maxBuffer: 4 * 1024 * 1024 }
+      { env, timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 }
     );
     return parseLsRemoteOutput(stdout);
   } catch (err: unknown) {
@@ -223,6 +225,30 @@ function buildGitAuthEnv(repo: RepoConfig, config: AppConfig): NodeJS.ProcessEnv
   return env;
 }
 
+async function detectClonedHeadBranch(absPath: string): Promise<string | undefined> {
+  try {
+    const { stdout } = await execFileAsync("git", ["-C", absPath, "symbolic-ref", "--short", "HEAD"], {
+      timeout: 5_000,
+    });
+    const name = stdout.trim();
+    if (name && name !== "HEAD") return name;
+  } catch {
+    // ignore
+  }
+  try {
+    const { stdout } = await execFileAsync(
+      "git",
+      ["-C", absPath, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+      { timeout: 5_000 }
+    );
+    const name = stdout.trim().replace(/^origin\//, "");
+    if (name) return name;
+  } catch {
+    // ignore
+  }
+  return undefined;
+}
+
 export async function syncRepository(
   repo: RepoConfig,
   registry: RepoRegistry,
@@ -234,33 +260,42 @@ export async function syncRepository(
 
   const absPath = registry.getRepoAbsPath(repo);
   const cleanUrl = stripUrlCredentials(repo.remoteUrl);
-  const branch = assertValidRefName(repo.defaultBranch ?? "main");
+  const requestedBranch = repo.defaultBranch ? assertValidRefName(repo.defaultBranch) : undefined;
   const env = buildGitAuthEnv(repo, config);
 
   try {
     if (!fs.existsSync(path.join(absPath, ".git"))) {
       fs.mkdirSync(path.dirname(absPath), { recursive: true });
-      try {
+      if (!requestedBranch) {
+        // Auto-detect remote's real default branch (HEAD) instead of assuming "main"
         await execFileAsync(
           "git",
-          ["clone", "--depth", "50", "--no-single-branch", "--branch", branch, "--", cleanUrl, absPath],
+          ["clone", "--depth", "50", "--no-single-branch", "--", cleanUrl, absPath],
           { env, timeout: GIT_SYNC_TIMEOUT_MS }
         );
-      } catch (cloneErr: unknown) {
-        const msg = cloneErr instanceof Error ? cloneErr.message : String(cloneErr);
-        // If configured branch doesn't exist yet (e.g. repo uses master instead of main), fall back to remote HEAD
-        if (msg.includes("Remote branch") && msg.includes("not found")) {
-          fs.rmSync(absPath, { recursive: true, force: true });
+      } else {
+        try {
           await execFileAsync(
             "git",
-            ["clone", "--depth", "50", "--no-single-branch", "--", cleanUrl, absPath],
+            ["clone", "--depth", "50", "--no-single-branch", "--branch", requestedBranch, "--", cleanUrl, absPath],
             { env, timeout: GIT_SYNC_TIMEOUT_MS }
           );
-        } else {
-          throw cloneErr;
+        } catch (cloneErr: unknown) {
+          const msg = cloneErr instanceof Error ? cloneErr.message : String(cloneErr);
+          if (msg.includes("Remote branch") && msg.includes("not found")) {
+            fs.rmSync(absPath, { recursive: true, force: true });
+            await execFileAsync(
+              "git",
+              ["clone", "--depth", "50", "--no-single-branch", "--", cleanUrl, absPath],
+              { env, timeout: GIT_SYNC_TIMEOUT_MS }
+            );
+          } else {
+            throw cloneErr;
+          }
         }
       }
-      return { repo: repo.id, status: "cloned" };
+      const detectedDefaultBranch = await detectClonedHeadBranch(absPath);
+      return { repo: repo.id, status: "cloned", detectedDefaultBranch };
     }
 
     await execFileAsync("git", ["-C", absPath, "remote", "set-url", "origin", cleanUrl], {
@@ -272,11 +307,26 @@ export async function syncRepository(
       ["-C", absPath, "fetch", "--prune", "--depth", "50", "origin", "+refs/heads/*:refs/remotes/origin/*"],
       { env, timeout: GIT_SYNC_TIMEOUT_MS }
     );
-    await execFileAsync("git", ["-C", absPath, "checkout", "-B", branch, `origin/${branch}`], {
-      env,
-      timeout: GIT_SYNC_TIMEOUT_MS,
-    });
-    return { repo: repo.id, status: "updated" };
+    const activeBranch = requestedBranch ?? (await detectClonedHeadBranch(absPath));
+    if (activeBranch) {
+      try {
+        await execFileAsync("git", ["-C", absPath, "checkout", "-B", activeBranch, `origin/${activeBranch}`], {
+          env,
+          timeout: GIT_SYNC_TIMEOUT_MS,
+        });
+      } catch {
+        // Fallback if remote default branch was renamed
+        const fallback = await detectClonedHeadBranch(absPath);
+        if (fallback && fallback !== activeBranch) {
+          await execFileAsync("git", ["-C", absPath, "checkout", "-B", fallback, `origin/${fallback}`], {
+            env,
+            timeout: GIT_SYNC_TIMEOUT_MS,
+          });
+        }
+      }
+    }
+    const detectedDefaultBranch = await detectClonedHeadBranch(absPath);
+    return { repo: repo.id, status: "updated", detectedDefaultBranch };
   } catch (err: unknown) {
     const rawMsg = err instanceof Error ? err.message : String(err);
     const safeMsg = rawMsg

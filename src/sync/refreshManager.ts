@@ -286,15 +286,30 @@ export class RefreshManager extends EventEmitter {
         }
         this.logStep(job, `Git 同步完成 (${syncRes.status})`);
 
-        // Best-effort sync true visibility from GitLab/GitHub API (defaults safely to private)
+        // Persist auto-detected defaultBranch and/or true remote visibility if changed
         const detectedVis = await fetchRemoteRepoVisibility(repo, this.config);
-        if (detectedVis && detectedVis !== repo.visibility) {
-          const updatedConfigs = this.registry
-            .getAllConfigs()
-            .map((r) => (r.id === repo.id ? { ...r, visibility: detectedVis } : r));
+        const detectedBranch = syncRes.detectedDefaultBranch;
+        const needBranchUpdate = Boolean(detectedBranch && !repo.defaultBranch);
+        const needVisUpdate = Boolean(detectedVis && detectedVis !== repo.visibility);
+        if (needBranchUpdate || needVisUpdate) {
+          const updatedConfigs = this.registry.getAllConfigs().map((r) => {
+            if (r.id !== repo.id) return r;
+            const nextDefault = needBranchUpdate && detectedBranch ? detectedBranch : r.defaultBranch;
+            const nextTracked =
+              needBranchUpdate && detectedBranch
+                ? [...new Set([detectedBranch, ...(r.trackedBranches ?? [])])]
+                : r.trackedBranches;
+            return {
+              ...r,
+              defaultBranch: nextDefault,
+              trackedBranches: nextTracked,
+              visibility: needVisUpdate && detectedVis ? detectedVis : r.visibility,
+            };
+          });
           writeReposConfigAtomic(this.config.reposConfigPath, updatedConfigs);
           this.registry.reload(updatedConfigs);
-          this.logStep(job, `已自动同步远端可见性: ${detectedVis}`);
+          if (needBranchUpdate) this.logStep(job, `已自动识别默认分支: ${detectedBranch}`);
+          if (needVisUpdate) this.logStep(job, `已自动同步远端可见性: ${detectedVis}`);
         }
       } else {
         this.logStep(job, "本地目录仓库，跳过远端 Git 同步");
