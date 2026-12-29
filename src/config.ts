@@ -127,11 +127,14 @@ export function loadRepoConfigs(configPath: string): RepoConfig[] {
   const list = Array.isArray(parsed) ? parsed : parsed.repos ?? [];
   return list.map((r) => {
     const id = assertSafeRepoId(r.id);
-    const defaultBranch = r.defaultBranch?.trim() || "main";
+    const defaultBranch = r.defaultBranch?.trim() || undefined;
+    const cleanedTracked = (r.trackedBranches ?? []).map((b) => b.trim()).filter(Boolean);
     const trackedBranches =
-      r.trackedBranches && r.trackedBranches.length > 0
-        ? [...new Set([defaultBranch, ...r.trackedBranches.map((b) => b.trim()).filter(Boolean)])]
-        : [defaultBranch];
+      cleanedTracked.length > 0
+        ? [...new Set([...(defaultBranch ? [defaultBranch] : []), ...cleanedTracked])]
+        : defaultBranch
+          ? [defaultBranch]
+          : [];
     return {
       ...r,
       id,
