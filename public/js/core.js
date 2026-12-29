@@ -1,0 +1,310 @@
+const VIEW_META = {
+  overview: { title: 'Code MCP 服务台 · 总览大盘', desc: '多仓库代码知识规模、索引覆盖率、符号分布与高并发底座实时监控' },
+  repos: { title: 'Code MCP 服务台 · 仓库与分支', desc: '已接入代码仓库目录、追踪分支索引状态与知识图谱快捷入口' },
+  graph: { title: 'Code MCP 服务台 · 代码知识图谱', desc: '交互式函数调用关系图谱（Call Graph）与文件模块依赖图谱可视化探索' },
+  connect: { title: 'Code MCP 服务台 · MCP 接入指南', desc: 'IDE / AI Agent 一键接入配置生成、个人 Token 权限实时自检与工具能力速查' },
+  audit: { title: 'Code MCP 管理台 · MCP 权限审计', desc: '终端用户 Token 鉴权决策、工具调用明细与响应延迟实时追踪（仅管理员可见）' }
+};
+
+let activeView = 'overview';
+let state = {
+  auth: { role: 'guest', authEnabled: true, usingDefaultPassword: false, authProviders: ['gitlab', 'github'] },
+  repos: [], jobs: [], audit: [], summary: {}, analytics: {}, schedule: {}
+};
+let expandedRepos = new Set();
+let editingRepoId = null;
+let pendingDeleteRepoId = null;
+let scipOnlyFilter = false;
+let eventSource = null;
+
+// Branch Auto-Detect & Multi-Select Picker State inside Repo Modal
+let branchForm = {
+  available: [],
+  defaultBranch: '',
+  selected: new Set(),
+  menuOpen: false,
+  filter: '',
+  detecting: false,
+  lastDetectedUrl: '',
+  debounceTimer: null
+};
+
+// Knowledge Graph Interactive State
+let graphState = {
+  repo: '',
+  branch: '',
+  mode: 'call',
+  layout: 'radial',
+  limit: 24,
+  focusSymbol: '',
+  data: null,
+  nodes: [],
+  edges: [],
+  columns: [],
+  selectedNodeId: null,
+  hoverNodeId: null,
+  inspectorTab: 'hubs',
+  symbolFilter: '',
+  tx: 0,
+  ty: 0,
+  scale: 1,
+  draggingNode: null,
+  dragOffX: 0,
+  dragOffY: 0,
+  panning: false,
+  panStartX: 0,
+  panStartY: 0,
+  panOrigTx: 0,
+  panOrigTy: 0
+};
+
+function esc(str) {
+  return String(str ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function fmtNum(n) {
+  return Number(n || 0).toLocaleString('en-US');
+}
+
+function showToast(message, type = 'info') {
+  const stack = document.getElementById('toastStack');
+  const card = document.createElement('div');
+  card.className = 'toast-card ' + type;
+  card.innerHTML =
+    '<span class="toast-dot"></span>' +
+    '<div class="toast-msg">' + esc(message) + '</div>' +
+    '<button type="button" class="toast-close" aria-label="关闭">×</button>';
+  const close = () => { if (card.parentNode) card.parentNode.removeChild(card); };
+  card.querySelector('.toast-close').addEventListener('click', close);
+  stack.appendChild(card);
+  setTimeout(close, type === 'error' ? 5000 : 3200);
+}
+
+function setFormError(msg) {
+  const el = document.getElementById('repoFormError');
+  if (!msg) {
+    el.textContent = '';
+    el.classList.add('hidden');
+  } else {
+    el.textContent = msg;
+    el.classList.remove('hidden');
+  }
+}
+
+function isAdmin() {
+  return state.auth?.role === 'admin';
+}
+
+function openLoginModal() {
+  document.getElementById('loginFormError').textContent = '';
+  document.getElementById('loginFormError').classList.add('hidden');
+  document.getElementById('loginPassword').value = '';
+  document.getElementById('loginModal').classList.add('open');
+  setTimeout(() => {
+    const u = document.getElementById('loginUsername');
+    if (u && !u.value.trim()) u.focus();
+    else document.getElementById('loginPassword').focus();
+  }, 40);
+}
+
+function closeLoginModal() {
+  document.getElementById('loginModal').classList.remove('open');
+}
+
+async function submitLogin() {
+  const errEl = document.getElementById('loginFormError');
+  const username = document.getElementById('loginUsername').value.trim();
+  const password = document.getElementById('loginPassword').value;
+  if (!username || !password) {
+    errEl.textContent = '请输入管理员账号与密码';
+    errEl.classList.remove('hidden');
+    return;
+  }
+  const btn = document.getElementById('btnSubmitLogin');
+  btn.disabled = true;
+  btn.textContent = '登录中...';
+  try {
+    const res = await fetch('/api/auth/login', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      errEl.textContent = data.error || '登录失败';
+      errEl.classList.remove('hidden');
+      return;
+    }
+    closeLoginModal();
+    showToast('已登录管理员账号：' + (data.username || username), 'success');
+    await loadOverview();
+  } catch (err) {
+    errEl.textContent = err.message || '网络异常，请重试';
+    errEl.classList.remove('hidden');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '登录管理台';
+  }
+}
+
+async function performLogout() {
+  try {
+    await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+    if (activeView === 'audit') switchView('overview');
+    await loadOverview();
+    showToast('已退出管理模式，当前为游客只读视角', 'info');
+  } catch (err) {
+    showToast('退出失败：' + err.message, 'error');
+  }
+}
+
+function renderRoleChrome() {
+  const admin = isAdmin();
+  const auth = state.auth || {};
+  document.getElementById('adminNavSection').classList.toggle('hidden', !admin);
+  document.getElementById('guestTopActions').classList.toggle('hidden', admin);
+  document.getElementById('adminTopActions').classList.toggle('hidden', !admin);
+
+  const badge = document.getElementById('roleBadge');
+  badge.classList.toggle('admin', admin);
+  badge.textContent = admin ? ('管理员 · ' + (auth.username || 'admin')) : '游客只读';
+
+  document.getElementById('btnTopLogin').classList.toggle('hidden', admin || auth.authEnabled === false);
+  document.getElementById('btnTopLogout').classList.toggle('hidden', !admin || auth.authEnabled === false);
+
+  const goBtn = document.getElementById('btnGoReposFromOverview');
+  if (goBtn) goBtn.textContent = admin ? '管理仓库' : '浏览仓库';
+
+  if (!admin && activeView === 'audit') {
+    switchView('overview');
+  }
+}
+
+async function api(urlPath, options = {}) {
+  const headers = Object.assign({ 'Content-Type': 'application/json' }, options.headers || {});
+  const res = await fetch(urlPath, Object.assign({ credentials: 'same-origin' }, options, { headers }));
+  const data = await res.json();
+  if (!res.ok) {
+    if (res.status === 401 && data.code === 'ADMIN_AUTH_REQUIRED') {
+      openLoginModal();
+    }
+    throw new Error(data.error || '请求失败');
+  }
+  return data;
+}
+
+function switchView(viewName) {
+  if (!VIEW_META[viewName]) return;
+  if (viewName === 'audit' && !isAdmin()) {
+    openLoginModal();
+    showToast('请先登录管理员账号后查看权限审计', 'info');
+    return;
+  }
+  activeView = viewName;
+  document.querySelectorAll('.nav-item[data-view]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.view === viewName);
+  });
+  Object.keys(VIEW_META).forEach(k => {
+    const el = document.getElementById('view-' + k);
+    if (el) el.classList.toggle('hidden', k !== viewName);
+  });
+  document.getElementById('viewTitle').textContent = VIEW_META[viewName].title;
+  document.getElementById('viewSubtitle').textContent = VIEW_META[viewName].desc;
+
+  if (viewName === 'connect') {
+    renderConnectGuide();
+  } else if (viewName === 'graph') {
+    syncGraphSelectors();
+    if (graphState.repo && (!graphState.data || graphState.data.repo !== graphState.repo || graphState.data.branch !== graphState.branch)) {
+      loadGraphData();
+    }
+  }
+}
+
+function openGraphFor(repoId, branchName) {
+  graphState.repo = repoId;
+  graphState.branch = branchName || '';
+  graphState.focusSymbol = '';
+  graphState.selectedNodeId = null;
+  document.getElementById('graphSymbolInput').value = '';
+  switchView('graph');
+  syncGraphSelectors();
+  loadGraphData();
+}
+
+async function loadOverview() {
+  try {
+    state = await api('/admin/api/overview');
+    renderAll();
+  } catch (err) {
+    const tbody = document.getElementById('reposTbody');
+    if (tbody) {
+      tbody.innerHTML = '<tr><td colspan="4" class="empty-cell" style="color:var(--error);">' + esc(err.message) + '</td></tr>';
+    }
+  }
+}
+
+function connectSse() {
+  if (eventSource) eventSource.close();
+  eventSource = new EventSource('/admin/api/events');
+  eventSource.onopen = () => {
+    document.getElementById('ssePill').classList.remove('offline');
+    document.getElementById('sseText').textContent = '实时同步已连接';
+  };
+  eventSource.onerror = () => {
+    document.getElementById('ssePill').classList.add('offline');
+    document.getElementById('sseText').textContent = '重连中...';
+  };
+  eventSource.addEventListener('progress', (ev) => {
+    const job = JSON.parse(ev.data);
+    const repo = (state.repos || []).find(r => r.id === job.repoId);
+    if (repo) repo.latestJob = job;
+    renderRepos();
+  });
+  eventSource.addEventListener('job_finished', (ev) => {
+    try {
+      const job = JSON.parse(ev.data);
+      if (job.state === 'failed') {
+        showToast(job.repoId + ' 刷新失败：' + (job.error || '请查看日志'), 'error');
+      } else if (job.noChanges) {
+        showToast(job.repoId + '：代码无变更，已是最新', 'info');
+      } else {
+        showToast(job.repoId + '：知识与调用关系已更新', 'success');
+      }
+    } catch {}
+    loadOverview();
+  });
+  eventSource.addEventListener('repos_changed', () => loadOverview());
+}
+
+function classifyRepoStatus(r) {
+  const st = r.latestJob?.state;
+  if (st === 'queued' || st === 'syncing_git' || st === 'indexing_branches') return 'active';
+  if (st === 'failed') return 'failed';
+  if (st === 'completed' || (r.indexedBranches && r.indexedBranches.length > 0)) return 'completed';
+  return 'idle';
+}
+
+function renderAll() {
+  const s = state.summary || {};
+  const activeCount = s.activeJobs ?? 0;
+  document.getElementById('kpiRepos').textContent = fmtNum(s.totalRepos ?? 0);
+  document.getElementById('kpiBranches').textContent = fmtNum(s.totalIndexedBranches ?? 0);
+  document.getElementById('kpiActive').textContent = fmtNum(activeCount);
+  document.getElementById('kpiActiveHint').classList.toggle('hidden', activeCount === 0);
+  document.getElementById('kpiSymbols').textContent = fmtNum(s.totalSymbols ?? 0);
+  document.getElementById('kpiEdges').textContent = fmtNum(s.totalCallEdges ?? 0);
+  document.getElementById('kpiScip').textContent = fmtNum(s.scipIndexedRepos ?? 0);
+
+  document.getElementById('navRepoCount').textContent = fmtNum(s.totalRepos ?? 0);
+  document.getElementById('navAuditCount').textContent = fmtNum((state.audit || []).length);
+  document.getElementById('railRepoCount').textContent = fmtNum(s.totalRepos ?? 0) + ' 个仓库在线托管 · SQLite WAL';
+
+  renderRoleChrome();
+  renderOverviewCharts();
+  renderRepos();
+  renderAudit();
+  renderConnectGuide();
+  syncGraphSelectors();
+}

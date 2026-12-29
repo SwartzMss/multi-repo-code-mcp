@@ -240,10 +240,11 @@ describe("Multi-branch support, call-graph refresh pipeline, and Admin Web Conso
     const uiRes = await fetch(`${baseUrl}/admin`);
     expect(uiRes.status).toBe(200);
     const html = await uiRes.text();
-    expect(html).toContain("Code MCP 管理台");
+    expect(html).toContain("Code MCP 服务台");
     expect(html).toContain('id="view-overview"');
     expect(html).toContain('id="view-repos"');
     expect(html).toContain('id="view-graph"');
+    expect(html).toContain('id="view-connect"');
     expect(html).toContain('id="view-audit"');
 
     // 3b. Overview analytics & interactive Knowledge Graph API (/admin/api/graph)

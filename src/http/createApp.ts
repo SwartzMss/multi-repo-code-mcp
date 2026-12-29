@@ -25,7 +25,7 @@ import { writeReposConfigAtomic } from "../sync/discover.js";
 import { detectRemoteBranches, syncAllRepositories, syncRepository } from "../sync/gitSync.js";
 import type { RefreshManager } from "../sync/refreshManager.js";
 import type { RefreshJobProgress, RepoConfig } from "../types.js";
-import { renderAdminUiHtml } from "./adminUi.js";
+import { renderAdminUiHtml, resolvePortalPublicDir } from "./adminUi.js";
 import { MetricsRegistry } from "./metrics.js";
 import { UserRateLimiter } from "./rateLimit.js";
 
@@ -351,6 +351,17 @@ export function createApp(deps: AppDependencies): Express {
   app.use(express.json({ limit: "2mb" }));
 
   // --- Built-in Code MCP Web Service Portal (Guest Read-Only + Admin Console) ---
+  app.use(
+    "/assets",
+    express.static(resolvePortalPublicDir(), {
+      index: false,
+      etag: true,
+      maxAge: 0,
+      setHeaders: (res) => {
+        res.setHeader("Cache-Control", "no-cache");
+      },
+    })
+  );
   const servePortalHtml = (_req: Request, res: Response) => {
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     res.setHeader("Cache-Control", "no-store");

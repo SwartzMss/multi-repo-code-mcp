@@ -1,0 +1,338 @@
+/* ==================== EVENT BINDINGS ==================== */
+document.getElementById('btnAddRepo').addEventListener('click', () => openRepoModal());
+document.getElementById('btnRefreshAll').addEventListener('click', () => triggerRefreshAll(false));
+document.getElementById('btnCloseRepoModal').addEventListener('click', closeRepoModal);
+document.getElementById('btnCancelRepoModal').addEventListener('click', closeRepoModal);
+document.getElementById('btnSubmitRepo').addEventListener('click', submitRepoForm);
+document.getElementById('fRemoteUrl').addEventListener('input', previewRepoIdentity);
+document.getElementById('btnDetectBranches').addEventListener('click', () => detectBranches(false));
+document.getElementById('fDefaultBranch').addEventListener('input', (ev) => {
+  branchForm.defaultBranch = ev.target.value.trim();
+  renderBranchFormControls();
+});
+document.getElementById('trackedTrigger').addEventListener('click', (ev) => {
+  const rem = ev.target.closest('[data-remove-branch]');
+  if (rem) {
+    ev.stopPropagation();
+    const br = rem.dataset.removeBranch;
+    if (br) {
+      branchForm.selected.delete(br);
+      renderBranchFormControls();
+    }
+    return;
+  }
+  branchForm.menuOpen = !branchForm.menuOpen;
+  renderBranchFormControls();
+  if (branchForm.menuOpen) document.getElementById('trackedFilterInput').focus();
+});
+document.getElementById('btnTrackedClose').addEventListener('click', () => {
+  branchForm.menuOpen = false;
+  renderBranchFormControls();
+});
+document.getElementById('trackedFilterInput').addEventListener('input', (ev) => {
+  branchForm.filter = ev.target.value;
+  renderBranchFormControls();
+});
+document.getElementById('trackedFilterInput').addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter') {
+    ev.preventDefault();
+    const raw = ev.target.value.trim();
+    if (raw) {
+      branchForm.selected.add(raw);
+      branchForm.filter = '';
+      ev.target.value = '';
+      renderBranchFormControls();
+    }
+  }
+});
+document.getElementById('btnTrackedAddPattern').addEventListener('click', () => {
+  const raw = (branchForm.filter || '').trim();
+  if (raw) {
+    branchForm.selected.add(raw);
+    branchForm.filter = '';
+    document.getElementById('trackedFilterInput').value = '';
+    renderBranchFormControls();
+  }
+});
+document.getElementById('btnTrackedSelectFiltered').addEventListener('click', () => {
+  const q = (branchForm.filter || '').trim().toLowerCase();
+  branchForm.available.filter(b => !q || b.toLowerCase().includes(q)).forEach(b => branchForm.selected.add(b));
+  renderBranchFormControls();
+});
+document.getElementById('btnTrackedClearAll').addEventListener('click', () => {
+  branchForm.selected = new Set();
+  renderBranchFormControls();
+});
+document.getElementById('trackedOptionsList').addEventListener('change', (ev) => {
+  const cb = ev.target.closest('input[data-toggle-branch]');
+  if (!cb) return;
+  const br = cb.dataset.toggleBranch;
+  if (!br) return;
+  if (cb.checked) branchForm.selected.add(br);
+  else branchForm.selected.delete(br);
+  renderBranchFormControls();
+});
+document.addEventListener('click', (ev) => {
+  if (branchForm.menuOpen && !ev.target.closest('#trackedPicker')) {
+    branchForm.menuOpen = false;
+    renderBranchFormControls();
+  }
+});
+document.getElementById('btnConfirmCancel').addEventListener('click', closeDeleteConfirm);
+document.getElementById('btnConfirmOk').addEventListener('click', executeDeleteRepo);
+document.getElementById('btnCloseLogModal').addEventListener('click', () => document.getElementById('logModal').classList.remove('open'));
+document.getElementById('btnGoReposFromOverview').addEventListener('click', () => switchView('repos'));
+document.getElementById('btnEmptyGoRepos').addEventListener('click', () => switchView('repos'));
+document.getElementById('btnQuickConnect').addEventListener('click', () => switchView('connect'));
+document.getElementById('btnTopLogin').addEventListener('click', openLoginModal);
+document.getElementById('btnTopLogout').addEventListener('click', performLogout);
+document.getElementById('btnCloseLoginModal').addEventListener('click', closeLoginModal);
+document.getElementById('btnCancelLoginModal').addEventListener('click', closeLoginModal);
+document.getElementById('btnSubmitLogin').addEventListener('click', submitLogin);
+document.getElementById('loginPassword').addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter') { ev.preventDefault(); submitLogin(); }
+});
+
+// MCP Self-Service Onboarding events
+document.getElementById('snippetTokenInput').addEventListener('input', renderConnectGuide);
+document.getElementById('btnToggleSnippetToken').addEventListener('click', () => {
+  const el = document.getElementById('snippetTokenInput');
+  const show = el.type === 'password';
+  el.type = show ? 'text' : 'password';
+  document.getElementById('btnToggleSnippetToken').textContent = show ? '隐藏' : '显示';
+});
+document.getElementById('btnCopyEndpoint').addEventListener('click', () => copyText(getMcpEndpointUrl(), '已复制 MCP 接入地址'));
+document.getElementById('btnCopySnippet').addEventListener('click', () => copyText(document.getElementById('connectCodeBlock').textContent || '', '已复制客户端配置'));
+document.getElementById('btnToggleTestToken').addEventListener('click', () => {
+  const el = document.getElementById('tokenTestInput');
+  const show = el.type === 'password';
+  el.type = show ? 'text' : 'password';
+  document.getElementById('btnToggleTestToken').textContent = show ? '隐藏' : '显示';
+});
+document.getElementById('btnRunTokenTest').addEventListener('click', runTokenPermissionTest);
+document.getElementById('tokenTestInput').addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter') { ev.preventDefault(); runTokenPermissionTest(); }
+});
+document.getElementById('tokenTestResult').addEventListener('click', (ev) => {
+  const chip = ev.target.closest('[data-connect-graph]');
+  if (chip) openGraphFor(chip.dataset.connectGraph);
+});
+
+document.querySelectorAll('.nav-item[data-view]').forEach(btn => {
+  btn.addEventListener('click', () => switchView(btn.dataset.view));
+});
+
+['repoModal', 'logModal', 'confirmModal', 'loginModal'].forEach(modalId => {
+  const el = document.getElementById(modalId);
+  el.addEventListener('click', (ev) => {
+    if (ev.target === el) {
+      if (modalId === 'repoModal') closeRepoModal();
+      else if (modalId === 'confirmModal') closeDeleteConfirm();
+      else if (modalId === 'loginModal') closeLoginModal();
+      else el.classList.remove('open');
+    }
+  });
+});
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape') { closeRepoModal(); closeDeleteConfirm(); closeLoginModal(); document.getElementById('logModal').classList.remove('open'); }
+});
+
+// Overview bar or SCIP repo chip click -> open graph directly
+document.getElementById('view-overview').addEventListener('click', (ev) => {
+  const target = ev.target.closest('[data-overview-graph]');
+  if (target) openGraphFor(target.dataset.overviewGraph);
+});
+
+// Repos view filters & row actions
+document.getElementById('filterInput').addEventListener('input', renderRepos);
+document.getElementById('filterStatus').addEventListener('change', renderRepos);
+document.getElementById('btnScipFilter').addEventListener('click', () => {
+  scipOnlyFilter = !scipOnlyFilter;
+  document.getElementById('btnScipFilter').classList.toggle('active', scipOnlyFilter);
+  renderRepos();
+});
+document.getElementById('reposTbody').addEventListener('click', (ev) => {
+  const btn = ev.target.closest('button[data-action]');
+  if (!btn) return;
+  const repoId = btn.dataset.repoId;
+  const action = btn.dataset.action;
+  if (!repoId) return;
+  if (action === 'toggle') toggleExpand(repoId);
+  else if (action === 'graph') openGraphFor(repoId, btn.dataset.branch || '');
+  else if (action === 'refresh') triggerRefresh(repoId, false);
+  else if (action === 'logs') showRepoLogs(repoId);
+  else if (action === 'edit') openRepoModal(repoId);
+  else if (action === 'delete') openDeleteConfirm(repoId);
+});
+
+// Audit view filters
+document.getElementById('auditSearchInput').addEventListener('input', renderAudit);
+document.getElementById('auditResultFilter').addEventListener('change', renderAudit);
+
+// Knowledge Graph controls
+document.getElementById('graphRepoSelect').addEventListener('change', (ev) => {
+  graphState.repo = ev.target.value;
+  graphState.branch = '';
+  graphState.focusSymbol = '';
+  document.getElementById('graphSymbolInput').value = '';
+  syncGraphSelectors();
+  loadGraphData();
+});
+document.getElementById('graphBranchSelect').addEventListener('change', (ev) => {
+  graphState.branch = ev.target.value;
+  loadGraphData();
+});
+document.querySelectorAll('.seg-btn[data-graph-mode]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    graphState.mode = btn.dataset.graphMode;
+    document.querySelectorAll('.seg-btn[data-graph-mode]').forEach(b => b.classList.toggle('active', b === btn));
+    loadGraphData();
+  });
+});
+document.querySelectorAll('.seg-btn[data-graph-layout]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    graphState.layout = btn.dataset.graphLayout;
+    document.querySelectorAll('.seg-btn[data-graph-layout]').forEach(b => b.classList.toggle('active', b === btn));
+    if (graphState.data && graphState.data.nodes) {
+      computeGraphLayout(graphState.data.nodes, graphState.data.edges);
+      fitGraphViewport();
+      renderGraphSvg();
+    }
+  });
+});
+document.getElementById('graphLimitSelect').addEventListener('change', (ev) => {
+  graphState.limit = Number(ev.target.value) || 24;
+  loadGraphData();
+});
+document.getElementById('btnGraphFocus').addEventListener('click', () => {
+  graphState.focusSymbol = document.getElementById('graphSymbolInput').value.trim();
+  loadGraphData();
+});
+document.getElementById('graphSymbolInput').addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter') {
+    graphState.focusSymbol = ev.target.value.trim();
+    loadGraphData();
+  }
+});
+document.getElementById('btnGraphResetFocus').addEventListener('click', () => {
+  graphState.focusSymbol = '';
+  document.getElementById('graphSymbolInput').value = '';
+  loadGraphData();
+});
+document.getElementById('btnZoomIn').addEventListener('click', () => { graphState.scale = Math.min(2.6, graphState.scale * 1.2); applyGraphTransform(); });
+document.getElementById('btnZoomOut').addEventListener('click', () => { graphState.scale = Math.max(0.25, graphState.scale / 1.2); applyGraphTransform(); });
+document.getElementById('btnZoomFit').addEventListener('click', fitGraphViewport);
+document.getElementById('btnRelayout').addEventListener('click', () => {
+  if (graphState.data && graphState.data.nodes) {
+    computeGraphLayout(graphState.data.nodes, graphState.data.edges);
+    fitGraphViewport();
+    renderGraphSvg();
+  }
+});
+
+// Inspector tabs & item clicks
+document.querySelectorAll('.inspector-tab[data-insp]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    graphState.inspectorTab = btn.dataset.insp;
+    renderInspector();
+  });
+});
+document.getElementById('inspectorBody').addEventListener('click', (ev) => {
+  const selBtn = ev.target.closest('[data-select-node]');
+  if (selBtn) { selectGraphNode(selBtn.dataset.selectNode); return; }
+  const focBtn = ev.target.closest('[data-focus-symbol]');
+  if (focBtn) {
+    const sym = focBtn.dataset.focusSymbol;
+    graphState.mode = 'call';
+    document.querySelectorAll('.seg-btn[data-graph-mode]').forEach(b => b.classList.toggle('active', b.dataset.graphMode === 'call'));
+    graphState.focusSymbol = sym;
+    document.getElementById('graphSymbolInput').value = sym;
+    loadGraphData();
+  }
+});
+
+// Interactive SVG pan / zoom / smooth card drag / hover / click
+const svgEl = document.getElementById('graphSvg');
+function clientToGraph(ev) {
+  const rect = svgEl.getBoundingClientRect();
+  const vx = ((ev.clientX - rect.left) / rect.width) * 1120;
+  const vy = ((ev.clientY - rect.top) / rect.height) * 680;
+  return { x: (vx - graphState.tx) / graphState.scale, y: (vy - graphState.ty) / graphState.scale, vx, vy };
+}
+
+svgEl.addEventListener('mousedown', (ev) => {
+  const nodeEl = ev.target.closest('.g-node');
+  if (nodeEl) {
+    const id = nodeEl.dataset.nodeId;
+    const node = graphState.nodes.find(n => n.id === id);
+    if (node) {
+      const pt = clientToGraph(ev);
+      graphState.draggingNode = node;
+      graphState.dragOffX = node.x - pt.x;
+      graphState.dragOffY = node.y - pt.y;
+      selectGraphNode(id);
+    }
+    return;
+  }
+  graphState.panning = true;
+  svgEl.classList.add('dragging');
+  const pt = clientToGraph(ev);
+  graphState.panStartX = pt.vx;
+  graphState.panStartY = pt.vy;
+  graphState.panOrigTx = graphState.tx;
+  graphState.panOrigTy = graphState.ty;
+});
+
+window.addEventListener('mousemove', (ev) => {
+  if (graphState.draggingNode) {
+    const pt = clientToGraph(ev);
+    graphState.draggingNode.x = pt.x + graphState.dragOffX;
+    graphState.draggingNode.y = pt.y + graphState.dragOffY;
+    renderGraphSvg();
+    return;
+  }
+  if (graphState.panning) {
+    const pt = clientToGraph(ev);
+    graphState.tx = graphState.panOrigTx + (pt.vx - graphState.panStartX);
+    graphState.ty = graphState.panOrigTy + (pt.vy - graphState.panStartY);
+    applyGraphTransform();
+  }
+});
+
+window.addEventListener('mouseup', () => {
+  graphState.draggingNode = null;
+  if (graphState.panning) {
+    graphState.panning = false;
+    svgEl.classList.remove('dragging');
+  }
+});
+
+svgEl.addEventListener('wheel', (ev) => {
+  ev.preventDefault();
+  const pt = clientToGraph(ev);
+  const factor = ev.deltaY < 0 ? 1.12 : 0.89;
+  const nextScale = Math.min(2.8, Math.max(0.25, graphState.scale * factor));
+  graphState.tx = pt.vx - pt.x * nextScale;
+  graphState.ty = pt.vy - pt.y * nextScale;
+  graphState.scale = nextScale;
+  applyGraphTransform();
+}, { passive: false });
+
+svgEl.addEventListener('mouseover', (ev) => {
+  const nodeEl = ev.target.closest('.g-node');
+  const nextHover = nodeEl ? nodeEl.dataset.nodeId : null;
+  if (nextHover !== graphState.hoverNodeId) {
+    graphState.hoverNodeId = nextHover;
+    renderGraphSvg();
+  }
+});
+
+svgEl.addEventListener('mouseleave', () => {
+  if (graphState.hoverNodeId) {
+    graphState.hoverNodeId = null;
+    renderGraphSvg();
+  }
+});
+
+loadOverview();
+connectSse();

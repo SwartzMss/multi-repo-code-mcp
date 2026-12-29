@@ -12,7 +12,7 @@ import { RepoRegistry } from "../src/code/repoRegistry.js";
 import { encodeScipBinary, SCIP_ROLE_DEFINITION } from "../src/code/scipProto.js";
 import { ScipIndexStore } from "../src/code/scipStore.js";
 import { assertSafeRepoId, loadAppConfig } from "../src/config.js";
-import { renderAdminUiHtml } from "../src/http/adminUi.js";
+import { renderAdminUiHtml, resolvePortalPublicDir } from "../src/http/adminUi.js";
 import { createApp, inferRepoId, inferRepoProvider } from "../src/http/createApp.js";
 import { GitLabProvider } from "../src/providers/gitlabProvider.js";
 import { StaticAuthProvider } from "../src/providers/staticProvider.js";
@@ -29,24 +29,37 @@ import {
 import type { RepoConfig } from "../src/types.js";
 
 describe("Code review security & edge-case regressions", () => {
-  it("renders syntactically valid client-side JavaScript in Admin UI without native alert/confirm", () => {
+  it("renders syntactically valid client-side JavaScript modules in public/ without native alert/confirm", () => {
     const html = renderAdminUiHtml(true);
-    const match = /<script>([\s\S]*?)<\/script>/.exec(html);
-    expect(match).toBeTruthy();
-    // Parse rendered JS with V8 Function constructor to catch any template-literal escaping bugs
-    expect(() => new Function(match![1])).not.toThrow();
-    // Ensure no browser-native alert/confirm/prompt popups are used
-    expect(match![1]).not.toMatch(/\b(alert|confirm|prompt)\s*\(/);
-    // Ensure manual provider, visibility, localPath, and ID fields have been removed from Admin UI
+    const pubDir = resolvePortalPublicDir();
+    const jsDir = path.join(pubDir, "js");
+    const jsFiles = fs
+      .readdirSync(jsDir)
+      .filter((f) => f.endsWith(".js"))
+      .sort();
+    expect(jsFiles.length).toBeGreaterThanOrEqual(7);
+
+    // Parse every modular JS file with V8 Function constructor and block browser-native popups
+    for (const file of jsFiles) {
+      const code = fs.readFileSync(path.join(jsDir, file), "utf8");
+      expect(() => new Function(code)).not.toThrow();
+      expect(code).not.toMatch(/\b(alert|confirm|prompt)\s*\(/);
+      expect(html).toContain(`/assets/js/${file}`);
+    }
+    expect(html).toContain('/assets/styles.css');
+    expect(fs.existsSync(path.join(pubDir, "styles.css"))).toBe(true);
+
+    // Ensure manual provider, visibility, localPath, and ID fields have been removed from Portal UI
     expect(html).not.toContain('id="fProvider"');
     expect(html).not.toContain('id="filterProvider"');
     expect(html).not.toContain('id="fId"');
     expect(html).not.toContain('id="fVisibility"');
     expect(html).not.toContain('id="fLocalPath"');
-    // Ensure 4 distinct workspace views exist
+    // Ensure all 5 workspace views exist
     expect(html).toContain('id="view-overview"');
     expect(html).toContain('id="view-repos"');
     expect(html).toContain('id="view-graph"');
+    expect(html).toContain('id="view-connect"');
     expect(html).toContain('id="view-audit"');
   });
 
@@ -393,6 +406,14 @@ describe("Code review security & edge-case regressions", () => {
       expect(rootHtml).not.toContain("get_file_outline");
       expect(rootHtml).not.toContain("get_recent_commits");
       expect(rootHtml).not.toContain("get_git_blame");
+
+      // 1a. Static frontend assets served cleanly under /assets
+      const cssRes = await fetch(`${baseUrl}/assets/styles.css`);
+      expect(cssRes.status).toBe(200);
+      expect(cssRes.headers.get("content-type")).toContain("text/css");
+      const jsRes = await fetch(`${baseUrl}/assets/js/graph.js`);
+      expect(jsRes.status).toBe(200);
+      expect(jsRes.headers.get("content-type")).toContain("javascript");
 
       // 1b. Webhook rejects anonymous calls when WEBHOOK_SECRET is empty (prevents DoS syncAll triggers)
       const anonWebhookRes = await fetch(`${baseUrl}/webhooks/git`, {
