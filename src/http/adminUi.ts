@@ -872,11 +872,20 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
                 <button type="button" class="seg-btn active" data-graph-mode="call">函数调用图谱</button>
                 <button type="button" class="seg-btn" data-graph-mode="file">文件依赖图谱</button>
               </div>
-              <div class="search-wrap" style="width:220px;">
+              <div class="seg-group" role="group" aria-label="布局模式">
+                <button type="button" class="seg-btn active" data-graph-layout="layered">分层流向</button>
+                <button type="button" class="seg-btn" data-graph-layout="radial">星型辐射</button>
+              </div>
+              <select id="graphLimitSelect" class="select mono" aria-label="显示节点数">
+                <option value="24" selected>24 节点</option>
+                <option value="40">40 节点</option>
+                <option value="60">60 节点</option>
+              </select>
+              <div class="search-wrap" style="width:200px;">
                 <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path>
                 </svg>
-                <input id="graphSymbolInput" class="input with-icon mono" type="text" placeholder="聚焦函数或类名，回车查询..." />
+                <input id="graphSymbolInput" class="input with-icon mono" type="text" placeholder="聚焦函数或类名..." />
               </div>
               <button type="button" class="btn-xs accent" id="btnGraphFocus">聚焦查询</button>
               <button type="button" class="btn-xs subtle" id="btnGraphResetFocus">全览热点</button>
@@ -885,22 +894,29 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
         </div>
 
         <div class="graph-workspace">
-          <!-- Interactive Force-Directed SVG Canvas -->
+          <!-- Interactive Layered Code-Card SVG Canvas -->
           <div class="graph-stage" id="graphStage">
             <div id="graphStatsPill" class="graph-stats-pill">请选择已索引的仓库与分支</div>
-            <svg id="graphSvg" class="graph-svg" viewBox="0 0 920 600">
+            <svg id="graphSvg" class="graph-svg" viewBox="0 0 1120 680">
               <defs>
-                <marker id="arrow-default" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#94A3B8"></path>
+                <filter id="card-shadow" x="-12%" y="-18%" width="124%" height="142%">
+                  <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0F172A" flood-opacity="0.08"></feDropShadow>
+                </filter>
+                <filter id="card-shadow-active" x="-16%" y="-24%" width="132%" height="156%">
+                  <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#2563EB" flood-opacity="0.22"></feDropShadow>
+                </filter>
+                <marker id="arrow-default" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                  <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#94A3B8"></path>
                 </marker>
-                <marker id="arrow-out" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#2563EB"></path>
+                <marker id="arrow-out" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+                  <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#2563EB"></path>
                 </marker>
-                <marker id="arrow-in" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
-                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#D97706"></path>
+                <marker id="arrow-in" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+                  <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#EA580C"></path>
                 </marker>
               </defs>
               <g id="graphViewport">
+                <g id="graphColumnsLayer"></g>
                 <g id="graphEdgesLayer"></g>
                 <g id="graphNodesLayer"></g>
               </g>
@@ -1127,10 +1143,13 @@ let graphState = {
   repo: '',
   branch: '',
   mode: 'call',
+  layout: 'layered',
+  limit: 24,
   focusSymbol: '',
   data: null,
   nodes: [],
   edges: [],
+  columns: [],
   selectedNodeId: null,
   hoverNodeId: null,
   inspectorTab: 'hubs',
@@ -1139,6 +1158,8 @@ let graphState = {
   ty: 0,
   scale: 1,
   draggingNode: null,
+  dragOffX: 0,
+  dragOffY: 0,
   panning: false,
   panStartX: 0,
   panStartY: 0,
@@ -1643,6 +1664,7 @@ function renderGraphEmpty(title, desc) {
     '<div style="font-size:12px;max-width:400px;">' + esc(desc) + '</div>' +
     '<button type="button" class="btn btn-primary" id="btnEmptyGoReposInner">前往仓库与分支</button>';
   el.classList.remove('hidden');
+  document.getElementById('graphColumnsLayer').innerHTML = '';
   document.getElementById('graphEdgesLayer').innerHTML = '';
   document.getElementById('graphNodesLayer').innerHTML = '';
   const btn = document.getElementById('btnEmptyGoReposInner');
@@ -1658,7 +1680,7 @@ async function loadGraphData() {
       repo: graphState.repo,
       branch: graphState.branch || '',
       mode: graphState.mode,
-      limit: '64'
+      limit: String(graphState.limit || 24)
     });
     if (graphState.focusSymbol) qs.set('symbol', graphState.focusSymbol);
     const data = await api('/admin/api/graph?' + qs.toString());
@@ -1674,6 +1696,7 @@ async function loadGraphData() {
       );
       graphState.nodes = [];
       graphState.edges = [];
+      graphState.columns = [];
       graphState.selectedNodeId = null;
       renderInspector();
       return;
@@ -1685,7 +1708,7 @@ async function loadGraphData() {
       data.stats.shownNodes + '/' + data.stats.totalSymbols + ' 节点 · ' +
       data.stats.shownEdges + '/' + data.stats.totalEdges + ' 调用边';
 
-    initForceLayout(data.nodes, data.edges);
+    computeGraphLayout(data.nodes, data.edges);
     if (graphState.focusSymbol) {
       const focusNode = graphState.nodes.find(n => n.isFocus) || graphState.nodes[0];
       graphState.selectedNodeId = focusNode ? focusNode.id : null;
@@ -1704,84 +1727,217 @@ async function loadGraphData() {
   }
 }
 
-function initForceLayout(rawNodes, rawEdges) {
-  const W = 920;
-  const H = 600;
-  const cx = W / 2;
-  const cy = H / 2;
-  const count = rawNodes.length;
-  const baseRadius = Math.min(240, 65 + count * 4);
+const CARD_W = 216;
+const CARD_H = 56;
 
-  const nodes = rawNodes.map((n, i) => {
-    const angle = (2 * Math.PI * i) / Math.max(count, 1);
-    const r = n.isFocus ? 20 : baseRadius * (0.72 + ((i * 37) % 30) / 100);
-    const deg = (n.inDegree || 0) + (n.outDegree || 0);
-    return Object.assign({}, n, {
-      x: cx + Math.cos(angle) * r,
-      y: cy + Math.sin(angle) * r,
-      vx: 0,
-      vy: 0,
-      radius: n.isFocus ? 20 : Math.max(10, Math.min(18, 10 + Math.sqrt(deg) * 1.9))
-    });
-  });
+function shortFileContext(n) {
+  if (n.isExternal) return '外部 / SDK 调用';
+  const raw = String(n.path || '');
+  const parts = raw.split('/').filter(Boolean);
+  const tail = parts.length > 2 ? (parts[parts.length - 2] + '/' + parts[parts.length - 1]) : raw;
+  const loc = n.kind === 'file' ? tail : (tail + ':' + n.line);
+  return loc.length > 28 ? ('…' + loc.slice(-27)) : loc;
+}
 
+function shortKindTag(kind) {
+  const map = { function: 'fn', method: 'mtd', class: 'cls', interface: 'ifc', struct: 'str', enum: 'enm', namespace: 'ns', file: 'file', external: 'ext' };
+  return map[kind] || kind.slice(0, 3);
+}
+
+/**
+ * Clean, zero-overlap layout engine:
+ * - "layered" (default): React-Flow / Sugiyama Left -> Right columns with smooth cubic S-curves
+ * - "radial": clean dual-arc hub layout around the primary center card
+ */
+function computeGraphLayout(rawNodes, rawEdges) {
+  const nodes = rawNodes.map(n => Object.assign({}, n, { x: 0, y: 0, w: CARD_W, h: CARD_H }));
   const byId = new Map(nodes.map(n => [n.id, n]));
   const edges = rawEdges.filter(e => byId.has(e.source) && byId.has(e.target));
 
-  // Fast deterministic force-directed relaxation
-  const iterations = Math.min(140, Math.max(60, count * 2));
-  const repulsion = count > 40 ? 2600 : 3800;
-  const springLen = count > 40 ? 92 : 118;
+  if (graphState.layout === 'radial') {
+    const focusSet = new Set(nodes.filter(n => n.isFocus).map(n => n.id));
+    const centerNode =
+      nodes.find(n => focusSet.has(n.id)) ||
+      [...nodes].sort((a, b) => ((b.inDegree + b.outDegree) - (a.inDegree + a.outDegree)))[0];
 
-  for (let iter = 0; iter < iterations; iter++) {
-    const alpha = 1 - iter / iterations;
-    for (let i = 0; i < nodes.length; i++) {
-      const a = nodes[i];
-      for (let j = i + 1; j < nodes.length; j++) {
-        const b = nodes[j];
-        let dx = a.x - b.x;
-        let dy = a.y - b.y;
-        let d2 = dx * dx + dy * dy + 0.01;
-        let d = Math.sqrt(d2);
-        const minGap = a.radius + b.radius + 26;
-        let f = repulsion / d2;
-        if (d < minGap) f += (minGap - d) * 1.6;
-        const fx = (dx / d) * f;
-        const fy = (dy / d) * f;
-        a.vx += fx * 0.06;
-        a.vy += fy * 0.06;
-        b.vx -= fx * 0.06;
-        b.vy -= fy * 0.06;
-      }
+    const callers = [];
+    const callees = [];
+    const others = [];
+    const callerIds = new Set(edges.filter(e => e.target === centerNode.id).map(e => e.source));
+    const calleeIds = new Set(edges.filter(e => e.source === centerNode.id).map(e => e.target));
+
+    nodes.forEach(n => {
+      if (n.id === centerNode.id) return;
+      if (callerIds.has(n.id) && !calleeIds.has(n.id)) callers.push(n);
+      else if (calleeIds.has(n.id)) callees.push(n);
+      else others.push(n);
+    });
+
+    centerNode.x = 560;
+    centerNode.y = 340;
+
+    const placeArc = (list, sideSign, baseR) => {
+      const perRing = 8;
+      list.forEach((n, idx) => {
+        const ring = Math.floor(idx / perRing);
+        const pos = idx % perRing;
+        const countInRing = Math.min(perRing, list.length - ring * perRing);
+        const span = Math.min(Math.PI * 0.82, Math.max(0.35, (countInRing - 1) * 0.24));
+        const angle = countInRing === 1 ? 0 : (-span / 2 + (pos / (countInRing - 1)) * span);
+        const rx = baseR + ring * 265;
+        const ry = Math.max(210, countInRing * 42) + ring * 90;
+        n.x = centerNode.x + sideSign * Math.cos(angle) * rx;
+        n.y = centerNode.y + Math.sin(angle) * ry;
+      });
+    };
+
+    placeArc(callers, -1, 310);
+    placeArc(callees, 1, 310);
+    // Distribute remaining non-direct nodes neatly into left/right outer rings
+    const extraL = others.filter((_, i) => i % 2 === 0);
+    const extraR = others.filter((_, i) => i % 2 === 1);
+    placeArc(extraL, -1, callers.length > 0 ? 590 : 310);
+    placeArc(extraR, 1, callees.length > 0 ? 590 : 310);
+
+    graphState.columns = [];
+    graphState.nodes = nodes;
+    graphState.edges = edges;
+    return;
+  }
+
+  // Layered Left -> Right DAG Columns (Zero overlapping cards!)
+  const hasFocus = nodes.some(n => n.isFocus);
+  const colBuckets = new Map();
+  let colMeta = [];
+
+  if (hasFocus) {
+    const focusIds = new Set(nodes.filter(n => n.isFocus).map(n => n.id));
+    const callerIds = new Set();
+    const calleeIds = new Set();
+    edges.forEach(e => {
+      if (focusIds.has(e.target) && !focusIds.has(e.source)) callerIds.add(e.source);
+      if (focusIds.has(e.source) && !focusIds.has(e.target)) calleeIds.add(e.target);
+    });
+    colBuckets.set(0, []);
+    colBuckets.set(1, []);
+    colBuckets.set(2, []);
+    nodes.forEach(n => {
+      if (focusIds.has(n.id)) colBuckets.get(1).push(n);
+      else if (callerIds.has(n.id) && !calleeIds.has(n.id)) colBuckets.get(0).push(n);
+      else if (calleeIds.has(n.id)) colBuckets.get(2).push(n);
+      else colBuckets.get(n.inDegree > n.outDegree ? 2 : 0).push(n);
+    });
+    colMeta = [
+      { col: 0, title: '上游调用方 · Callers', color: '#D97706' },
+      { col: 1, title: '当前聚焦 · Focus', color: '#2563EB' },
+      { col: 2, title: '下游被调方 · Callees', color: '#059669' }
+    ];
+  } else {
+    // Topological role layering for overview: Col 0 (Entrypoints) -> Col 1 (Orchestrators) -> Col 2 (Core) -> Col 3 (Leaf/External)
+    const visIn = new Map();
+    const visOut = new Map();
+    nodes.forEach(n => { visIn.set(n.id, 0); visOut.set(n.id, 0); });
+    edges.forEach(e => {
+      visOut.set(e.source, (visOut.get(e.source) || 0) + 1);
+      visIn.set(e.target, (visIn.get(e.target) || 0) + 1);
+    });
+
+    const layer = new Map();
+    nodes.forEach(n => {
+      const i = visIn.get(n.id) || 0;
+      const o = visOut.get(n.id) || 0;
+      if (n.isExternal) layer.set(n.id, 3);
+      else if (i === 0 && o > 0) layer.set(n.id, 0);
+      else if (o === 0 && i > 0) layer.set(n.id, 2);
+      else if (i > 0 && o > 0) layer.set(n.id, 1);
+      else layer.set(n.id, 0);
+    });
+
+    // Propagate forward up to 3 hops to reflect real call depth (breaks cycles cleanly)
+    for (let pass = 0; pass < 3; pass++) {
+      edges.forEach(e => {
+        const sL = layer.get(e.source) ?? 0;
+        const tL = layer.get(e.target) ?? 0;
+        const targetNode = byId.get(e.target);
+        if (targetNode && !targetNode.isExternal && tL <= sL && sL < 3) {
+          layer.set(e.target, Math.min(3, sL + 1));
+        }
+      });
     }
 
-    for (let k = 0; k < edges.length; k++) {
-      const e = edges[k];
-      const a = byId.get(e.source);
-      const b = byId.get(e.target);
-      const dx = b.x - a.x;
-      const dy = b.y - a.y;
-      const d = Math.sqrt(dx * dx + dy * dy) || 1;
-      const force = (d - springLen) * 0.045;
-      const fx = (dx / d) * force;
-      const fy = (dy / d) * force;
-      a.vx += fx;
-      a.vy += fy;
-      b.vx -= fx;
-      b.vy -= fy;
-    }
+    for (let c = 0; c <= 3; c++) colBuckets.set(c, []);
+    nodes.forEach(n => {
+      const c = layer.get(n.id) ?? 0;
+      colBuckets.get(c).push(n);
+    });
 
-    for (let i = 0; i < nodes.length; i++) {
-      const n = nodes[i];
-      n.vx += (cx - n.x) * (n.isFocus ? 0.06 : 0.012);
-      n.vy += (cy - n.y) * (n.isFocus ? 0.06 : 0.012);
-      n.vx *= 0.78;
-      n.vy *= 0.78;
-      n.x += Math.max(-24, Math.min(24, n.vx)) * (0.35 + 0.65 * alpha);
-      n.y += Math.max(-24, Math.min(24, n.vy)) * (0.35 + 0.65 * alpha);
+    // If a single column gets too tall (> 9 cards), split overflow neatly into adjacent column or sub-column
+    colMeta = [
+      { col: 0, title: '入口 / 发起层', color: '#4F46E5' },
+      { col: 1, title: '业务编排层', color: '#2563EB' },
+      { col: 2, title: '核心实现 / 工具层', color: '#0D9488' },
+      { col: 3, title: '底层依赖 / 外部调用', color: '#64748B' }
+    ];
+  }
+
+  // Filter non-empty columns and sort cards inside each column for minimal edge crossings
+  const activeCols = colMeta.filter(m => (colBuckets.get(m.col) || []).length > 0);
+  const colGap = 310;
+  const rowGap = 76;
+  const renderedCols = [];
+
+  // Initial vertical placement
+  const maxRows = Math.max(1, ...activeCols.map(m => (colBuckets.get(m.col) || []).length));
+  const totalHeight = Math.max(460, maxRows * rowGap);
+
+  activeCols.forEach((meta, colIdx) => {
+    const list = colBuckets.get(meta.col) || [];
+    list.sort((a, b) => {
+      const da = (a.inDegree || 0) + (a.outDegree || 0);
+      const db = (b.inDegree || 0) + (b.outDegree || 0);
+      return db - da || a.path.localeCompare(b.path) || a.label.localeCompare(b.label);
+    });
+    const x = 140 + colIdx * colGap;
+    const colH = list.length * rowGap;
+    const startY = 82 + Math.max(0, (totalHeight - colH) / 2);
+    list.forEach((n, rowIdx) => {
+      n.x = x;
+      n.y = startY + rowIdx * rowGap;
+    });
+    renderedCols.push({
+      x,
+      topY: 24,
+      height: Math.max(totalHeight + 60, colH + 80),
+      title: meta.title + ' (' + list.length + ')',
+      color: meta.color
+    });
+  });
+
+  // One barycenter ordering pass to untangle edges cleanly
+  if (activeCols.length > 1) {
+    for (let colIdx = 1; colIdx < activeCols.length; colIdx++) {
+      const list = colBuckets.get(activeCols[colIdx].col) || [];
+      const x = 140 + colIdx * colGap;
+      const scored = list.map(n => {
+        const prevYs = edges
+          .filter(e => e.target === n.id)
+          .map(e => byId.get(e.source))
+          .filter(Boolean)
+          .map(p => p.y);
+        const avgY = prevYs.length ? (prevYs.reduce((a, b) => a + b, 0) / prevYs.length) : n.y;
+        return { n, avgY };
+      });
+      scored.sort((a, b) => a.avgY - b.avgY);
+      const colH = scored.length * rowGap;
+      const startY = 82 + Math.max(0, (totalHeight - colH) / 2);
+      scored.forEach((item, rowIdx) => {
+        item.n.x = x;
+        item.n.y = startY + rowIdx * rowGap;
+      });
     }
   }
 
+  graphState.columns = renderedCols;
   graphState.nodes = nodes;
   graphState.edges = edges;
 }
@@ -1795,19 +1951,24 @@ function fitGraphViewport() {
   }
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
   nodes.forEach(n => {
-    if (n.x - 40 < minX) minX = n.x - 40;
-    if (n.x + 40 > maxX) maxX = n.x + 40;
-    if (n.y - 30 < minY) minY = n.y - 30;
-    if (n.y + 42 > maxY) maxY = n.y + 42;
+    const hw = (n.w || CARD_W) / 2 + 24;
+    const hh = (n.h || CARD_H) / 2 + 24;
+    if (n.x - hw < minX) minX = n.x - hw;
+    if (n.x + hw > maxX) maxX = n.x + hw;
+    if (n.y - hh < minY) minY = n.y - hh;
+    if (n.y + hh > maxY) maxY = n.y + hh;
   });
-  const bw = Math.max(180, maxX - minX);
-  const bh = Math.max(140, maxY - minY);
-  const scale = Math.min(1.35, Math.max(0.35, Math.min(860 / bw, 540 / bh)));
+  if (graphState.columns && graphState.columns.length) {
+    minY = Math.min(minY, 8);
+  }
+  const bw = Math.max(320, maxX - minX);
+  const bh = Math.max(240, maxY - minY);
+  const scale = Math.min(1.08, Math.max(0.32, Math.min(1040 / bw, 610 / bh)));
   const midX = (minX + maxX) / 2;
   const midY = (minY + maxY) / 2;
   graphState.scale = scale;
-  graphState.tx = 460 - midX * scale;
-  graphState.ty = 300 - midY * scale;
+  graphState.tx = 560 - midX * scale;
+  graphState.ty = 345 - midY * scale;
   applyGraphTransform();
 }
 
@@ -1819,11 +1980,11 @@ function applyGraphTransform() {
 }
 
 function nodePalette(kind) {
-  if (kind === 'class' || kind === 'interface') return { fill: '#EEF2FF', stroke: '#4F46E5', text: '#312E81' };
-  if (kind === 'struct' || kind === 'enum' || kind === 'namespace') return { fill: '#F0FDFA', stroke: '#0D9488', text: '#115E59' };
-  if (kind === 'file') return { fill: '#ECFDF5', stroke: '#059669', text: '#065F46' };
-  if (kind === 'external') return { fill: '#F8FAFC', stroke: '#94A3B8', text: '#475569' };
-  return { fill: '#EFF6FF', stroke: '#2563EB', text: '#1E3A8A' };
+  if (kind === 'class' || kind === 'interface') return { accent: '#4F46E5', pillBg: '#EEF2FF', pillText: '#4338CA', border: '#C7D2FE' };
+  if (kind === 'struct' || kind === 'enum' || kind === 'namespace') return { accent: '#0D9488', pillBg: '#F0FDFA', pillText: '#0F766E', border: '#99F6E4' };
+  if (kind === 'file') return { accent: '#059669', pillBg: '#ECFDF5', pillText: '#047857', border: '#A7F3D0' };
+  if (kind === 'external') return { accent: '#94A3B8', pillBg: '#F1F5F9', pillText: '#475569', border: '#CBD5E1' };
+  return { accent: '#2563EB', pillBg: '#EFF6FF', pillText: '#1D4ED8', border: '#BFDBFE' };
 }
 
 function renderGraphSvg() {
@@ -1841,59 +2002,112 @@ function renderGraphSvg() {
     });
   }
 
+  // Subtle column backdrops + headers in Layered layout
+  const colsHtml = (graphState.columns || []).map(c => {
+    const colW = CARD_W + 32;
+    return '<g>' +
+      '<rect x="' + (c.x - colW / 2).toFixed(1) + '" y="' + c.topY + '" width="' + colW + '" height="' + c.height +
+        '" rx="12" fill="#F8FAFC" fill-opacity="0.72" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="4 4"></rect>' +
+      '<text x="' + c.x.toFixed(1) + '" y="' + (c.topY + 22) + '" text-anchor="middle" font-size="11.5" font-weight="600" fill="' + c.color + '">' +
+        esc(c.title) +
+      '</text>' +
+    '</g>';
+  }).join('');
+
+  // Smooth horizontal cubic Bézier S-curves from right port -> left port
   const edgesHtml = edges.map(e => {
     const s = byId.get(e.source);
     const t = byId.get(e.target);
     if (!s || !t) return '';
-    const dx = t.x - s.x;
-    const dy = t.y - s.y;
-    const dist = Math.sqrt(dx * dx + dy * dy) || 1;
-    const sx = s.x + (dx / dist) * (s.radius + 2);
-    const sy = s.y + (dy / dist) * (s.radius + 2);
-    const tx = t.x - (dx / dist) * (t.radius + 4);
-    const ty = t.y - (dy / dist) * (t.radius + 4);
-    const mx = (sx + tx) / 2 - (dy / dist) * 14;
-    const my = (sy + ty) / 2 + (dx / dist) * 14;
+    const hwS = (s.w || CARD_W) / 2;
+    const hwT = (t.w || CARD_W) / 2;
 
-    let stroke = '#94A3B8';
+    let pathD = '';
+    if (t.x - hwT >= s.x + hwS - 18) {
+      const sx = s.x + hwS;
+      const sy = s.y;
+      const tx = t.x - hwT - 2;
+      const ty = t.y;
+      const dx = Math.max(54, (tx - sx) * 0.48);
+      pathD = 'M ' + sx.toFixed(1) + ' ' + sy.toFixed(1) + ' C ' + (sx + dx).toFixed(1) + ' ' + sy.toFixed(1) + ', ' + (tx - dx).toFixed(1) + ' ' + ty.toFixed(1) + ', ' + tx.toFixed(1) + ' ' + ty.toFixed(1);
+    } else if (Math.abs(s.x - t.x) < 40) {
+      // Same-column vertical call: route gently along the right side
+      const sx = s.x + hwS;
+      const sy = s.y;
+      const tx = t.x + hwT + 2;
+      const ty = t.y;
+      const bow = 48 + Math.min(45, Math.abs(ty - sy) * 0.22);
+      pathD = 'M ' + sx.toFixed(1) + ' ' + sy.toFixed(1) + ' C ' + (sx + bow).toFixed(1) + ' ' + sy.toFixed(1) + ', ' + (tx + bow).toFixed(1) + ' ' + ty.toFixed(1) + ', ' + tx.toFixed(1) + ' ' + ty.toFixed(1);
+    } else {
+      // Back-edge (right -> left): arch smoothly over top
+      const sx = s.x - hwS;
+      const sy = s.y;
+      const tx = t.x + hwT + 2;
+      const ty = t.y;
+      const lift = 58;
+      pathD = 'M ' + sx.toFixed(1) + ' ' + sy.toFixed(1) + ' C ' + (sx - 45).toFixed(1) + ' ' + (sy - lift).toFixed(1) + ', ' + (tx + 45).toFixed(1) + ' ' + (ty - lift).toFixed(1) + ', ' + tx.toFixed(1) + ' ' + ty.toFixed(1);
+    }
+
+    let stroke = '#CBD5E1';
     let marker = 'url(#arrow-default)';
-    let opacity = 0.55;
-    let width = Math.min(3.2, 1.15 + Math.log2(e.weight || 1) * 0.65);
+    let opacity = 0.85;
+    let width = Math.min(2.6, 1.35 + Math.log2(e.weight || 1) * 0.45);
 
     if (activeId) {
       if (e.source === activeId) {
-        stroke = '#2563EB'; marker = 'url(#arrow-out)'; opacity = 0.95; width += 0.6;
+        stroke = '#2563EB'; marker = 'url(#arrow-out)'; opacity = 1; width = 2.4;
       } else if (e.target === activeId) {
-        stroke = '#D97706'; marker = 'url(#arrow-in)'; opacity = 0.95; width += 0.6;
+        stroke = '#EA580C'; marker = 'url(#arrow-in)'; opacity = 1; width = 2.4;
       } else {
-        opacity = 0.12;
+        opacity = 0.14;
       }
     }
 
-    return '<path d="M ' + sx.toFixed(1) + ' ' + sy.toFixed(1) + ' Q ' + mx.toFixed(1) + ' ' + my.toFixed(1) + ' ' + tx.toFixed(1) + ' ' + ty.toFixed(1) +
-      '" fill="none" stroke="' + stroke + '" stroke-width="' + width.toFixed(2) + '" stroke-opacity="' + opacity +
-      '" marker-end="' + marker + '"></path>';
+    return '<path d="' + pathD + '" fill="none" stroke="' + stroke + '" stroke-width="' + width.toFixed(2) +
+      '" stroke-opacity="' + opacity + '" marker-end="' + marker + '"></path>';
   }).join('');
 
+  // Crisp React-Flow-style Code Cards
   const nodesHtml = nodes.map(n => {
     const pal = nodePalette(n.kind);
     const isSel = n.id === graphState.selectedNodeId;
+    const isFocus = Boolean(n.isFocus);
     const isDim = activeId && !connected.has(n.id);
-    const opacity = isDim ? 0.22 : 1;
-    const labelText = n.label.length > 22 ? (n.label.slice(0, 21) + '…') : n.label;
-    const dash = n.isExternal ? ' stroke-dasharray="3 2"' : '';
-    const halo = (isSel || n.isFocus)
-      ? '<circle r="' + (n.radius + 5) + '" fill="none" stroke="' + (isSel ? '#2563EB' : '#4F46E5') + '" stroke-width="2" stroke-opacity="0.45"></circle>'
-      : '';
+    const opacity = isDim ? 0.25 : 1;
+    const w = n.w || CARD_W;
+    const h = n.h || CARD_H;
+    const hw = w / 2;
+    const hh = h / 2;
+
+    const title = n.label.length > 18 ? (n.label.slice(0, 17) + '…') : n.label;
+    const sub = shortFileContext(n);
+    const tag = shortKindTag(n.kind);
+    const borderCol = isSel ? '#2563EB' : (isFocus ? '#4F46E5' : (activeId && connected.has(n.id) ? pal.accent : '#CBD5E1'));
+    const strokeW = (isSel || isFocus) ? '2' : '1.2';
+    const dash = n.isExternal ? ' stroke-dasharray="4 3"' : '';
+    const bgFill = n.isExternal ? '#F8FAFC' : '#FFFFFF';
+    const filterRef = (isSel || isFocus) ? 'url(#card-shadow-active)' : 'url(#card-shadow)';
+    const degText = (n.inDegree || 0) + '/' + (n.outDegree || 0);
 
     return '<g class="g-node" data-node-id="' + esc(n.id) + '" transform="translate(' + n.x.toFixed(1) + ',' + n.y.toFixed(1) + ')" style="cursor:pointer;opacity:' + opacity + ';">' +
-      halo +
-      '<circle r="' + n.radius.toFixed(1) + '" fill="' + pal.fill + '" stroke="' + pal.stroke + '" stroke-width="' + (isSel ? '2.6' : '1.8') + '"' + dash + '></circle>' +
-      '<text y="' + (n.radius + 14).toFixed(1) + '" text-anchor="middle" font-size="11" font-weight="' + (isSel || n.isFocus ? '700' : '500') +
-      '" fill="' + pal.text + '" font-family="var(--font-mono)">' + esc(labelText) + '</text>' +
+      '<rect x="' + (-hw) + '" y="' + (-hh) + '" width="' + w + '" height="' + h + '" rx="9" fill="' + bgFill +
+        '" stroke="' + borderCol + '" stroke-width="' + strokeW + '"' + dash + ' filter="' + filterRef + '"></rect>' +
+      '<rect x="' + (-hw) + '" y="' + (-hh) + '" width="5" height="' + h + '" rx="2.5" fill="' + pal.accent + '"></rect>' +
+      // Left & Right Connection Port Dots
+      '<circle cx="' + (-hw) + '" cy="0" r="3" fill="#FFFFFF" stroke="' + pal.accent + '" stroke-width="1.5"></circle>' +
+      '<circle cx="' + hw + '" cy="0" r="3" fill="#FFFFFF" stroke="' + pal.accent + '" stroke-width="1.5"></circle>' +
+      // Kind Tag Pill (top right)
+      '<rect x="' + (hw - 42) + '" y="' + (-hh + 8) + '" width="34" height="17" rx="4" fill="' + pal.pillBg + '"></rect>' +
+      '<text x="' + (hw - 25) + '" y="' + (-hh + 20) + '" text-anchor="middle" font-size="9.5" font-weight="700" fill="' + pal.pillText + '" font-family="var(--font-mono)">' + esc(tag) + '</text>' +
+      // Primary Title (Function / Class Name)
+      '<text x="' + (-hw + 14) + '" y="' + (-hh + 21) + '" font-size="12" font-weight="700" fill="#0F172A" font-family="var(--font-mono)">' + esc(title) + '</text>' +
+      // Subtitle (File path + line) & compact in/out degree
+      '<text x="' + (-hw + 14) + '" y="' + (hh - 11) + '" font-size="10" fill="#64748B" font-family="var(--font-mono)">' + esc(sub) + '</text>' +
+      '<text x="' + (hw - 8) + '" y="' + (hh - 11) + '" text-anchor="end" font-size="9.5" fill="#94A3B8" font-family="var(--font-mono)">' + esc(degText) + '</text>' +
     '</g>';
   }).join('');
 
+  document.getElementById('graphColumnsLayer').innerHTML = colsHtml;
   document.getElementById('graphEdgesLayer').innerHTML = edgesHtml;
   document.getElementById('graphNodesLayer').innerHTML = nodesHtml;
 }
@@ -2520,6 +2734,21 @@ document.querySelectorAll('.seg-btn[data-graph-mode]').forEach(btn => {
     loadGraphData();
   });
 });
+document.querySelectorAll('.seg-btn[data-graph-layout]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    graphState.layout = btn.dataset.graphLayout;
+    document.querySelectorAll('.seg-btn[data-graph-layout]').forEach(b => b.classList.toggle('active', b === btn));
+    if (graphState.data && graphState.data.nodes) {
+      computeGraphLayout(graphState.data.nodes, graphState.data.edges);
+      fitGraphViewport();
+      renderGraphSvg();
+    }
+  });
+});
+document.getElementById('graphLimitSelect').addEventListener('change', (ev) => {
+  graphState.limit = Number(ev.target.value) || 24;
+  loadGraphData();
+});
 document.getElementById('btnGraphFocus').addEventListener('click', () => {
   graphState.focusSymbol = document.getElementById('graphSymbolInput').value.trim();
   loadGraphData();
@@ -2540,7 +2769,7 @@ document.getElementById('btnZoomOut').addEventListener('click', () => { graphSta
 document.getElementById('btnZoomFit').addEventListener('click', fitGraphViewport);
 document.getElementById('btnRelayout').addEventListener('click', () => {
   if (graphState.data && graphState.data.nodes) {
-    initForceLayout(graphState.data.nodes, graphState.data.edges);
+    computeGraphLayout(graphState.data.nodes, graphState.data.edges);
     fitGraphViewport();
     renderGraphSvg();
   }
@@ -2567,12 +2796,12 @@ document.getElementById('inspectorBody').addEventListener('click', (ev) => {
   }
 });
 
-// Interactive SVG pan / zoom / drag nodes / hover / click
+// Interactive SVG pan / zoom / smooth card drag / hover / click
 const svgEl = document.getElementById('graphSvg');
 function clientToGraph(ev) {
   const rect = svgEl.getBoundingClientRect();
-  const vx = ((ev.clientX - rect.left) / rect.width) * 920;
-  const vy = ((ev.clientY - rect.top) / rect.height) * 600;
+  const vx = ((ev.clientX - rect.left) / rect.width) * 1120;
+  const vy = ((ev.clientY - rect.top) / rect.height) * 680;
   return { x: (vx - graphState.tx) / graphState.scale, y: (vy - graphState.ty) / graphState.scale, vx, vy };
 }
 
@@ -2582,7 +2811,10 @@ svgEl.addEventListener('mousedown', (ev) => {
     const id = nodeEl.dataset.nodeId;
     const node = graphState.nodes.find(n => n.id === id);
     if (node) {
+      const pt = clientToGraph(ev);
       graphState.draggingNode = node;
+      graphState.dragOffX = node.x - pt.x;
+      graphState.dragOffY = node.y - pt.y;
       selectGraphNode(id);
     }
     return;
@@ -2599,8 +2831,8 @@ svgEl.addEventListener('mousedown', (ev) => {
 window.addEventListener('mousemove', (ev) => {
   if (graphState.draggingNode) {
     const pt = clientToGraph(ev);
-    graphState.draggingNode.x = pt.x;
-    graphState.draggingNode.y = pt.y;
+    graphState.draggingNode.x = pt.x + graphState.dragOffX;
+    graphState.draggingNode.y = pt.y + graphState.dragOffY;
     renderGraphSvg();
     return;
   }

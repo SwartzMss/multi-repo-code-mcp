@@ -934,16 +934,49 @@ export class CallGraphStore {
         }
       }
     } else {
-      // Overview subgraph: pick top-degree nodes + their connected partners
+      // Overview subgraph: build a clean, connected, non-repetitive call-flow subgraph
+      // (diversify identical short names like 15x `registerDomain` so overview stays readable)
       const ranked = [...allNodes].sort((a, b) => {
         const da = (inDeg.get(a.node_id) ?? 0) + (outDeg.get(a.node_id) ?? 0);
         const db = (inDeg.get(b.node_id) ?? 0) + (outDeg.get(b.node_id) ?? 0);
         return db - da || a.name.localeCompare(b.name);
       });
 
+      const nameCounts = new Map<string, number>();
+      const trySelect = (nodeId: string, maxPerName = 2): boolean => {
+        if (selectedIds.has(nodeId) || selectedIds.size >= maxNodes) return false;
+        const n = nodeById.get(nodeId);
+        if (!n) return false;
+        const cnt = nameCounts.get(n.name) ?? 0;
+        if (cnt >= maxPerName) return false;
+        nameCounts.set(n.name, cnt + 1);
+        selectedIds.add(nodeId);
+        return true;
+      };
+
+      // Step 1: pick top anchor hubs (prefer nodes that participate in resolved edges)
+      const seedBudget = Math.max(4, Math.floor(maxNodes * 0.35));
+      for (const n of ranked) {
+        if (selectedIds.size >= seedBudget) break;
+        const deg = (inDeg.get(n.node_id) ?? 0) + (outDeg.get(n.node_id) ?? 0);
+        if (deg === 0 && selectedIds.size > 0) break;
+        trySelect(n.node_id, 2);
+      }
+
+      // Step 2: expand 1-hop connected callers & callees around seed hubs so chains stay intact
+      for (const e of allEdges) {
+        if (selectedIds.size >= maxNodes) break;
+        if (selectedIds.has(e.caller_id) && e.callee_id && nodeById.has(e.callee_id)) {
+          trySelect(e.callee_id, 2);
+        } else if (e.callee_id && selectedIds.has(e.callee_id) && nodeById.has(e.caller_id)) {
+          trySelect(e.caller_id, 2);
+        }
+      }
+
+      // Step 3: backfill remaining slots with top remaining diverse nodes
       for (const n of ranked) {
         if (selectedIds.size >= maxNodes) break;
-        selectedIds.add(n.node_id);
+        trySelect(n.node_id, 2);
       }
 
       for (const e of allEdges) {
@@ -952,13 +985,13 @@ export class CallGraphStore {
         }
       }
 
-      // If internal resolved edges are sparse (e.g. small service calling external SDKs), include top external calls
-      if (edgeAgg.size < 8) {
+      // If internal resolved edges are sparse, include top external calls
+      if (edgeAgg.size < 6) {
         for (const e of allEdges) {
           if (!selectedIds.has(e.caller_id)) continue;
           if (e.callee_id && selectedIds.has(e.callee_id)) continue;
           const extId = `ext:${e.callee_name}`;
-          if (!externalNodes.has(extId) && selectedIds.size + externalNodes.size < maxNodes && externalNodes.size < 16) {
+          if (!externalNodes.has(extId) && selectedIds.size + externalNodes.size < maxNodes && externalNodes.size < 10) {
             externalNodes.set(extId, {
               id: extId,
               label: e.callee_name,
