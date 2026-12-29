@@ -194,4 +194,5 @@ npm run scip:import -- --repo trade/order-service --branch main --file index.sci
 - Wiki 层与代码调查 Subagent 集成指南：[docs/wiki-and-subagent-integration.md](docs/wiki-and-subagent-integration.md)
 - GitLab CI 多分支 SCIP 索引上传模板（Java / C++）：[ci/gitlab-ci-scip.yml](ci/gitlab-ci-scip.yml)
 - GitHub Actions 多分支 SCIP 索引上传模板（Java / C++）：[ci/github-actions-scip.yml](ci/github-actions-scip.yml)
+- QNX / 交叉编译 C++ `compile_commands.json` 自动适配与 `scip-clang` 一键索引脚本：[scripts/qnx_scip_index.py](scripts/qnx_scip_index.py)
 - 原生零 Docker Zoekt 启动脚本：[scripts/start-zoekt.sh](scripts/start-zoekt.sh) / [scripts/start-zoekt.ps1](scripts/start-zoekt.ps1)
