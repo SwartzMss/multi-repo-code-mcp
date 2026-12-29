@@ -21,7 +21,7 @@ import {
   resolveTrackedBranchesAsync,
   sanitizeGitRelPath,
 } from "../code/gitObjects.js";
-import { getGitLog } from "../code/gitTools.js";
+import { getGitBlame, getGitDiff, getGitLog } from "../code/gitTools.js";
 import type { RepoRegistry } from "../code/repoRegistry.js";
 import type { ScipIndexStore } from "../code/scipStore.js";
 import { extractSymbolsFromContent } from "../code/symbols.js";
@@ -847,6 +847,133 @@ export function createCodeMcpServer(deps: McpServerDeps): McpServer {
           error: msg,
         });
         deps.metrics?.recordToolCall("git_log", false, Date.now() - start);
+        return errorContent(msg);
+      }
+    }
+  );
+
+  // 10. git_blame (branch-aware, line-bounded porcelain blame with sensitive-file guard)
+  server.registerTool(
+    "git_blame",
+    {
+      title: "Inspect Line-Level Git Blame",
+      description:
+        "Show line-by-line commit SHA, author, timestamp, and commit summary for a line slice of a file on the default or specified branch.",
+      inputSchema: {
+        repo: z.string().describe("Canonical repository ID"),
+        path: z.string().describe("Relative file path inside the repository"),
+        branch: z.string().optional().describe("Optional branch name or commit ref"),
+        startLine: z.number().int().min(1).optional().describe("1-based start line (default 1)"),
+        endLine: z
+          .number()
+          .int()
+          .min(1)
+          .optional()
+          .describe("1-based inclusive end line (capped at 200 lines per call)"),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ repo, path: relPath, branch, startLine, endLine }, extra) => {
+      const start = Date.now();
+      const auth = getAuthContext(extra.authInfo);
+      try {
+        assertRepoAccess(auth, repo);
+        const meta = await deps.registry.getMetadataAsync(repo);
+        if (!meta || !meta.exists) {
+          throw new Error("Repository not synced locally yet");
+        }
+        const blame = await getGitBlame(meta.absPath, relPath, {
+          ref: branch,
+          startLine,
+          endLine,
+        });
+        deps.audit.log(auth, "git_blame", [repo], true, Date.now() - start, blame.lines.length, {
+          branch: branch ?? meta.defaultBranch,
+          path: blame.path,
+          startLine: blame.startLine,
+          endLine: blame.endLine,
+        });
+        deps.metrics?.recordToolCall("git_blame", true, Date.now() - start);
+        return jsonContent({
+          repo: meta.id,
+          branch: branch ?? meta.defaultBranch ?? "main",
+          ...blame,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        deps.audit.log(auth, "git_blame", [repo], false, Date.now() - start, 0, {
+          branch,
+          path: relPath,
+          error: msg,
+        });
+        deps.metrics?.recordToolCall("git_blame", false, Date.now() - start);
+        return errorContent(msg);
+      }
+    }
+  );
+
+  // 11. git_diff (branch/commit diff with sensitive-file redaction & shallow fallback)
+  server.registerTool(
+    "git_diff",
+    {
+      title: "Compare Git Branches or Commits",
+      description:
+        "Return changed file stats and unified diff between two branches/commits (e.g. main vs release/2.0, or HEAD~3 vs HEAD), or inspect the latest commit patch on a branch.",
+      inputSchema: {
+        repo: z.string().describe("Canonical repository ID"),
+        baseRef: z
+          .string()
+          .optional()
+          .describe("Base branch or commit ref (e.g. main or HEAD~3; omit to diff headRef against its parent)"),
+        headRef: z
+          .string()
+          .optional()
+          .describe("Target branch or commit ref (defaults to HEAD)"),
+        path: z.string().optional().describe("Optional relative file or directory path to scope the diff"),
+        maxLines: z
+          .number()
+          .int()
+          .min(20)
+          .max(800)
+          .optional()
+          .describe("Maximum unified diff lines returned (default 300, max 800)"),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ repo, baseRef, headRef, path: relPath, maxLines }, extra) => {
+      const start = Date.now();
+      const auth = getAuthContext(extra.authInfo);
+      try {
+        assertRepoAccess(auth, repo);
+        const meta = await deps.registry.getMetadataAsync(repo);
+        if (!meta || !meta.exists) {
+          throw new Error("Repository not synced locally yet");
+        }
+        const diffResult = await getGitDiff(meta.absPath, {
+          baseRef,
+          headRef,
+          relPath,
+          maxLines,
+        });
+        deps.audit.log(auth, "git_diff", [repo], true, Date.now() - start, diffResult.totalFiles, {
+          baseRef: diffResult.baseRef,
+          headRef: diffResult.headRef,
+          path: relPath,
+        });
+        deps.metrics?.recordToolCall("git_diff", true, Date.now() - start);
+        return jsonContent({
+          repo: meta.id,
+          ...diffResult,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        deps.audit.log(auth, "git_diff", [repo], false, Date.now() - start, 0, {
+          baseRef,
+          headRef,
+          path: relPath,
+          error: msg,
+        });
+        deps.metrics?.recordToolCall("git_diff", false, Date.now() - start);
         return errorContent(msg);
       }
     }

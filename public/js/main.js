@@ -143,6 +143,8 @@ document.addEventListener('keydown', (ev) => {
     closeLoginModal();
     closeRemoteNodeModal();
     closeScipBindingModal();
+    closeDeployScipModal();
+    closeDiagModal();
     document.getElementById('logModal').classList.remove('open');
   }
 });
@@ -158,6 +160,19 @@ document.getElementById('btnAddScipBinding').addEventListener('click', () => ope
 document.getElementById('btnCloseScipBindingModal').addEventListener('click', closeScipBindingModal);
 document.getElementById('btnCancelScipBindingModal').addEventListener('click', closeScipBindingModal);
 document.getElementById('btnSubmitScipBinding').addEventListener('click', submitScipBindingForm);
+
+document.getElementById('btnCloseDeployScipModal').addEventListener('click', closeDeployScipModal);
+document.getElementById('btnCancelDeployScipModal').addEventListener('click', closeDeployScipModal);
+document.getElementById('btnSubmitDeployScip').addEventListener('click', submitDeployScip);
+document.getElementById('deployBinarySelect').addEventListener('change', syncDeployBinaryHint);
+
+document.getElementById('btnCloseDiagModal').addEventListener('click', closeDiagModal);
+document.getElementById('btnOkDiagModal').addEventListener('click', closeDiagModal);
+document.getElementById('btnDiagOpenBinding').addEventListener('click', () => {
+  const bid = remoteState.diagBindingId;
+  closeDiagModal();
+  if (bid) openScipBindingModal(bid);
+});
 document.getElementById('sbRepoId').addEventListener('change', (ev) => {
   const repo = (state.repos || []).find(r => r.id === ev.target.value);
   if (repo && repo.defaultBranch) document.getElementById('sbBranch').value = repo.defaultBranch;
@@ -173,6 +188,7 @@ document.getElementById('view-remote').addEventListener('click', (ev) => {
   const act = btn.dataset.remoteAction;
   const id = btn.dataset.id;
   if (act === 'test-node') testRemoteNode(id);
+  else if (act === 'deploy-scip') openDeployScipModal(id);
   else if (act === 'edit-node') openRemoteNodeModal(id);
   else if (act === 'del-node') deleteRemoteNode(id);
   else if (act === 'run-binding') runRemoteScipBinding(id);
@@ -180,6 +196,7 @@ document.getElementById('view-remote').addEventListener('click', (ev) => {
   else if (act === 'edit-binding') openScipBindingModal(id);
   else if (act === 'del-binding') deleteScipBinding(id);
   else if (act === 'job-logs') openScipJobLogs(id);
+  else if (act === 'job-diag') openScipDiagModal(id);
   else if (act === 'job-graph') {
     graphState.repo = btn.dataset.repoId;
     graphState.branch = btn.dataset.branch || '';
@@ -223,6 +240,65 @@ document.getElementById('reposTbody').addEventListener('click', (ev) => {
 // Audit view filters
 document.getElementById('auditSearchInput').addEventListener('input', renderAudit);
 document.getElementById('auditResultFilter').addEventListener('change', renderAudit);
+
+// Portal Code & Symbol Search controls
+document.getElementById('btnRunPortalSearch').addEventListener('click', runPortalSearch);
+document.getElementById('portalSearchInput').addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter') { ev.preventDefault(); runPortalSearch(); }
+});
+document.querySelectorAll('.seg-btn[data-search-mode]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    searchState.mode = btn.dataset.searchMode;
+    document.querySelectorAll('.seg-btn[data-search-mode]').forEach(b => b.classList.toggle('active', b === btn));
+    syncPortalSearchFilters();
+    if (searchState.query) runPortalSearch();
+  });
+});
+document.getElementById('portalSearchRepo').addEventListener('change', (ev) => {
+  searchState.repo = ev.target.value;
+  if (searchState.query) runPortalSearch();
+});
+document.getElementById('portalSearchVariant').addEventListener('change', (ev) => {
+  searchState.variant = ev.target.value;
+  if (searchState.query) runPortalSearch();
+});
+document.getElementById('portalSearchSymMode').addEventListener('change', (ev) => {
+  searchState.symbolMode = ev.target.value;
+  if (searchState.query) runPortalSearch();
+});
+document.getElementById('searchResultsList').addEventListener('click', (ev) => {
+  const gBtn = ev.target.closest('[data-hit-graph]');
+  if (gBtn) {
+    ev.stopPropagation();
+    const h = (searchState.data?.hits || [])[Number(gBtn.dataset.hitGraph)];
+    if (h) {
+      graphState.repo = h.repo;
+      graphState.branch = h.branch || '';
+      graphState.source = h.source === 'scip' ? 'scip' : 'auto';
+      graphState.variant = h.variant || '';
+      graphState.focusSymbol = h.displayName || searchState.query || '';
+      document.getElementById('graphSymbolInput').value = graphState.focusSymbol;
+      switchView('graph');
+      syncGraphSelectors();
+      loadGraphData();
+    }
+    return;
+  }
+  const card = ev.target.closest('.search-hit-card[data-hit-idx]');
+  if (card) selectSearchHit(Number(card.dataset.hitIdx));
+});
+document.getElementById('searchPlatformMatrix').addEventListener('click', (ev) => {
+  const btn = ev.target.closest('button[data-preview-repo]');
+  if (!btn) return;
+  loadPortalSnippet(
+    btn.dataset.previewRepo,
+    btn.dataset.previewPath,
+    btn.dataset.previewBranch || '',
+    Number(btn.dataset.previewLine) || 1,
+    searchState.query,
+    ''
+  );
+});
 
 // Knowledge Graph controls
 document.getElementById('graphRepoSelect').addEventListener('change', (ev) => {

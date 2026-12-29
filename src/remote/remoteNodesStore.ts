@@ -48,6 +48,16 @@ export interface UpsertBindingInput {
   extraArgs?: string[];
   jobs?: number;
   sample?: number;
+  scheduleTime?: string;
+}
+
+export function normalizeScheduleTime(raw?: string): string | undefined {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return undefined;
+  if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(trimmed)) {
+    throw new Error(`定时触发时间格式无效（需为 24 小时制 HH:MM，如 03:00）: ${trimmed}`);
+  }
+  return trimmed;
 }
 
 function deriveAesKey(seed: string): Buffer {
@@ -237,6 +247,21 @@ export class RemoteNodesStore {
     return true;
   }
 
+  updateNodeScipClangPath(nodeId: string, scipClangPath: string): RemoteBuildNodePublic | undefined {
+    const existing = this.data.nodes.find((n) => n.id === nodeId);
+    if (!existing) return undefined;
+    const trimmed = scipClangPath.trim();
+    if (!trimmed) return toPublicRemoteNode(existing);
+    const updated: RemoteBuildNode = {
+      ...existing,
+      scipClangPath: trimmed,
+      updatedAt: new Date().toISOString(),
+    };
+    this.data.nodes = this.data.nodes.map((n) => (n.id === nodeId ? updated : n));
+    this.saveAtomic();
+    return toPublicRemoteNode(updated);
+  }
+
   listBindings(repoId?: string): RemoteScipBinding[] {
     const list = repoId
       ? this.data.bindings.filter((b) => b.repoId === repoId)
@@ -270,6 +295,10 @@ export class RemoteNodesStore {
       ? existing.id
       : slugifyId(`${input.repoId}-${input.branch}-${input.variant}`, "bind");
 
+    const scheduleTime = normalizeScheduleTime(input.scheduleTime);
+    const keepLastDate =
+      existing && existing.scheduleTime === scheduleTime ? existing.lastScheduledDate : undefined;
+
     const record: RemoteScipBinding = {
       id,
       repoId: input.repoId.trim(),
@@ -283,6 +312,8 @@ export class RemoteNodesStore {
       extraArgs: (input.extraArgs ?? []).map((s) => s.trim()).filter(Boolean),
       jobs: typeof input.jobs === "number" && input.jobs > 0 ? Math.floor(input.jobs) : undefined,
       sample: typeof input.sample === "number" && input.sample > 0 ? Math.floor(input.sample) : undefined,
+      scheduleTime,
+      lastScheduledDate: keepLastDate,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
     };
@@ -294,6 +325,13 @@ export class RemoteNodesStore {
     }
     this.saveAtomic();
     return record;
+  }
+
+  markBindingScheduledRun(bindingId: string, ymd: string): void {
+    const existing = this.data.bindings.find((b) => b.id === bindingId);
+    if (!existing) return;
+    existing.lastScheduledDate = ymd;
+    this.saveAtomic();
   }
 
   deleteBinding(id: string): boolean {

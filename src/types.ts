@@ -220,8 +220,25 @@ export interface RemoteScipBinding {
   extraArgs?: string[];
   jobs?: number;
   sample?: number;
+  /** Optional daily scheduled trigger time in local 24h "HH:MM" format (e.g. "03:00") */
+  scheduleTime?: string;
+  /** Last local calendar date ("YYYY-MM-DD") this binding was auto-triggered by schedule */
+  lastScheduledDate?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface RemoteScipFailedFile {
+  file: string;
+  line?: number;
+  reason: string;
+  count: number;
+}
+
+export interface RemoteScipMissingHeader {
+  header: string;
+  count: number;
+  sampleFiles: string[];
 }
 
 export type RemoteScipJobState =
@@ -237,6 +254,7 @@ export type RemoteScipJobState =
 export interface RemoteScipJob {
   jobId: string;
   bindingId?: string;
+  trigger?: "manual" | "scheduled";
   repoId: string;
   branch: string;
   variant: string;
@@ -250,6 +268,9 @@ export interface RemoteScipJob {
   commitSha?: string;
   symbolCount?: number;
   occurrenceCount?: number;
+  totalCompileEntries?: number;
+  failedFiles?: RemoteScipFailedFile[];
+  missingHeaders?: RemoteScipMissingHeader[];
   error?: string;
   logs: string[];
 }

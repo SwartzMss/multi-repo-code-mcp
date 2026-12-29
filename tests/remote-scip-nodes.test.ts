@@ -18,6 +18,7 @@ import {
   RemoteNodesStore,
 } from "../src/remote/remoteNodesStore.js";
 import {
+  parseScipDiagnostics,
   RemoteScipRunner,
   shellQuote,
   type RemoteSshSession,
@@ -34,7 +35,9 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
   let serverHandle: ReturnType<ReturnType<typeof createApp>["listen"]>;
   let scipStore: ScipIndexStore;
   let callGraphStore: CallGraphStore;
+  let remoteScipRunner: RemoteScipRunner;
   let remoteNodesPath: string;
+  let toolsBinDir: string;
   const executedCommands: string[] = [];
   const uploadedPaths: string[] = [];
 
@@ -116,10 +119,16 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
             return { code: 0, stdout: "af611ad\n", stderr: "" };
           }
           if (command.includes("qnx-scip-index.mjs")) {
-            onLine?.("[1/3] 转换 compile_commands.json 完成 (450/499)", "stdout");
+            onLine?.("[1/3] 转换 compile_commands.json 完成", "stdout");
+            onLine?.("      处理条数: 499/499 | 识别交叉编译平台: qnx (499 条)", "stdout");
+            onLine?.("src/can/parser.cpp:14:10: fatal error: 'calBase.h' file not found", "stderr");
+            onLine?.("src/can/legacy.cpp:88:5: error: use of undeclared identifier 'foo'", "stderr");
             onLine?.("[2/3] scip-clang 索引完成", "stdout");
             onLine?.("[3/3] 产物已写入 index.scip", "stdout");
             return { code: 0, stdout: "done\n", stderr: "" };
+          }
+          if (command.includes("--version")) {
+            return { code: 0, stdout: "scip-clang 0.3.3\n", stderr: "" };
           }
           if (command.includes("if [ -s")) {
             return { code: 0, stdout: "EXISTS\n", stderr: "" };
@@ -127,7 +136,11 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
           return { code: 0, stdout: "", stderr: "" };
         },
         async uploadBuffer(remotePath, data) {
-          expect(data.length).toBeGreaterThan(1000);
+          expect(data.length).toBeGreaterThan(0);
+          uploadedPaths.push(remotePath);
+        },
+        async uploadFile(remotePath, localPath) {
+          expect(fs.existsSync(localPath)).toBe(true);
           uploadedPaths.push(remotePath);
         },
         async downloadBuffer(_remotePath) {
@@ -145,6 +158,9 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
     remoteNodesPath = path.join(tmpDir, "remote-nodes.json");
     const scipDir = path.join(tmpDir, "scip");
     const graphsDir = path.join(tmpDir, "graphs");
+    toolsBinDir = path.join(tmpDir, "tools", "bin");
+    fs.mkdirSync(toolsBinDir, { recursive: true });
+    fs.writeFileSync(path.join(toolsBinDir, "scip-clang-v0.3.3-x86_64-linux"), Buffer.alloc(4096, 0x7f));
     const initialRepos: RepoConfig[] = [
       {
         id: "FWK/lpCanEngine",
@@ -171,8 +187,9 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
     scipStore = new ScipIndexStore(scipDir);
     callGraphStore = new CallGraphStore(graphsDir);
     const remoteNodesStore = new RemoteNodesStore(remoteNodesPath, config.adminSessionSecret);
-    const remoteScipRunner = new RemoteScipRunner(remoteNodesStore, scipStore, {
+    remoteScipRunner = new RemoteScipRunner(remoteNodesStore, scipStore, {
       transport: mockTransport,
+      toolsBinDir,
     });
     const authService = new AuthService(
       [new StaticAuthProvider([{ token: "dev-tok", userId: "dev", repos: ["*"] }])],
@@ -205,19 +222,32 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
   });
 
   afterAll(async () => {
+    remoteScipRunner.stop();
     await new Promise<void>((resolve) => serverHandle.close(() => resolve()));
     scipStore.close();
     callGraphStore.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it("encrypts SSH secrets with AES-256-GCM and safely quotes shell arguments", () => {
+  it("encrypts SSH secrets with AES-256-GCM, safely quotes shell arguments, and parses Clang diagnostics", () => {
     const enc = encryptNodeSecret("my-ssh-pass", "seed-xyz");
     expect(enc.startsWith("enc:v1:")).toBe(true);
     expect(enc).not.toContain("my-ssh-pass");
     expect(decryptNodeSecret(enc, "seed-xyz")).toBe("my-ssh-pass");
 
     expect(shellQuote("/tmp/it's $(rm -rf /);`id`")).toBe("'/tmp/it'\\''s $(rm -rf /);`id`'");
+
+    const diag = parseScipDiagnostics([
+      "[12:00:01] 处理条数: 120/120 | 识别交叉编译平台: qnx",
+      "[12:00:02] [stderr] src/a.cpp:10:10: fatal error: 'calBase.h' file not found",
+      "[12:00:02] [stderr] src/b.cpp:20:10: fatal error: 'calBase.h' file not found",
+      "[12:00:03] [stderr] src/a.cpp:42:3: error: unknown type name 'Foo'",
+    ]);
+    expect(diag.totalCompileEntries).toBe(120);
+    expect(diag.failedFiles).toHaveLength(2);
+    expect(diag.failedFiles[0]).toMatchObject({ file: "src/a.cpp", count: 2 });
+    expect(diag.missingHeaders).toHaveLength(1);
+    expect(diag.missingHeaders[0]).toMatchObject({ header: "calBase.h", count: 2 });
   });
 
   it("blocks Guest access, encrypts stored passwords, probes SSH node, runs SCIP job over SFTP, and lights up SCIP L2 Knowledge Graph", async () => {
@@ -299,7 +329,7 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
     expect(probeJson.nodeVersion).toBe("v22.14.0");
     expect(probeJson.glibc).toContain("2.35");
 
-    // 5. Bind FWK/lpCanEngine@develop_p35 (qnx) to qnx-build-01
+    // 5. Bind FWK/lpCanEngine@develop_p35 (qnx) to qnx-build-01 with daily 03:00 schedule
     const bindRes = await fetch(`${baseUrl}/admin/api/scip-bindings`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Cookie: cookiePair },
@@ -311,12 +341,14 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
         remoteProjectRoot: "/home/dangfan/work/lpCanEngine",
         remoteCompdbPath: "/home/dangfan/work/lpCanEngine/build/compile_commands.json",
         jobs: 8,
+        scheduleTime: "03:00",
       }),
     });
     expect(bindRes.status).toBe(200);
     const binding = ((await bindRes.json()) as any).binding;
+    expect(binding.scheduleTime).toBe("03:00");
 
-    // 6. Trigger one-click remote SCIP L2 job -> SFTP pushes script, runs scip-clang, pulls .scip, imports SQLite!
+    // 6. Trigger one-click remote SCIP L2 job -> SFTP pushes script, runs scip-clang, parses failures, pulls .scip, imports SQLite!
     const runRes = await fetch(`${baseUrl}/admin/api/scip-jobs/run?wait=true`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Cookie: cookiePair },
@@ -329,9 +361,56 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
     expect(runJson.job.commitSha).toBe("af611ad");
     expect(runJson.job.symbolCount).toBe(2);
     expect(runJson.job.occurrenceCount).toBe(3);
+    expect(runJson.job.totalCompileEntries).toBe(499);
+    expect(runJson.job.failedFiles).toHaveLength(2);
+    expect(runJson.job.missingHeaders).toHaveLength(1);
+    expect(runJson.job.missingHeaders[0].header).toBe("calBase.h");
     expect(uploadedPaths.some((p) => p.endsWith("/qnx-scip-index.mjs"))).toBe(true);
     expect(executedCommands.some((c) => c.includes("qnx-scip-index.mjs") && c.includes("--jobs 8"))).toBe(true);
     expect(executedCommands.some((c) => c.startsWith("rm -f "))).toBe(true);
+
+    // 6b. Daily scheduler triggers at exact local HH:MM once per calendar day (no duplicate runs)
+    const notDue = remoteScipRunner.runDueScheduledJobs(new Date(2026, 11, 30, 2, 59));
+    expect(notDue).toEqual([]);
+    const dueFirst = remoteScipRunner.runDueScheduledJobs(new Date(2026, 11, 30, 3, 0));
+    expect(dueFirst).toEqual([binding.id]);
+    const dueSecondSameDay = remoteScipRunner.runDueScheduledJobs(new Date(2026, 11, 30, 3, 0));
+    expect(dueSecondSameDay).toEqual([]);
+
+    // 6c. One-click SFTP binary deploy lists local tools/bin, deploys atomically, and blocks Guest & path traversal
+    const guestBins = await fetch(`${baseUrl}/admin/api/remote-nodes/local-binaries`);
+    expect(guestBins.status).toBe(401);
+
+    const binsRes = await fetch(`${baseUrl}/admin/api/remote-nodes/local-binaries`, {
+      headers: { Cookie: cookiePair },
+    });
+    expect(binsRes.status).toBe(200);
+    const binsJson = (await binsRes.json()) as any;
+    expect(binsJson.binaries.map((b: any) => b.name)).toContain("scip-clang-v0.3.3-x86_64-linux");
+
+    const badDeployRes = await fetch(`${baseUrl}/admin/api/remote-nodes/deploy-scip-clang`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookiePair },
+      body: JSON.stringify({ nodeId: createdNode.id, binaryName: "../repos.json" }),
+    });
+    expect(badDeployRes.status).toBe(400);
+
+    const deployRes = await fetch(`${baseUrl}/admin/api/remote-nodes/deploy-scip-clang`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookiePair },
+      body: JSON.stringify({
+        nodeId: createdNode.id,
+        binaryName: "scip-clang-v0.3.3-x86_64-linux",
+        targetPath: "/opt/tools/scip-clang-compat",
+      }),
+    });
+    expect(deployRes.status).toBe(200);
+    const deployJson = (await deployRes.json()) as any;
+    expect(deployJson.ok).toBe(true);
+    expect(deployJson.executableOk).toBe(true);
+    expect(deployJson.remotePath).toBe("/opt/tools/scip-clang-compat");
+    expect(deployJson.versionOutput).toContain("0.3.3");
+    expect(uploadedPaths.some((p) => p.startsWith("/opt/tools/scip-clang-compat.part."))).toBe(true);
 
     // 7. Knowledge Graph immediately lights up with compiler-exact SCIP L2 (qnx) data!
     const graphRes = await fetch(

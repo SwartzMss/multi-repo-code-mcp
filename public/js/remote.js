@@ -5,6 +5,9 @@ const remoteState = {
   bindings: [],
   jobs: [],
   probeResults: {}, // nodeId -> NodeProbeResult
+  localBinaries: [],
+  deployNodeId: null,
+  diagBindingId: null,
   editingNodeId: null,
   editingBindingId: null,
   activeLogJobId: null
@@ -103,6 +106,7 @@ function renderRemoteNodesList() {
         '</div>' +
         '<div class="actions-group">' +
           '<button type="button" class="btn-xs accent" data-remote-action="test-node" data-id="' + esc(n.id) + '">测试连通</button>' +
+          '<button type="button" class="btn-xs subtle" data-remote-action="deploy-scip" data-id="' + esc(n.id) + '">分发 scip-clang</button>' +
           '<button type="button" class="btn-xs subtle" data-remote-action="edit-node" data-id="' + esc(n.id) + '">编辑</button>' +
           '<button type="button" class="btn-xs danger" data-remote-action="del-node" data-id="' + esc(n.id) + '">删除</button>' +
         '</div>' +
@@ -144,6 +148,7 @@ function renderRemoteBindingsList() {
           '<span class="mono" style="font-weight:600;">' + esc(b.repoId) + '</span>' +
           '<span class="pill-default">' + esc(b.branch) + '</span>' +
           '<span class="scip-chip">' + esc(b.variant) + '</span>' +
+          (b.scheduleTime ? '<span class="schedule-pill">每日 ' + esc(b.scheduleTime) + ' 自动</span>' : '') +
         '</div>' +
       '</td>' +
       '<td>' +
@@ -183,12 +188,19 @@ function renderRemoteJobs() {
     const statusClass = isErr ? 'status-err' : (isDone ? 'status-done' : 'status-active');
     const fillClass = isErr ? 'err' : (isDone ? 'done' : '');
     const statusText = isErr ? '失败' : (isDone ? '已完成 · 100%' : ('执行中 · ' + (j.percent || 0) + '%'));
+    const failCount = (j.failedFiles || []).length;
+    const hdrCount = (j.missingHeaders || []).length;
+    const hasDiag = failCount > 0 || hdrCount > 0;
+    const passSummary = (j.totalCompileEntries && failCount > 0)
+      ? (' · 失败 ' + failCount + '/' + j.totalCompileEntries + ' 文件')
+      : (failCount > 0 ? (' · 失败 ' + failCount + ' 文件') : '');
     return '<tr>' +
       '<td>' +
         '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
           '<span class="mono" style="font-weight:600;">' + esc(j.repoId) + '</span>' +
           '<span class="meta-chip">' + esc(j.branch) + '</span>' +
           '<span class="scip-chip-xs">' + esc(j.variant) + '</span>' +
+          (j.trigger === 'scheduled' ? '<span class="schedule-pill">定时触发</span>' : '') +
         '</div>' +
         '<div class="mono" style="font-size:11px;color:var(--text-muted);margin-top:3px;">编译机: ' + esc(j.nodeName) + ' · ' + esc(new Date(j.startedAt).toLocaleString()) + '</div>' +
       '</td>' +
@@ -196,17 +208,21 @@ function renderRemoteJobs() {
         '<div class="prog-head">' +
           '<span class="' + statusClass + ' tabular">' + esc(statusText) + '</span>' +
           '<span class="mono tabular" style="font-size:11px;color:var(--text-muted);">' +
-            (isDone ? (fmtNum(j.symbolCount || 0) + ' 符号') : ('HEAD ' + esc(j.commitSha || '-'))) +
+            (isDone ? (fmtNum(j.symbolCount || 0) + ' 符号' + passSummary) : ('HEAD ' + esc(j.commitSha || '-'))) +
           '</span>' +
         '</div>' +
         '<div class="prog-track"><div class="prog-fill ' + fillClass + '" style="width:' + (j.percent || 0) + '%;"></div></div>' +
         '<div class="prog-step' + (isErr ? ' err' : '') + '">' + esc(j.currentStep || '') + '</div>' +
       '</td>' +
       '<td class="mono tabular" style="font-size:12px;color:var(--text-secondary);">' +
-        (isDone ? (fmtNum(j.symbolCount || 0) + ' 符号 / ' + fmtNum(j.occurrenceCount || 0) + ' 引用') : '-') +
+        (isDone
+          ? (fmtNum(j.symbolCount || 0) + ' 符号 / ' + fmtNum(j.occurrenceCount || 0) + ' 引用' +
+            (hasDiag ? ('<div style="font-size:11px;color:var(--warning);margin-top:2px;">失败 ' + failCount + ' 文件' + (hdrCount > 0 ? (' · 缺 ' + hdrCount + ' 头文件') : '') + '</div>') : ''))
+          : (hasDiag ? ('<span style="font-size:11px;color:var(--error);">失败 ' + failCount + ' 文件' + (hdrCount > 0 ? (' · 缺 ' + hdrCount + ' 头文件') : '') + '</span>') : '-')) +
       '</td>' +
       '<td class="actions-cell">' +
         '<div class="actions-group">' +
+          (hasDiag ? '<button type="button" class="btn-xs warn" data-remote-action="job-diag" data-id="' + esc(j.jobId) + '">失败摘要 (' + (failCount || hdrCount) + ')</button>' : '') +
           '<button type="button" class="btn-xs subtle" data-remote-action="job-logs" data-id="' + esc(j.jobId) + '">实时日志</button>' +
           (isDone ? '<button type="button" class="btn-xs accent" data-remote-action="job-graph" data-repo-id="' + esc(j.repoId) + '" data-branch="' + esc(j.branch) + '" data-variant="' + esc(j.variant) + '">查看 L2 图谱</button>' : '') +
         '</div>' +
@@ -320,6 +336,7 @@ function openScipBindingModal(bindingId = null) {
     document.getElementById('sbTarget').value = binding.targetTriple || '';
     document.getElementById('sbSysroot').value = binding.sysroot || '';
     document.getElementById('sbJobs').value = binding.jobs ? String(binding.jobs) : '';
+    document.getElementById('sbScheduleTime').value = binding.scheduleTime || '';
     document.getElementById('sbExtraArgs').value = (binding.extraArgs || []).join(', ');
   } else {
     const firstRepo = repos[0];
@@ -331,6 +348,7 @@ function openScipBindingModal(bindingId = null) {
     document.getElementById('sbTarget').value = '';
     document.getElementById('sbSysroot').value = '';
     document.getElementById('sbJobs').value = '';
+    document.getElementById('sbScheduleTime').value = '';
     document.getElementById('sbExtraArgs').value = '';
   }
 
@@ -361,6 +379,7 @@ async function submitScipBindingForm() {
     targetTriple: document.getElementById('sbTarget').value.trim() || undefined,
     sysroot: document.getElementById('sbSysroot').value.trim() || undefined,
     jobs: Number.isFinite(jobsRaw) && jobsRaw > 0 ? jobsRaw : undefined,
+    scheduleTime: document.getElementById('sbScheduleTime').value.trim(),
     extraArgs: extraRaw.length > 0 ? extraRaw : undefined
   };
   try {
@@ -434,4 +453,178 @@ function openScipJobLogs(jobId) {
   body.textContent = (job.logs || []).join('\n') || '等待远端输出...';
   document.getElementById('logModal').classList.add('open');
   body.scrollTop = body.scrollHeight;
+}
+
+/* --- Failure & Missing Headers Diagnostics Modal --- */
+function openScipDiagModal(jobId) {
+  const job = remoteState.jobs.find(j => j.jobId === jobId);
+  if (!job) return;
+  remoteState.diagBindingId = job.bindingId || null;
+  document.getElementById('diagModalTitle').textContent =
+    '失败文件摘要 · ' + job.repoId + '@' + job.branch + ' (' + job.variant + ')';
+
+  const openBindBtn = document.getElementById('btnDiagOpenBinding');
+  if (openBindBtn) openBindBtn.classList.toggle('hidden', !job.bindingId);
+
+  const missing = job.missingHeaders || [];
+  const failed = job.failedFiles || [];
+  const parts = [];
+
+  if (job.totalCompileEntries) {
+    const passed = Math.max(0, job.totalCompileEntries - failed.length);
+    const rate = Math.round((passed / Math.max(1, job.totalCompileEntries)) * 100);
+    parts.push(
+      '<div class="probe-strip ' + (rate >= 85 ? 'ok' : 'warn') + '">' +
+        '<div><b>编译通过统计：</b>预计通过 <b>' + passed + ' / ' + job.totalCompileEntries + '</b> 条（' + rate + '%），失败文件 <b>' + failed.length + '</b> 个，缺失头文件 <b>' + missing.length + '</b> 项。</div>' +
+      '</div>'
+    );
+  }
+
+  if (missing.length > 0) {
+    parts.push(
+      '<div class="diag-section">' +
+        '<div class="diag-sec-title">缺失头文件（优先在任务绑定 extraArgs 中补充对应 -I 目录）</div>' +
+        '<div class="diag-chip-list">' +
+          missing.map(m =>
+            '<span class="diag-hdr-pill mono">' +
+              esc(m.header) + ' <span class="diag-cnt">x' + m.count + '</span>' +
+            '</span>'
+          ).join('') +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  if (failed.length > 0) {
+    parts.push(
+      '<div class="diag-section">' +
+        '<div class="diag-sec-title">失败文件清单（共 ' + failed.length + ' 个，按报错数排序）</div>' +
+        '<div class="table-wrap" style="max-height:280px;overflow-y:auto;border:1px solid var(--border);border-radius:var(--radius-sm);">' +
+          '<table><thead><tr><th>文件与行号</th><th style="text-align:right;">错误数</th><th>首个编译错误</th></tr></thead><tbody>' +
+            failed.map(f =>
+              '<tr>' +
+                '<td class="mono" style="font-size:11.5px;word-break:break-all;">' + esc(f.file) + (f.line ? (':' + f.line) : '') + '</td>' +
+                '<td class="mono tabular" style="text-align:right;">' + f.count + '</td>' +
+                '<td class="mono" style="font-size:11.5px;color:var(--error);word-break:break-word;">' + esc(f.reason) + '</td>' +
+              '</tr>'
+            ).join('') +
+          '</tbody></table>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  if (parts.length === 0) {
+    parts.push('<div class="empty-inset">未检测到 Clang 文件级编译错误。</div>');
+  }
+
+  document.getElementById('diagModalBody').innerHTML = parts.join('');
+  document.getElementById('diagModal').classList.add('open');
+}
+
+function closeDiagModal() {
+  document.getElementById('diagModal').classList.remove('open');
+}
+
+/* --- One-Click SFTP Deploy scip-clang Modal --- */
+function syncDeployBinaryHint() {
+  const sel = document.getElementById('deployBinarySelect');
+  const hint = document.getElementById('deployBinaryHint');
+  const chosen = (remoteState.localBinaries || []).find(b => b.name === sel.value);
+  hint.textContent = chosen ? (chosen.sizeMb + ' MB · ' + chosen.hint) : '';
+}
+
+async function openDeployScipModal(nodeId) {
+  const node = (remoteState.nodes || []).find(n => n.id === nodeId);
+  if (!node) return;
+  remoteState.deployNodeId = nodeId;
+  document.getElementById('deployScipModalTitle').textContent = '分发 scip-clang 到 · ' + node.name + ' (' + node.host + ')';
+  const errEl = document.getElementById('deployScipFormError');
+  errEl.textContent = '';
+  errEl.classList.add('hidden');
+  const resBox = document.getElementById('deployResultBox');
+  resBox.textContent = '';
+  resBox.classList.add('hidden');
+
+  const defaultPath = (node.scipClangPath && node.scipClangPath.includes('/'))
+    ? node.scipClangPath
+    : ((node.workDir || '/tmp/code-mcp-scip').replace(/\/+$/, '') + '/bin/scip-clang');
+  document.getElementById('deployTargetPath').value = defaultPath;
+
+  const sel = document.getElementById('deployBinarySelect');
+  sel.innerHTML = '<option value="">正在读取服务端 tools/bin/...</option>';
+  document.getElementById('deployScipModal').classList.add('open');
+
+  try {
+    const data = await api('/admin/api/remote-nodes/local-binaries');
+    remoteState.localBinaries = data.binaries || [];
+    if (remoteState.localBinaries.length === 0) {
+      sel.innerHTML = '<option value="">tools/bin/ 目录下未找到 scip-clang 二进制</option>';
+      document.getElementById('deployBinaryHint').textContent = '请先将 Linux x86_64 的 scip-clang 二进制文件放入服务端 tools/bin/ 目录。';
+    } else {
+      sel.innerHTML = remoteState.localBinaries
+        .map(b => '<option value="' + esc(b.name) + '">' + esc(b.name + ' (' + b.sizeMb + ' MB)') + '</option>')
+        .join('');
+      syncDeployBinaryHint();
+    }
+  } catch (err) {
+    errEl.textContent = '读取本地二进制列表失败：' + err.message;
+    errEl.classList.remove('hidden');
+  }
+}
+
+function closeDeployScipModal() {
+  document.getElementById('deployScipModal').classList.remove('open');
+}
+
+async function submitDeployScip() {
+  const errEl = document.getElementById('deployScipFormError');
+  const resBox = document.getElementById('deployResultBox');
+  const btn = document.getElementById('btnSubmitDeployScip');
+  errEl.textContent = '';
+  errEl.classList.add('hidden');
+
+  const nodeId = remoteState.deployNodeId;
+  const binaryName = document.getElementById('deployBinarySelect').value;
+  const targetPath = document.getElementById('deployTargetPath').value.trim();
+  if (!nodeId || !binaryName || !targetPath) {
+    errEl.textContent = '请选择本地二进制并填写远端落盘路径';
+    errEl.classList.remove('hidden');
+    return;
+  }
+
+  btn.disabled = true;
+  btn.textContent = 'SFTP 传输中...';
+  resBox.className = 'probe-strip info';
+  resBox.textContent = '正在经 SFTP 流式上传 ' + binaryName + ' 至 ' + targetPath + '（大文件约需 10~40 秒，请稍候）...';
+  resBox.classList.remove('hidden');
+
+  try {
+    const res = await api('/admin/api/remote-nodes/deploy-scip-clang', {
+      method: 'POST',
+      body: JSON.stringify({ nodeId, binaryName, targetPath })
+    });
+    if (res.executableOk) {
+      resBox.className = 'probe-strip ok';
+      resBox.innerHTML =
+        '<div><b>分发成功且远端可执行</b>（已自动更新编译机的 scip-clang 路径）</div>' +
+        '<div class="mono" style="font-size:11px;margin-top:3px;">路径：' + esc(res.remotePath) +
+        (res.versionOutput ? (' · 输出：' + esc(res.versionOutput)) : '') + '</div>';
+      showToast('已分发 scip-clang 到远端编译机', 'success');
+      await loadRemoteNodes();
+    } else {
+      resBox.className = 'probe-strip warn';
+      resBox.innerHTML =
+        '<div><b>文件已上传，但远端执行校验未通过</b></div>' +
+        '<div class="mono" style="font-size:11px;margin-top:3px;">' +
+          esc(res.glibcWarning || res.versionOutput || '请检查远端架构或 GLIBC 版本') +
+        '</div>';
+    }
+  } catch (err) {
+    resBox.className = 'probe-strip err';
+    resBox.textContent = '分发失败：' + err.message;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '开始分发';
+  }
 }

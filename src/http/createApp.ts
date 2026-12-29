@@ -15,7 +15,18 @@ import type { AuditLogger } from "../auth/audit.js";
 import type { AuthService } from "../auth/authService.js";
 import type { LruCache } from "../cache/lruCache.js";
 import type { CallGraphStore } from "../code/callGraph.js";
-import { resolveTrackedBranchesAsync } from "../code/gitObjects.js";
+import {
+  readSafeRepoFileTextAsync,
+  resolveSafeRepoPath,
+  sliceTextLines,
+} from "../code/fsGuard.js";
+import {
+  hasGitRepo,
+  readGitFileAtRefAsync,
+  resolveGitRefAsync,
+  resolveTrackedBranchesAsync,
+  sanitizeGitRelPath,
+} from "../code/gitObjects.js";
 import type { RepoRegistry } from "../code/repoRegistry.js";
 import type { ScipIndexStore } from "../code/scipStore.js";
 import { assertSafeRepoId, loadRepoConfigs, type AppConfig } from "../config.js";
@@ -79,6 +90,14 @@ const ScipBindingUpsertSchema = z.object({
   extraArgs: z.array(z.string().max(200)).max(30).optional(),
   jobs: z.coerce.number().int().min(1).max(128).optional(),
   sample: z.coerce.number().int().min(1).max(5000).optional(),
+  scheduleTime: z
+    .string()
+    .trim()
+    .refine(
+      (s) => s === "" || /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(s),
+      "定时触发时间需为 24 小时制 HH:MM（如 03:00）"
+    )
+    .optional(),
 });
 
 type AuthenticatedRequest = Request & { auth?: AuthInfo };
@@ -523,6 +542,233 @@ export function createApp(deps: AppDependencies): Express {
     });
   });
 
+  // Portal Read-Only Cross-Repo Symbol & Code Search + Cross-Platform Compilation Diff Matrix
+  app.get("/api/portal/search", async (req: Request, res: Response) => {
+    const q = typeof req.query.q === "string" ? req.query.q.trim() : "";
+    if (!q || q.length > 200) {
+      res.status(400).json({ error: "请输入有效的搜索关键词或符号名（1~200 字符）" });
+      return;
+    }
+
+    const mode = req.query.mode === "code" ? "code" : "symbol";
+    const repoFilter = typeof req.query.repo === "string" ? req.query.repo.trim() : "";
+    const branch = typeof req.query.branch === "string" && req.query.branch.trim()
+      ? req.query.branch.trim()
+      : undefined;
+    const variant = typeof req.query.variant === "string" && req.query.variant.trim()
+      ? req.query.variant.trim()
+      : undefined;
+    const symModeRaw = typeof req.query.symbolMode === "string" ? req.query.symbolMode : "all";
+    const symbolMode: "definition" | "references" | "all" =
+      symModeRaw === "definition" || symModeRaw === "references" ? symModeRaw : "all";
+    const rawLimit = typeof req.query.limit === "string" ? Number(req.query.limit) : 40;
+    const limit = Number.isFinite(rawLimit) ? Math.max(5, Math.min(Math.floor(rawLimit), 80)) : 40;
+
+    const allEnabled = deps.registry.getAllConfigs().filter((r) => r.enabled !== false);
+    let targetRepos: string[];
+    if (repoFilter) {
+      if (!deps.registry.getConfig(repoFilter)) {
+        res.status(400).json({ error: `未知仓库: ${repoFilter}` });
+        return;
+      }
+      targetRepos = [repoFilter];
+    } else {
+      targetRepos = allEnabled.map((r) => r.id);
+    }
+
+    if (targetRepos.length === 0) {
+      res.json({
+        ok: true,
+        mode,
+        query: q,
+        totalRepos: 0,
+        scipRepos: [],
+        fallbackRepos: [],
+        platformMatrix: [],
+        crossRepoSymbols: [],
+        count: 0,
+        hits: [],
+      });
+      return;
+    }
+
+    try {
+      if (mode === "code") {
+        const searchRes = await deps.searchService.search({
+          query: q,
+          targetRepos,
+          branch,
+          isRegex: false,
+          maxResults: limit,
+        });
+        res.json({
+          ok: true,
+          mode: "code",
+          query: q,
+          totalRepos: targetRepos.length,
+          backend: searchRes.backend,
+          scipRepos: [],
+          fallbackRepos: targetRepos,
+          platformMatrix: [],
+          crossRepoSymbols: [],
+          count: searchRes.hits.length,
+          hits: searchRes.hits.map((h) => ({ ...h, source: searchRes.backend })),
+        });
+        return;
+      }
+
+      // Symbol mode: SCIP L2 + platformMatrix + crossRepoSymbols + fallback search for non-SCIP repos
+      const scipResult = deps.scipStore
+        ? deps.scipStore.querySymbol(targetRepos, q, symbolMode, limit, {
+            branch,
+            variant,
+            defaultBranches: deps.registry.getDefaultBranchMap(),
+          })
+        : {
+            hits: [],
+            coveredRepos: [],
+            missingRepos: targetRepos,
+            crossRepoSymbols: [],
+            platformMatrix: [],
+          };
+
+      let fallbackBackend: string | undefined;
+      let fallbackHits: Array<Record<string, unknown>> = [];
+      const remaining = limit - scipResult.hits.length;
+      if (scipResult.missingRepos.length > 0 && remaining > 0) {
+        const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const regexQuery =
+          symbolMode === "definition"
+            ? `(class|interface|enum|struct|record|service|message|void|int|long|bool|auto|String|Result|Status)\\s+${escaped}\\b|\\b${escaped}\\s*\\(`
+            : `\\b${escaped}\\b`;
+        const searchRes = await deps.searchService.search({
+          query: regexQuery,
+          targetRepos: scipResult.missingRepos,
+          branch,
+          isRegex: true,
+          maxResults: remaining,
+        });
+        fallbackBackend = searchRes.backend;
+        fallbackHits = searchRes.hits.map((h) => ({ ...h, source: searchRes.backend }));
+      }
+
+      const combinedHits = [...scipResult.hits, ...fallbackHits];
+      res.json({
+        ok: true,
+        mode: "symbol",
+        query: q,
+        totalRepos: targetRepos.length,
+        backend: fallbackBackend ?? "scip",
+        scipRepos: scipResult.coveredRepos,
+        fallbackRepos: scipResult.missingRepos,
+        platformMatrix: scipResult.platformMatrix,
+        crossRepoSymbols: scipResult.crossRepoSymbols,
+        count: combinedHits.length,
+        hits: combinedHits,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : "搜索失败",
+      });
+    }
+  });
+
+  // Portal Read-Only Source Snippet Viewer (strict path traversal & sensitive file guard + LRU cache)
+  app.get("/api/portal/snippet", async (req: Request, res: Response) => {
+    const repoId = typeof req.query.repo === "string" ? req.query.repo.trim() : "";
+    const relPath = typeof req.query.path === "string" ? req.query.path.trim() : "";
+    const branch = typeof req.query.branch === "string" && req.query.branch.trim()
+      ? req.query.branch.trim()
+      : undefined;
+    const rawLine = typeof req.query.line === "string" ? Number(req.query.line) : 1;
+    const highlightLine = Number.isFinite(rawLine) ? Math.max(1, Math.floor(rawLine)) : 1;
+    const rawCtx = typeof req.query.context === "string" ? Number(req.query.context) : 15;
+    const context = Number.isFinite(rawCtx) ? Math.max(5, Math.min(Math.floor(rawCtx), 60)) : 15;
+
+    if (!repoId || !relPath) {
+      res.status(400).json({ error: "缺少 repo 或 path 参数" });
+      return;
+    }
+
+    try {
+      const meta = await deps.registry.getMetadataAsync(repoId);
+      if (!meta || !meta.exists) {
+        res.status(404).json({ error: "仓库不存在或尚未同步到本地" });
+        return;
+      }
+
+      let resolvedBranch = meta.defaultBranch ?? "main";
+      let resolvedSha = meta.headSha;
+      let gitRef: string | undefined;
+
+      if (branch && hasGitRepo(meta.absPath)) {
+        const refInfo = await resolveGitRefAsync(meta.absPath, branch);
+        resolvedBranch = refInfo.branchName;
+        resolvedSha = refInfo.sha;
+        gitRef = refInfo.ref;
+      }
+
+      const safePath = gitRef
+        ? sanitizeGitRelPath(relPath)
+        : resolveSafeRepoPath(meta.absPath, relPath).normalizedRelPath;
+
+      const cacheKey =
+        resolvedSha && resolvedSha !== "local" && resolvedSha !== "unknown" && resolvedSha !== "not-synced"
+          ? `file:${meta.id}:${resolvedSha}:${safePath}`
+          : undefined;
+
+      let raw = cacheKey ? (deps.contentCache?.get(cacheKey) as string | undefined) : undefined;
+      if (raw === undefined) {
+        if (gitRef) {
+          raw = await readGitFileAtRefAsync(meta.absPath, gitRef, safePath);
+        } else {
+          raw = (await readSafeRepoFileTextAsync(meta.absPath, relPath)).raw;
+        }
+        if (cacheKey) {
+          deps.contentCache?.set(cacheKey, raw, raw.length * 2);
+        }
+      }
+
+      const startLine = Math.max(1, highlightLine - context);
+      const endLine = highlightLine + context;
+      const slice = sliceTextLines(
+        meta.id,
+        resolvedSha,
+        safePath,
+        raw,
+        startLine,
+        endLine,
+        Math.min(deps.config.maxReadLines, 150),
+        resolvedBranch
+      );
+
+      const allRawLines = raw.split(/\r?\n/);
+      const lines = allRawLines.slice(slice.startLine - 1, slice.endLine).map((text, idx) => ({
+        num: slice.startLine + idx,
+        text,
+      }));
+
+      res.json({
+        ok: true,
+        repo: meta.id,
+        branch: resolvedBranch,
+        commitSha: resolvedSha,
+        path: safePath,
+        citation: slice.citation,
+        startLine: slice.startLine,
+        endLine: slice.endLine,
+        highlightLine,
+        totalLines: slice.totalLines,
+        lines,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "读取源码失败";
+      res.status(msg.includes("Access blocked") || msg.includes("Invalid path") ? 403 : 400).json({
+        error: msg,
+      });
+    }
+  });
+
   // Admin-only dedicated audit log endpoint
   app.get("/admin/api/audit", (req: Request, res: Response) => {
     if (!requireAdmin(req, res)) return;
@@ -817,6 +1063,43 @@ export function createApp(deps: AppDependencies): Express {
     try {
       const probe = await deps.remoteScipRunner.testNodeConnection(id);
       res.json(probe);
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.get("/admin/api/remote-nodes/local-binaries", (req: Request, res: Response) => {
+    if (!requireAdmin(req, res)) return;
+    if (!deps.remoteScipRunner) {
+      res.status(501).json({ error: "Remote SCIP runner not enabled" });
+      return;
+    }
+    res.json({
+      binaries: deps.remoteScipRunner.listLocalScipBinaries(),
+    });
+  });
+
+  app.post("/admin/api/remote-nodes/deploy-scip-clang", async (req: Request, res: Response) => {
+    if (!requireAdmin(req, res)) return;
+    if (!deps.remoteScipRunner) {
+      res.status(501).json({ error: "Remote SCIP runner not enabled" });
+      return;
+    }
+    const body = req.body as { nodeId?: string; binaryName?: string; targetPath?: string };
+    const nodeId = typeof body?.nodeId === "string" ? body.nodeId.trim() : "";
+    const binaryName = typeof body?.binaryName === "string" ? body.binaryName.trim() : "";
+    const targetPath = typeof body?.targetPath === "string" ? body.targetPath.trim() : undefined;
+    if (!nodeId || !binaryName) {
+      res.status(400).json({ ok: false, error: "缺少 nodeId 或 binaryName" });
+      return;
+    }
+    try {
+      const result = await deps.remoteScipRunner.deployScipClangBinary(nodeId, binaryName, targetPath);
+      if (!result.ok) {
+        res.status(400).json(result);
+        return;
+      }
+      res.json(result);
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
     }

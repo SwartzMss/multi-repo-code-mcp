@@ -241,6 +241,7 @@ describe("Code review security & edge-case regressions", () => {
     let baseUrl: string;
     let serverHandle: ReturnType<ReturnType<typeof createApp>["listen"]>;
     let scipStore: ScipIndexStore;
+    let registry: RepoRegistry;
 
     beforeAll(async () => {
       tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mcp-sec-reg-"));
@@ -259,7 +260,7 @@ describe("Code review security & edge-case regressions", () => {
         ADMIN_TOKEN: "top-secret-admin",
         AUTH_PROVIDERS: "static",
       });
-      const registry = new RepoRegistry(config.reposDir, initialRepos);
+      registry = new RepoRegistry(config.reposDir, initialRepos);
       scipStore = new ScipIndexStore(scipDir);
       const authService = new AuthService(
         [
@@ -384,11 +385,12 @@ describe("Code review security & edge-case regressions", () => {
     });
 
     it("enforces Guest read-only vs Admin Cookie session RBAC, Basic Auth SCIP upload, and self-service MCP token tester", async () => {
-      // 1. Root `/` serves the unified Web Service Portal HTML with MCP Onboarding, Login Modal & exact 9 MCP tools
+      // 1. Root `/` serves the unified Web Service Portal HTML with Search, MCP Onboarding, Login Modal & exact 11 MCP tools
       const rootRes = await fetch(`${baseUrl}/`);
       expect(rootRes.status).toBe(200);
       const rootHtml = await rootRes.text();
       expect(rootHtml).toContain('id="view-connect"');
+      expect(rootHtml).toContain('id="view-search"');
       expect(rootHtml).toContain('id="loginModal"');
       for (const realTool of [
         "list_repos",
@@ -400,6 +402,8 @@ describe("Code review security & edge-case regressions", () => {
         "get_call_graph",
         "read_file",
         "git_log",
+        "git_blame",
+        "git_diff",
       ]) {
         expect(rootHtml).toContain(realTool);
       }
@@ -532,6 +536,86 @@ describe("Code review security & edge-case regressions", () => {
       expect(okTokJson.allowedRepos).toEqual(["root/test"]);
       expect(okTokJson.allowedCount).toBe(1);
       expect(okTokJson.deniedCount).toBe(1);
+
+      // 10. Portal Online Symbol Search + Cross-Platform Compilation Diff & Safe Snippet Preview
+      const repoDiskDir = path.join(tmpDir, "repos", "root", "test");
+      fs.mkdirSync(path.join(repoDiskDir, "src"), { recursive: true });
+      fs.writeFileSync(
+        path.join(repoDiskDir, "src", "hal.cpp"),
+        "// HAL driver\nvoid initQnxChannel() {\n  return;\n}\n",
+        "utf8"
+      );
+      fs.writeFileSync(path.join(repoDiskDir, ".env"), "SECRET_KEY=topsecret\n", "utf8");
+      registry.invalidateCache();
+
+      // Import QNX (defines initQnxChannel) and Android (does NOT define initQnxChannel)
+      scipStore.importScipBuffer(
+        "root/test",
+        encodeScipBinary({
+          documents: [
+            {
+              relativePath: "src/hal.cpp",
+              occurrences: [
+                {
+                  line: 1,
+                  col: 5,
+                  symbol: "cxx . . $ hal/initQnxChannel().",
+                  symbolRoles: SCIP_ROLE_DEFINITION,
+                },
+              ],
+              symbols: [{ symbol: "cxx . . $ hal/initQnxChannel().", displayName: "initQnxChannel", documentation: [] }],
+            },
+          ],
+        }),
+        "1122334",
+        "main",
+        "qnx"
+      );
+      scipStore.importScipBuffer(
+        "root/test",
+        encodeScipBinary({
+          documents: [
+            {
+              relativePath: "src/android_hal.cpp",
+              occurrences: [
+                {
+                  line: 0,
+                  col: 5,
+                  symbol: "cxx . . $ hal/initAndroidBinder().",
+                  symbolRoles: SCIP_ROLE_DEFINITION,
+                },
+              ],
+              symbols: [{ symbol: "cxx . . $ hal/initAndroidBinder().", displayName: "initAndroidBinder", documentation: [] }],
+            },
+          ],
+        }),
+        "1122334",
+        "main",
+        "android"
+      );
+
+      const symSearchRes = await fetch(
+        `${baseUrl}/api/portal/search?q=initQnxChannel&mode=symbol`
+      );
+      expect(symSearchRes.status).toBe(200);
+      const symSearch = (await symSearchRes.json()) as any;
+      expect(symSearch.count).toBeGreaterThanOrEqual(1);
+      expect(symSearch.platformMatrix).toHaveLength(1);
+      expect(symSearch.platformMatrix[0].compiledIn.map((c: any) => c.variant)).toContain("qnx");
+      expect(symSearch.platformMatrix[0].notCompiledIn).toContain("android");
+
+      const snipRes = await fetch(
+        `${baseUrl}/api/portal/snippet?repo=root/test&path=src/hal.cpp&line=2&context=3`
+      );
+      expect(snipRes.status).toBe(200);
+      const snipJson = (await snipRes.json()) as any;
+      expect(snipJson.lines.some((l: any) => l.text.includes("initQnxChannel"))).toBe(true);
+
+      // Sensitive file is strictly blocked on /api/portal/snippet
+      const envSnipRes = await fetch(
+        `${baseUrl}/api/portal/snippet?repo=root/test&path=.env&line=1`
+      );
+      expect(envSnipRes.status).toBe(403);
     });
 
     it("persists AuditLogger entries across restarts in SQLite WAL", () => {

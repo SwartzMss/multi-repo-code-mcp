@@ -45,6 +45,12 @@
             </svg>
             <span>代码知识图谱</span>
           </button>
+          <button type="button" class="nav-item" data-view="search">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path>
+            </svg>
+            <span>代码与符号搜索</span>
+          </button>
           <button type="button" class="nav-item" data-view="connect">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path>
@@ -349,6 +355,62 @@
         </div>
       </section>
 
+      <!-- ===================== VIEW 3B: 代码与符号搜索 + 跨平台编译差异 ===================== -->
+      <section id="view-search" class="view-pane hidden">
+        <div class="panel">
+          <div class="toolbar">
+            <div class="toolbar-filters">
+              <div class="search-wrap" style="flex:1;min-width:240px;width:auto;">
+                <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path>
+                </svg>
+                <input id="portalSearchInput" class="input with-icon mono" type="text" placeholder="输入函数名、类名或代码关键词（如 processFrame、initCanBus），回车跨仓检索..." />
+              </div>
+              <div class="seg-group" role="group" aria-label="检索模式">
+                <button type="button" class="seg-btn active" data-search-mode="symbol">符号与平台差异</button>
+                <button type="button" class="seg-btn" data-search-mode="code">全文代码搜索</button>
+              </div>
+              <select id="portalSearchRepo" class="select mono" aria-label="限定仓库" style="max-width:220px;"></select>
+              <select id="portalSearchVariant" class="select mono" aria-label="平台筛选"></select>
+              <select id="portalSearchSymMode" class="select" aria-label="定义或引用">
+                <option value="all" selected>定义与引用</option>
+                <option value="definition">仅看定义</option>
+                <option value="references">仅看引用</option>
+              </select>
+              <button type="button" class="btn btn-primary" id="btnRunPortalSearch">搜索</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="searchPlatformMatrix" class="hidden"></div>
+
+        <div class="search-workspace">
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title">跨仓检索结果</h2>
+                <div id="searchMetaCaption" class="panel-caption">输入符号名或关键词开始跨仓库搜索（已上传 SCIP L2 的仓库自动展示 QNX / Android / T-Box 编译差异）</div>
+              </div>
+            </div>
+            <div id="searchResultsList" class="panel-body search-results-body">
+              <div class="empty-inset">在上方输入函数名、类名或代码片段并按回车，即可跨全部仓库检索并实时对比不同编译平台差异。</div>
+            </div>
+          </div>
+
+          <div class="panel search-snippet-panel">
+            <div class="panel-head">
+              <div>
+                <h2 class="panel-title">源码上下文预览</h2>
+                <div class="panel-caption">点击左侧结果或跨平台定义路径实时查看源码切片</div>
+              </div>
+            </div>
+            <div id="searchSnippetPane" class="panel-body">
+              <div class="empty-inset">点击左侧任意搜索命中项或跨平台编译路径，在此实时预览上下文源码并跳转调用图谱。</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- ===================== VIEW 4: MCP 权限审计 ===================== -->
       <section id="view-audit" class="view-pane hidden">
         <div class="metrics-grid-4">
@@ -477,8 +539,8 @@
         <div class="panel">
           <div class="panel-head">
             <div>
-              <h2 class="panel-title">已提供的 MCP 代码级工具清单（9 项）</h2>
-              <div class="panel-caption">接入后，AI Agent 将按您本人的仓库权限自动调用以下工具完成跨仓检索与调用链分析</div>
+              <h2 class="panel-title">已提供的 MCP 代码级工具清单（11 项）</h2>
+              <div class="panel-caption">接入后，AI Agent 将按您本人的仓库权限自动调用以下工具完成跨仓检索、调用链与变更排障</div>
             </div>
           </div>
           <div class="panel-body">
@@ -518,6 +580,14 @@
               <div class="tool-doc-card">
                 <div class="tool-doc-head"><span class="tool-doc-name">git_log</span><span class="meta-chip">Git 历史</span></div>
                 <div class="tool-doc-desc">查看指定仓库或单文件在任意分支上的最近提交记录、作者、时间与变更摘要。</div>
+              </div>
+              <div class="tool-doc-card">
+                <div class="tool-doc-head"><span class="tool-doc-name">git_blame</span><span class="meta-chip">行级溯源</span></div>
+                <div class="tool-doc-desc">按分支与行号范围查询每行代码的提交 SHA、作者与变更说明，快速定位历史引入点。</div>
+              </div>
+              <div class="tool-doc-card">
+                <div class="tool-doc-head"><span class="tool-doc-name">git_diff</span><span class="meta-chip">变更对比</span></div>
+                <div class="tool-doc-desc">对比任意两个分支或提交（如 main 与 release/2.0、HEAD~3 与 HEAD）的改动文件与补丁。</div>
               </div>
             </div>
           </div>
@@ -713,13 +783,59 @@
           <input id="sbJobs" class="input mono" type="number" placeholder="默认自动" />
         </div>
         <div class="field">
-          <label for="sbExtraArgs">可选：额外 Clang 参数（逗号分隔）</label>
-          <input id="sbExtraArgs" class="input mono" placeholder="如 -U__linux__, -DDEBUG" />
+          <label for="sbScheduleTime">可选：每日定时自动触发（HH:MM）</label>
+          <input id="sbScheduleTime" class="input mono" placeholder="如 03:00（留空仅手动触发）" />
+        </div>
+        <div class="field full">
+          <label for="sbExtraArgs">可选：额外 Clang 参数（逗号分隔，用于补齐缺失头文件路径或宏）</label>
+          <input id="sbExtraArgs" class="input mono" placeholder="如 -I/opt/sdk/include, -U__linux__, -DDEBUG" />
         </div>
       </div>
       <div class="modal-foot">
         <button type="button" class="btn" id="btnCancelScipBindingModal">取消</button>
         <button type="button" class="btn btn-primary" id="btnSubmitScipBinding">保存任务绑定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- One-Click SFTP Deploy scip-clang Modal -->
+  <div class="modal-backdrop" id="deployScipModal">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="deployScipModalTitle">
+      <div class="modal-head">
+        <h2 id="deployScipModalTitle" class="modal-title">经 SFTP 分发 scip-clang 二进制</h2>
+        <button type="button" class="btn-xs subtle" id="btnCloseDeployScipModal">关闭</button>
+      </div>
+      <div id="deployScipFormError" class="form-error hidden"></div>
+      <div class="form-grid" style="grid-template-columns:1fr;">
+        <div class="field">
+          <label for="deployBinarySelect">选择服务端本地二进制（来源于 tools/bin/）*</label>
+          <select id="deployBinarySelect" class="select mono"></select>
+          <div id="deployBinaryHint" style="font-size:11.5px;color:var(--text-muted);margin-top:4px;"></div>
+        </div>
+        <div class="field">
+          <label for="deployTargetPath">远端编译机落盘路径（将自动 mkdir -p 并 chmod +x）*</label>
+          <input id="deployTargetPath" class="input mono" placeholder="/opt/tools/scip-clang-x86_64-linux" />
+        </div>
+        <div id="deployResultBox" class="probe-strip info hidden"></div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn" id="btnCancelDeployScipModal">关闭</button>
+        <button type="button" class="btn btn-primary" id="btnSubmitDeployScip">开始分发</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Remote SCIP Failure & Missing Headers Diagnostics Modal -->
+  <div class="modal-backdrop" id="diagModal">
+    <div class="modal modal-lg" role="dialog" aria-modal="true" aria-labelledby="diagModalTitle">
+      <div class="modal-head">
+        <h2 id="diagModalTitle" class="modal-title">编译失败与缺失头文件摘要</h2>
+        <button type="button" class="btn-xs subtle" id="btnCloseDiagModal">关闭</button>
+      </div>
+      <div id="diagModalBody" class="diag-body"></div>
+      <div class="modal-foot">
+        <button type="button" class="btn" id="btnDiagOpenBinding">去任务绑定补 extraArgs</button>
+        <button type="button" class="btn btn-primary" id="btnOkDiagModal">关闭</button>
       </div>
     </div>
   </div>
@@ -861,6 +977,7 @@
   <script src="/assets/js/overview.js"></script>
   <script src="/assets/js/repos.js"></script>
   <script src="/assets/js/graph.js"></script>
+  <script src="/assets/js/search.js"></script>
   <script src="/assets/js/connect.js"></script>
   <script src="/assets/js/audit.js"></script>
   <script src="/assets/js/remote.js"></script>

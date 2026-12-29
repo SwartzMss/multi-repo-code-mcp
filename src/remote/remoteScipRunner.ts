@@ -6,7 +6,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client as Ssh2Client, type ConnectConfig, type SFTPWrapper } from "ssh2";
 import type { ScipIndexStore } from "../code/scipStore.js";
-import type { RemoteBuildNode, RemoteScipBinding, RemoteScipJob } from "../types.js";
+import type {
+  RemoteBuildNode,
+  RemoteScipFailedFile,
+  RemoteScipJob,
+  RemoteScipMissingHeader,
+} from "../types.js";
 import type { RemoteNodesStore } from "./remoteNodesStore.js";
 
 /**
@@ -28,8 +33,122 @@ export interface RemoteSshSession {
     onLine?: (line: string, stream: "stdout" | "stderr") => void
   ): Promise<RemoteExecResult>;
   uploadBuffer(remotePath: string, data: Buffer): Promise<void>;
+  uploadFile?(remotePath: string, localPath: string): Promise<void>;
   downloadBuffer(remotePath: string): Promise<Buffer>;
   close(): void;
+}
+
+export interface LocalScipBinaryInfo {
+  name: string;
+  sizeBytes: number;
+  sizeMb: string;
+  hint: string;
+}
+
+export interface DeployScipBinaryResult {
+  ok: boolean;
+  nodeId: string;
+  binaryName: string;
+  remotePath: string;
+  sizeBytes: number;
+  executableOk: boolean;
+  versionOutput?: string;
+  glibcWarning?: string;
+  error?: string;
+}
+
+export interface ScipDiagnosticsSummary {
+  totalCompileEntries?: number;
+  failedFiles: RemoteScipFailedFile[];
+  missingHeaders: RemoteScipMissingHeader[];
+}
+
+const ANSI_ESC_RE = /\x1b\[[0-9;]*[a-zA-Z]/g;
+const CLANG_ERR_RE =
+  /^([^\s:]+\.(?:c|cc|cpp|cxx|c\+\+|h|hh|hpp|hxx|mm)):(\d+)(?::\d+)?:\s*(?:fatal\s+)?error:\s*(.+)$/i;
+const MISSING_HEADER_RE = /['"]([^'"]+)['"]\s+file not found/i;
+const COMPDB_COUNT_RE = /处理条数:\s*(\d+)\s*\/\s*(\d+)/;
+
+/**
+ * Parses Clang / scip-clang stdout & stderr lines into structured failure summaries:
+ * - failedFiles: per-file first error + error count (max 60 files)
+ * - missingHeaders: missing `#include` headers ranked by frequency (max 25 headers)
+ * - totalCompileEntries: parsed from qnx-scip-index.mjs summary when present
+ */
+export function parseScipDiagnostics(rawLines: string[]): ScipDiagnosticsSummary {
+  let totalCompileEntries: number | undefined;
+  const fileMap = new Map<string, RemoteScipFailedFile>();
+  const headerMap = new Map<string, { count: number; files: Set<string> }>();
+
+  for (const raw of rawLines) {
+    const line = raw
+      .replace(ANSI_ESC_RE, "")
+      .replace(/^\[\d{2}:\d{2}:\d{2}\]\s*/, "")
+      .replace(/^\[stderr\]\s*/, "")
+      .trim();
+    if (!line) continue;
+
+    const countMatch = COMPDB_COUNT_RE.exec(line);
+    if (countMatch) {
+      totalCompileEntries = Number(countMatch[1]);
+      continue;
+    }
+
+    const errMatch = CLANG_ERR_RE.exec(line);
+    if (errMatch) {
+      const file = errMatch[1].replace(/\\/g, "/");
+      const lineNo = Number(errMatch[2]) || undefined;
+      const reason = errMatch[3].trim().slice(0, 220);
+
+      const existing = fileMap.get(file);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        fileMap.set(file, { file, line: lineNo, reason, count: 1 });
+      }
+
+      const hdrMatch = MISSING_HEADER_RE.exec(reason);
+      if (hdrMatch) {
+        const hdr = hdrMatch[1].trim();
+        const entry = headerMap.get(hdr) ?? { count: 0, files: new Set<string>() };
+        entry.count += 1;
+        if (entry.files.size < 5) entry.files.add(file);
+        headerMap.set(hdr, entry);
+      }
+      continue;
+    }
+
+    // Also catch missing-header lines without a standard file:line prefix
+    const standaloneHdr = MISSING_HEADER_RE.exec(line);
+    if (standaloneHdr) {
+      const hdr = standaloneHdr[1].trim();
+      const entry = headerMap.get(hdr) ?? { count: 0, files: new Set<string>() };
+      entry.count += 1;
+      headerMap.set(hdr, entry);
+    }
+  }
+
+  const failedFiles = [...fileMap.values()]
+    .sort((a, b) => b.count - a.count || a.file.localeCompare(b.file))
+    .slice(0, 60);
+
+  const missingHeaders: RemoteScipMissingHeader[] = [...headerMap.entries()]
+    .map(([header, info]) => ({
+      header,
+      count: info.count,
+      sampleFiles: [...info.files],
+    }))
+    .sort((a, b) => b.count - a.count || a.header.localeCompare(b.header))
+    .slice(0, 25);
+
+  return { totalCompileEntries, failedFiles, missingHeaders };
+}
+
+function formatLocalDateTime(now: Date): { ymd: string; hm: string } {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const ymd = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const hm = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+  return { ymd, hm };
 }
 
 export interface RemoteSshTransport {
@@ -171,6 +290,18 @@ export class Ssh2Transport implements RemoteSshTransport {
         });
       },
 
+      async uploadFile(remotePath: string, localPath: string): Promise<void> {
+        const sftp = await getSftp();
+        await new Promise<void>((resolve, reject) => {
+          const rs = fs.createReadStream(localPath);
+          const ws = sftp.createWriteStream(remotePath, { mode: 0o755 });
+          rs.once("error", reject);
+          ws.once("error", reject);
+          ws.once("close", () => resolve());
+          rs.pipe(ws);
+        });
+      },
+
       async downloadBuffer(remotePath: string): Promise<Buffer> {
         const sftp = await getSftp();
         return new Promise<Buffer>((resolve, reject) => {
@@ -200,9 +331,28 @@ function resolveLocalQnxIndexerScript(): string {
   return path.resolve(process.cwd(), "scripts", "qnx-scip-index.mjs");
 }
 
+function resolveDefaultToolsBinDir(): string {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const candidate = path.resolve(here, "..", "..", "tools", "bin");
+  if (fs.existsSync(candidate)) return candidate;
+  return path.resolve(process.cwd(), "tools", "bin");
+}
+
+function inferBinaryHint(fileName: string): string {
+  const lower = fileName.toLowerCase();
+  if (lower.includes("v0.3") || lower.includes("0.3.")) {
+    return "高兼容版（GLIBC <= 2.16，适合 Ubuntu 20.04 / CentOS / 老编译机）";
+  }
+  if (lower.includes("scip-clang")) {
+    return "新版 scip-clang（需 GLIBC >= 2.38，适合 Ubuntu 24.04+）";
+  }
+  return "本地 tools/bin 二进制";
+}
+
 /**
  * Orchestrates remote SSH/SFTP SCIP L2 indexing jobs on configured Linux build machines
  * (e.g. QNX / Android / T-Box build servers), streams real-time progress via EventEmitter/SSE,
+ * supports daily scheduled auto-triggers, failure diagnostics parsing, one-click SFTP binary deploy,
  * pulls the resulting `.scip` artifact back over SFTP, and imports directly into SQLite WAL `ScipIndexStore`.
  */
 export class RemoteScipRunner extends EventEmitter {
@@ -210,19 +360,203 @@ export class RemoteScipRunner extends EventEmitter {
   private readonly scipStore: ScipIndexStore;
   private readonly transport: RemoteSshTransport;
   private readonly onScipImported?: () => void;
+  private readonly toolsBinDir: string;
   private readonly activeByTarget = new Map<string, RemoteScipJob>();
   private readonly recentJobs: RemoteScipJob[] = [];
+  private scheduleTimer?: NodeJS.Timeout;
 
   constructor(
     store: RemoteNodesStore,
     scipStore: ScipIndexStore,
-    options: { transport?: RemoteSshTransport; onScipImported?: () => void } = {}
+    options: {
+      transport?: RemoteSshTransport;
+      onScipImported?: () => void;
+      toolsBinDir?: string;
+    } = {}
   ) {
     super();
     this.store = store;
     this.scipStore = scipStore;
     this.transport = options.transport ?? new Ssh2Transport();
     this.onScipImported = options.onScipImported;
+    this.toolsBinDir = path.resolve(options.toolsBinDir ?? resolveDefaultToolsBinDir());
+  }
+
+  /**
+   * Starts lightweight 30-second scheduler checking daily HH:MM bindings (unref'd timer).
+   */
+  startScheduler(checkIntervalMs = 30_000): void {
+    this.stop();
+    const interval = Math.max(5_000, checkIntervalMs);
+    this.scheduleTimer = setInterval(() => {
+      try {
+        this.runDueScheduledJobs(new Date());
+      } catch {
+        // never crash timer loop
+      }
+    }, interval);
+    this.scheduleTimer.unref();
+  }
+
+  stop(): void {
+    if (this.scheduleTimer) {
+      clearInterval(this.scheduleTimer);
+      this.scheduleTimer = undefined;
+    }
+  }
+
+  /**
+   * Checks all bindings with `scheduleTime` matching `now`'s local HH:MM that haven't run today,
+   * marks today's date, and kicks off their remote SCIP jobs. Returns triggered binding IDs.
+   */
+  runDueScheduledJobs(now: Date = new Date()): string[] {
+    const { ymd, hm } = formatLocalDateTime(now);
+    const triggered: string[] = [];
+    for (const binding of this.store.listBindings()) {
+      if (!binding.scheduleTime || binding.scheduleTime !== hm) continue;
+      if (binding.lastScheduledDate === ymd) continue;
+      this.store.markBindingScheduledRun(binding.id, ymd);
+      triggered.push(binding.id);
+      void this.triggerBindingJob(binding.id, { trigger: "scheduled" }).catch(() => {
+        // job state & error are recorded in recentJobs
+      });
+    }
+    return triggered;
+  }
+
+  listLocalScipBinaries(): LocalScipBinaryInfo[] {
+    if (!fs.existsSync(this.toolsBinDir)) return [];
+    const results: LocalScipBinaryInfo[] = [];
+    for (const entry of fs.readdirSync(this.toolsBinDir, { withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      if (entry.name.startsWith(".")) continue;
+      if (/\.(md|txt|json|log|sha256|sig|part)$/i.test(entry.name)) continue;
+      const fullPath = path.join(this.toolsBinDir, entry.name);
+      const stat = fs.statSync(fullPath);
+      if (stat.size <= 0) continue;
+      results.push({
+        name: entry.name,
+        sizeBytes: stat.size,
+        sizeMb: (stat.size / (1024 * 1024)).toFixed(1),
+        hint: inferBinaryHint(entry.name),
+      });
+    }
+    return results.sort((a, b) => {
+      const aScip = a.name.startsWith("scip-clang") ? 0 : 1;
+      const bScip = b.name.startsWith("scip-clang") ? 0 : 1;
+      return aScip - bScip || a.name.localeCompare(b.name);
+    });
+  }
+
+  /**
+   * Streams a local binary from `tools/bin/<binaryName>` to a remote Linux build node over SFTP,
+   * sets `chmod +x`, atomically swaps it into place, verifies `--version` (flagging GLIBC mismatches),
+   * and updates the node's `scipClangPath` when executable.
+   */
+  async deployScipClangBinary(
+    nodeId: string,
+    binaryName: string,
+    remoteTargetPath?: string
+  ): Promise<DeployScipBinaryResult> {
+    const node = this.store.getNodeInternal(nodeId);
+    if (!node) {
+      throw new Error(`远端编译机不存在: ${nodeId}`);
+    }
+
+    const cleanName = binaryName.trim();
+    if (
+      !cleanName ||
+      cleanName.includes("/") ||
+      cleanName.includes("\\") ||
+      cleanName.includes("..") ||
+      cleanName.includes("\0") ||
+      path.basename(cleanName) !== cleanName
+    ) {
+      throw new Error("非法的二进制文件名（不允许包含路径分隔符或 ..）");
+    }
+
+    const localPath = path.resolve(this.toolsBinDir, cleanName);
+    const relCheck = path.relative(this.toolsBinDir, localPath);
+    if (relCheck.startsWith("..") || path.isAbsolute(relCheck) || !fs.existsSync(localPath)) {
+      throw new Error(`本地 tools/bin 目录下未找到二进制文件: ${cleanName}`);
+    }
+    const stat = fs.statSync(localPath);
+    if (!stat.isFile() || stat.size === 0) {
+      throw new Error(`无效的二进制文件: ${cleanName}`);
+    }
+
+    const defaultRemotePath =
+      node.scipClangPath && node.scipClangPath.includes("/")
+        ? node.scipClangPath
+        : `${(node.workDir || "/tmp/code-mcp-scip").replace(/\/+$/, "")}/bin/${cleanName}`;
+    const targetPath = (remoteTargetPath?.trim() || defaultRemotePath).replace(/\/+$/, "");
+    if (!targetPath || targetPath.includes("\0") || /[\r\n]/.test(targetPath)) {
+      throw new Error("远端目标路径格式无效");
+    }
+
+    const remoteDir = path.posix.dirname(targetPath);
+    const remoteTmp = `${targetPath}.part.${crypto.randomBytes(3).toString("hex")}`;
+    const creds = this.store.decryptNodeCredentials(node);
+
+    let session: RemoteSshSession | undefined;
+    try {
+      session = await this.transport.connect(node, creds);
+      if (remoteDir && remoteDir !== ".") {
+        const mkRes = await session.exec(`mkdir -p ${shellQuote(remoteDir)}`);
+        if (mkRes.code !== 0) {
+          throw new Error(`远端创建目录失败 (${remoteDir}): ${mkRes.stderr || mkRes.stdout}`);
+        }
+      }
+
+      if (session.uploadFile) {
+        await session.uploadFile(remoteTmp, localPath);
+      } else {
+        await session.uploadBuffer(remoteTmp, fs.readFileSync(localPath));
+      }
+
+      const swapRes = await session.exec(
+        `chmod +x ${shellQuote(remoteTmp)} && mv -f ${shellQuote(remoteTmp)} ${shellQuote(targetPath)}`
+      );
+      if (swapRes.code !== 0) {
+        await session.exec(`rm -f ${shellQuote(remoteTmp)}`).catch(() => {});
+        throw new Error(`远端授权或落盘失败: ${swapRes.stderr || swapRes.stdout}`);
+      }
+
+      const verRes = await session.exec(`${shellQuote(targetPath)} --version 2>&1`);
+      const versionOutput = (verRes.stdout || verRes.stderr || "").trim().slice(0, 400);
+      const glibcMatch = /GLIBC_[\d.]+[^\n]*/i.exec(versionOutput);
+      const executableOk = verRes.code === 0 && !glibcMatch;
+      const glibcWarning = glibcMatch
+        ? `远端 GLIBC 版本偏低（${glibcMatch[0].trim()}），建议改选低 GLIBC 兼容版（如 scip-clang-v0.3.3-x86_64-linux）重新分发`
+        : undefined;
+
+      if (executableOk) {
+        this.store.updateNodeScipClangPath(node.id, targetPath);
+      }
+
+      return {
+        ok: true,
+        nodeId: node.id,
+        binaryName: cleanName,
+        remotePath: targetPath,
+        sizeBytes: stat.size,
+        executableOk,
+        versionOutput: versionOutput || undefined,
+        glibcWarning,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        nodeId: node.id,
+        binaryName: cleanName,
+        remotePath: targetPath,
+        sizeBytes: stat.size,
+        executableOk: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    } finally {
+      session?.close();
+    }
   }
 
   getJobs(limit = 30): RemoteScipJob[] {
@@ -296,7 +630,7 @@ export class RemoteScipRunner extends EventEmitter {
 
   async triggerBindingJob(
     bindingId: string,
-    overrides: { sample?: number } = {}
+    overrides: { sample?: number; trigger?: "manual" | "scheduled" } = {}
   ): Promise<RemoteScipJob> {
     const binding = this.store.getBinding(bindingId);
     if (!binding) {
@@ -316,6 +650,7 @@ export class RemoteScipRunner extends EventEmitter {
     const job: RemoteScipJob = {
       jobId: `scip-${crypto.randomBytes(4).toString("hex")}`,
       bindingId: binding.id,
+      trigger: overrides.trigger ?? "manual",
       repoId: binding.repoId,
       branch: binding.branch,
       variant: binding.variant,
@@ -331,6 +666,7 @@ export class RemoteScipRunner extends EventEmitter {
     this.activeByTarget.set(targetKey, job);
     this.emitProgress(job);
 
+    const rawDiagLines: string[] = [];
     const logLine = (line: string) => {
       const ts = new Date().toTimeString().slice(0, 8);
       job.logs.push(`[${ts}] ${line}`);
@@ -430,6 +766,7 @@ export class RemoteScipRunner extends EventEmitter {
       logLine(`执行命令: ${fullCmd}`);
 
       const execRes = await session.exec(fullCmd, (line, stream) => {
+        if (rawDiagLines.length < 4000) rawDiagLines.push(line);
         if (line.includes("[1/3]")) {
           job.percent = 45;
           job.currentStep = "阶段 1/3：转换 compile_commands.json 并探测交叉编译器...";
@@ -442,6 +779,17 @@ export class RemoteScipRunner extends EventEmitter {
         }
         logLine(stream === "stderr" ? `[stderr] ${line}` : line);
       });
+
+      // Fallback capture if a mock/transport returned stdout/stderr without streaming line callbacks
+      if (rawDiagLines.length === 0) {
+        for (const l of `${execRes.stdout}\n${execRes.stderr}`.split(/\r?\n/)) {
+          if (l.trim()) rawDiagLines.push(l);
+        }
+      }
+      const diag = parseScipDiagnostics(rawDiagLines);
+      if (diag.totalCompileEntries !== undefined) job.totalCompileEntries = diag.totalCompileEntries;
+      if (diag.failedFiles.length > 0) job.failedFiles = diag.failedFiles;
+      if (diag.missingHeaders.length > 0) job.missingHeaders = diag.missingHeaders;
 
       // Verify output .scip file exists even if scip-clang exited non-zero on partial compilation errors
       const checkFile = await session.exec(

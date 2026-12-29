@@ -2,6 +2,7 @@ const VIEW_META = {
   overview: { title: 'Code MCP 服务台 · 总览大盘' },
   repos: { title: 'Code MCP 服务台 · 仓库与分支' },
   graph: { title: 'Code MCP 服务台 · 代码知识图谱' },
+  search: { title: 'Code MCP 服务台 · 代码与符号搜索' },
   connect: { title: 'Code MCP 服务台 · MCP 接入指南' },
   remote: { title: 'Code MCP 管理台 · 远端编译机' },
   audit: { title: 'Code MCP 管理台 · MCP 权限审计' }
@@ -219,6 +220,8 @@ function switchView(viewName) {
 
   if (viewName === 'connect') {
     renderConnectGuide();
+  } else if (viewName === 'search') {
+    if (typeof syncPortalSearchFilters === 'function') syncPortalSearchFilters();
   } else if (viewName === 'remote') {
     if (typeof loadRemoteNodes === 'function') loadRemoteNodes();
   } else if (viewName === 'graph') {
@@ -321,6 +324,7 @@ function renderAll() {
   renderRepos();
   renderAudit();
   renderConnectGuide();
+  if (typeof syncPortalSearchFilters === 'function') syncPortalSearchFilters();
   syncGraphSelectors();
   if (isAdmin() && typeof remoteState !== 'undefined' && !remoteState.loaded && typeof loadRemoteNodes === 'function') {
     loadRemoteNodes();

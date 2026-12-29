@@ -409,7 +409,50 @@ describe("Multi-branch support, call-graph refresh pipeline, and Admin Web Conso
     expect(relLogData.branch).toBe("release/2.0");
     expect(relLogData.commits.length).toBeGreaterThanOrEqual(1);
 
-    // 5. ACL check: unauthorized user cannot query get_call_graph or list_branches
+    // 4c. Cross-branch git_blame returns line-level SHA & author on release/2.0
+    const blameRes = await callMcp(baseUrl, "alice-tok", {
+      jsonrpc: "2.0",
+      id: 72,
+      method: "tools/call",
+      params: {
+        name: "git_blame",
+        arguments: {
+          repo: "trade/order-service",
+          branch: "release/2.0",
+          path: "src/main/java/com/acme/order/OrderService.java",
+          startLine: 1,
+          endLine: 20,
+        },
+      },
+    });
+    expect(blameRes.json.result.isError).toBeUndefined();
+    const blameData = JSON.parse(blameRes.json.result.content[0].text);
+    expect(blameData.branch).toBe("release/2.0");
+    expect(blameData.lines.length).toBeGreaterThan(0);
+    expect(blameData.lines.some((l: any) => l.code.includes("checkRiskV2"))).toBe(true);
+    expect(blameData.lines[0].author).toBeTruthy();
+
+    // 4d. git_diff compares main vs release/2.0 cleanly and lists changed files + unified hunks
+    const diffRes = await callMcp(baseUrl, "alice-tok", {
+      jsonrpc: "2.0",
+      id: 73,
+      method: "tools/call",
+      params: {
+        name: "git_diff",
+        arguments: {
+          repo: "trade/order-service",
+          baseRef: "main",
+          headRef: "release/2.0",
+        },
+      },
+    });
+    expect(diffRes.json.result.isError).toBeUndefined();
+    const diffData = JSON.parse(diffRes.json.result.content[0].text);
+    expect(diffData.filesChanged.some((f: any) => f.path.includes("OrderService.java"))).toBe(true);
+    expect(diffData.filesChanged.some((f: any) => f.path.includes("ReleaseOnlyController.java"))).toBe(true);
+    expect(diffData.diff).toContain("checkRiskV2");
+
+    // 5. ACL check: unauthorized user cannot query get_call_graph, git_blame, git_diff, or list_branches
     const denyGraph = await callMcp(baseUrl, "restricted-tok", {
       jsonrpc: "2.0",
       id: 8,
@@ -417,6 +460,14 @@ describe("Multi-branch support, call-graph refresh pipeline, and Admin Web Conso
       params: { name: "get_call_graph", arguments: { repo: "trade/order-service", symbol: "createOrder" } },
     });
     expect(denyGraph.json.result.isError).toBe(true);
+
+    const denyDiff = await callMcp(baseUrl, "restricted-tok", {
+      jsonrpc: "2.0",
+      id: 81,
+      method: "tools/call",
+      params: { name: "git_diff", arguments: { repo: "trade/order-service", baseRef: "main", headRef: "release/2.0" } },
+    });
+    expect(denyDiff.json.result.isError).toBe(true);
   });
 
   it("supports hot manual repo onboarding, editing, and deletion via Admin API", async () => {

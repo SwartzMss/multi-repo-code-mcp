@@ -59,6 +59,7 @@ async function main(): Promise<void> {
   const remoteScipRunner = new RemoteScipRunner(remoteNodesStore, scipStore, {
     onScipImported: () => refreshManager.notifyReposChanged(),
   });
+  remoteScipRunner.startScheduler();
 
   const providers = buildProviders(config);
   const permissionCache = new PermissionCache(config.permissionCacheTtlMs);
@@ -110,6 +111,7 @@ async function main(): Promise<void> {
   const shutdown = (signal: string) => {
     console.log(`[multi-repo-code-mcp] received ${signal}, shutting down gracefully...`);
     refreshManager.stop();
+    remoteScipRunner.stop();
     server.close(() => {
       try {
         scipStore.close();
