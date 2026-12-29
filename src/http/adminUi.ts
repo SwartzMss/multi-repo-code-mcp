@@ -6,7 +6,7 @@
  *  4. MCP 权限审计 (audit): Dedicated security audit analytics, tool distribution & filterable request logs
  * Served at GET /admin.
  */
-export function renderAdminUiHtml(requiresAdminToken: boolean): string {
+export function renderAdminUiHtml(_requiresAdminToken = false): string {
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -733,13 +733,6 @@ export function renderAdminUiHtml(requiresAdminToken: boolean): string {
         </div>
       </header>
 
-      <!-- Admin Token Unlock Bar -->
-      <div id="authBox" class="auth-bar ${requiresAdminToken ? "" : "hidden"}">
-        <span>当前服务端已启用 ADMIN_TOKEN 鉴权，请输入管理密钥后继续操作：</span>
-        <input id="adminTokenInput" class="input" type="password" placeholder="输入 ADMIN_TOKEN" style="width:220px;" />
-        <button type="button" class="btn btn-primary" id="btnSaveToken">连接管理台</button>
-      </div>
-
       <!-- ===================== VIEW 1: 总览大盘 ===================== -->
       <section id="view-overview" class="view-pane">
         <div class="metrics-grid">
@@ -1204,25 +1197,16 @@ function getToken() {
   return sessionStorage.getItem('code_mcp_admin_token') || '';
 }
 
-function saveToken() {
-  const val = document.getElementById('adminTokenInput').value.trim();
-  sessionStorage.setItem('code_mcp_admin_token', val);
-  loadOverview();
-  connectSse();
-}
-
 async function api(urlPath, options = {}) {
   const headers = Object.assign({ 'Content-Type': 'application/json' }, options.headers || {});
   const tok = getToken();
   if (tok) headers['X-Admin-Token'] = tok;
   const res = await fetch(urlPath, Object.assign({}, options, { headers }));
   if (res.status === 401) {
-    document.getElementById('authBox').classList.remove('hidden');
-    throw new Error('需要有效的 ADMIN_TOKEN 才能访问管理接口');
+    throw new Error('服务端开启了 ADMIN_TOKEN 鉴权，请清空 .env 中的 ADMIN_TOKEN 后重启服务');
   }
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || '请求失败');
-  document.getElementById('authBox').classList.add('hidden');
   return data;
 }
 
@@ -2589,7 +2573,6 @@ async function triggerRefreshAll(force) {
 }
 
 /* ==================== EVENT BINDINGS ==================== */
-document.getElementById('btnSaveToken').addEventListener('click', saveToken);
 document.getElementById('btnAddRepo').addEventListener('click', () => openRepoModal());
 document.getElementById('btnRefreshAll').addEventListener('click', () => triggerRefreshAll(false));
 document.getElementById('btnCloseRepoModal').addEventListener('click', closeRepoModal);
