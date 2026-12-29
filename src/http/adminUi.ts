@@ -249,47 +249,103 @@ export function renderAdminUiHtml(_requiresAdminToken = false): string {
       padding: 12px 16px; border-bottom: 1px solid var(--border);
     }
     .panel-title { margin: 0; font-size: 14px; font-weight: 600; color: var(--text); }
-    .panel-caption { font-size: 11px; color: var(--text-muted); }
-    .panel-body { padding: 16px; }
+    .panel-caption { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
+    .panel-body { padding: 16px; flex: 1; display: flex; flex-direction: column; }
+    .panel-head-right { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+    .inline-legend { display: inline-flex; align-items: center; gap: 10px; font-size: 11px; color: var(--text-secondary); }
+    .inline-legend span { display: inline-flex; align-items: center; gap: 5px; }
 
-    .charts-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+    .charts-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: stretch; }
     @media (max-width: 1080px) { .charts-grid { grid-template-columns: 1fr; } }
 
     /* Overview Bar Chart & Donut Charts */
-    .bar-list { display: flex; flex-direction: column; gap: 11px; }
+    .bar-list { display: flex; flex-direction: column; gap: 9px; }
+    .repo-rank-list { gap: 6px; max-height: 296px; overflow-y: auto; padding-right: 4px; }
     .bar-item {
-      display: flex; flex-direction: column; gap: 4px;
-      padding: 6px 8px; border-radius: var(--radius-sm);
-      cursor: pointer; transition: background var(--t-fast);
+      display: flex; flex-direction: column; gap: 5px;
+      padding: 7px 10px; border-radius: var(--radius-sm);
+      border: 1px solid transparent;
+      cursor: pointer; transition: background var(--t-fast), border-color var(--t-fast);
     }
-    .bar-item:hover { background: var(--surface-low); }
+    .bar-item:hover { background: var(--surface-low); border-color: var(--border); }
     .bar-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+    .bar-left { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1; }
+    .rank-num {
+      width: 20px; height: 20px; border-radius: 5px; flex-shrink: 0;
+      display: inline-flex; align-items: center; justify-content: center;
+      background: var(--surface-subtle); color: var(--text-muted);
+      font-family: var(--font-mono); font-size: 11px; font-weight: 600;
+    }
+    .rank-num.top { background: var(--primary-soft); color: var(--primary); }
     .bar-name { font-family: var(--font-mono); font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .bar-nums { font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); white-space: nowrap; }
-    .bar-track { height: 8px; background: var(--surface-subtle); border-radius: 9999px; overflow: hidden; display: flex; gap: 2px; }
+    .bar-nums { font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .bar-tracks { display: flex; flex-direction: column; gap: 3px; padding-left: 27px; }
+    .bar-track { height: 5px; background: var(--surface-subtle); border-radius: 9999px; overflow: hidden; display: flex; gap: 2px; }
     .bar-seg-sym { background: var(--primary); height: 100%; border-radius: 9999px; transition: width 260ms ease-out; }
     .bar-seg-edge { background: #10B981; height: 100%; border-radius: 9999px; transition: width 260ms ease-out; }
+    .scip-chip-xs {
+      padding: 0 5px; border-radius: 4px; flex-shrink: 0;
+      background: var(--success-bg); border: 1px solid var(--success-border);
+      color: var(--success); font-family: var(--font-mono); font-size: 10px; font-weight: 600; line-height: 17px;
+    }
 
-    .donut-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: center; }
-    .donut-box { display: flex; align-items: center; gap: 14px; }
-    .donut-svg { width: 92px; height: 92px; flex-shrink: 0; }
-    .donut-legend { display: flex; flex-direction: column; gap: 5px; font-size: 12px; }
-    .legend-row { display: flex; align-items: center; gap: 6px; color: var(--text-secondary); }
+    .overview-health-body { display: flex; flex-direction: column; justify-content: space-between; gap: 14px; flex: 1; }
+    .donut-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    @media (max-width: 640px) { .donut-grid { grid-template-columns: 1fr; } }
+    .donut-card {
+      display: flex; align-items: center; gap: 14px;
+      padding: 14px 16px; border-radius: var(--radius-sm);
+      background: var(--surface-low); border: 1px solid var(--border);
+    }
+    .donut-svg { width: 88px; height: 88px; flex-shrink: 0; }
+    .donut-legend { display: flex; flex-direction: column; gap: 6px; font-size: 12px; flex: 1; min-width: 0; }
+    .legend-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--text-secondary); }
+    .legend-row-left { display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; }
+    .legend-row b { font-family: var(--font-mono); font-variant-numeric: tabular-nums; color: var(--text); }
     .legend-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
 
-    .kind-bar-row { display: flex; align-items: center; gap: 10px; font-size: 12px; }
-    .kind-label { width: 78px; font-family: var(--font-mono); color: var(--text-secondary); font-weight: 500; }
-    .kind-track { flex: 1; height: 9px; background: var(--surface-subtle); border-radius: 9999px; overflow: hidden; }
-    .kind-fill { height: 100%; border-radius: 9999px; }
-    .kind-val { width: 72px; text-align: right; font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); }
+    .scip-coverage-box {
+      padding: 12px 14px; border-radius: var(--radius-sm);
+      background: var(--surface-low); border: 1px solid var(--border);
+      display: flex; flex-direction: column; gap: 10px;
+    }
+    .scip-cov-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+    .scip-cov-title { font-weight: 600; color: var(--text); }
+    .scip-cov-ratio { font-family: var(--font-mono); font-size: 12px; font-weight: 600; color: var(--success); font-variant-numeric: tabular-nums; }
+    .seg-bar { display: flex; height: 8px; border-radius: 9999px; overflow: hidden; background: #E2E8F0; gap: 2px; }
+    .seg-bar-l2 { background: #16A34A; height: 100%; transition: width 260ms ease-out; }
+    .seg-bar-l1 { background: #3B82F6; height: 100%; transition: width 260ms ease-out; }
+    .scip-cov-meta { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; font-size: 11px; color: var(--text-muted); }
+    .scip-repo-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+    .scip-repo-chip {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 2px 8px; border-radius: 9999px;
+      background: var(--surface-card); border: 1px solid var(--success-border);
+      color: var(--text); font-family: var(--font-mono); font-size: 11px;
+      cursor: pointer; transition: border-color var(--t-fast), background var(--t-fast);
+    }
+    .scip-repo-chip:hover { background: var(--success-bg); border-color: var(--success); color: var(--success); }
+    .scip-repo-chip .vtag { color: var(--success); font-weight: 600; }
 
-    .health-kv-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
+    .kind-bar-row { display: flex; align-items: center; gap: 10px; font-size: 12px; }
+    .kind-label { width: 82px; font-family: var(--font-mono); color: var(--text-secondary); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .kind-track { flex: 1; height: 8px; background: var(--surface-subtle); border-radius: 9999px; overflow: hidden; }
+    .kind-fill { height: 100%; border-radius: 9999px; }
+    .kind-val { width: 96px; text-align: right; font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+    .health-kv-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
     .health-kv {
       padding: 10px 12px; border-radius: var(--radius-sm);
       background: var(--surface-low); border: 1px solid var(--border);
     }
     .health-k { font-size: 11px; color: var(--text-muted); }
-    .health-v { font-family: var(--font-mono); font-size: 15px; font-weight: 700; color: var(--text); margin-top: 2px; }
+    .health-v { font-family: var(--font-mono); font-size: 15px; font-weight: 700; color: var(--text); margin-top: 2px; font-variant-numeric: tabular-nums; }
+    .empty-inset {
+      flex: 1; min-height: 112px; display: flex; align-items: center; justify-content: center;
+      text-align: center; padding: 14px; border-radius: var(--radius-sm);
+      border: 1px dashed var(--border-strong); background: var(--surface-low);
+      font-size: 12px; color: var(--text-muted);
+    }
 
     /* Inputs & Tables */
     .toolbar {
@@ -771,9 +827,15 @@ export function renderAdminUiHtml(_requiresAdminToken = false): string {
             <div class="panel-head">
               <div>
                 <h2 class="panel-title">各仓库代码知识规模排行</h2>
-                <div class="panel-caption">蓝色 = 符号数 · 绿色 = 调用关系边（点击仓库直达知识图谱）</div>
+                <div class="panel-caption">按符号数与调用边分别归一化展示（点击任意仓库直达知识图谱）</div>
               </div>
-              <button type="button" class="btn-xs subtle" id="btnGoReposFromOverview">管理仓库</button>
+              <div class="panel-head-right">
+                <div class="inline-legend">
+                  <span><i class="legend-dot" style="background:var(--primary);"></i>符号数</span>
+                  <span><i class="legend-dot" style="background:#10B981;"></i>调用边</span>
+                </div>
+                <button type="button" class="btn-xs subtle" id="btnGoReposFromOverview">管理仓库</button>
+              </div>
             </div>
             <div id="chartRepoBars" class="panel-body"></div>
           </div>
@@ -783,7 +845,7 @@ export function renderAdminUiHtml(_requiresAdminToken = false): string {
             <div class="panel-head">
               <div>
                 <h2 class="panel-title">索引覆盖率与健康分布</h2>
-                <div class="panel-caption">已追踪分支覆盖度与仓库同步状态实时统计</div>
+                <div class="panel-caption">已追踪分支覆盖度、仓库同步状态与 SCIP L2 精准度总览</div>
               </div>
             </div>
             <div id="chartDonuts" class="panel-body"></div>
@@ -1338,32 +1400,42 @@ function renderOverviewCharts() {
   const s = state.summary || {};
   const an = state.analytics || {};
 
-  // 1. Repo scale bar chart
+  // 1. Repo scale bar chart (independent normalization for symbols vs call edges, compact scrollable ranking)
   const barsEl = document.getElementById('chartRepoBars');
   if (repos.length === 0) {
-    barsEl.innerHTML = '<div class="empty-cell">暂无已录入仓库，点击右上角「+ 手动录入仓库」开始构建代码知识库</div>';
+    barsEl.innerHTML = '<div class="empty-inset">暂无已录入仓库，点击右上角「+ 手动录入仓库」开始构建代码知识库</div>';
   } else {
     const ranked = [...repos]
-      .sort((a, b) => ((b.totalSymbols || 0) + (b.totalCallEdges || 0)) - ((a.totalSymbols || 0) + (a.totalCallEdges || 0)))
-      .slice(0, 8);
-    const maxVal = Math.max(1, ...ranked.map(r => Math.max(r.totalSymbols || 0, r.totalCallEdges || 0)));
-    barsEl.innerHTML = '<div class="bar-list">' + ranked.map(r => {
+      .sort((a, b) => ((b.totalSymbols || 0) + (b.totalCallEdges || 0)) - ((a.totalSymbols || 0) + (a.totalCallEdges || 0)));
+    const maxSym = Math.max(1, ...ranked.map(r => r.totalSymbols || 0));
+    const maxEdg = Math.max(1, ...ranked.map(r => r.totalCallEdges || 0));
+    barsEl.innerHTML = '<div class="bar-list repo-rank-list">' + ranked.map((r, i) => {
       const sym = r.totalSymbols || 0;
       const edg = r.totalCallEdges || 0;
-      const symPct = Math.max(sym > 0 ? 4 : 0, Math.round((sym / maxVal) * 100));
-      const edgPct = Math.max(edg > 0 ? 4 : 0, Math.round((edg / maxVal) * 100));
+      const symPct = sym > 0 ? Math.max(4, Math.round((sym / maxSym) * 100)) : 0;
+      const edgPct = edg > 0 ? Math.max(4, Math.round((edg / maxEdg) * 100)) : 0;
+      const scipVariants = (r.scipVariants || []).filter(v => v !== 'default');
+      const scipTag = r.hasScipIndex
+        ? ('<span class="scip-chip-xs">SCIP' + (scipVariants.length ? (' · ' + esc(scipVariants.join('/'))) : ' L2') + '</span>')
+        : '';
       return '<div class="bar-item" data-overview-graph="' + esc(r.id) + '">' +
         '<div class="bar-head">' +
-          '<span class="bar-name">' + esc(r.id) + '</span>' +
-          '<span class="bar-nums">' + fmtNum(sym) + ' 符号 · ' + fmtNum(edg) + ' 调用边</span>' +
+          '<div class="bar-left">' +
+            '<span class="rank-num' + (i < 3 ? ' top' : '') + '">' + (i + 1) + '</span>' +
+            '<span class="bar-name" title="' + esc(r.id) + '">' + esc(r.id) + '</span>' +
+            scipTag +
+          '</div>' +
+          '<span class="bar-nums">' + fmtNum(sym) + ' 符号 · ' + fmtNum(edg) + ' 边</span>' +
         '</div>' +
-        '<div class="bar-track" style="margin-bottom:3px;"><div class="bar-seg-sym" style="width:' + symPct + '%;"></div></div>' +
-        '<div class="bar-track"><div class="bar-seg-edge" style="width:' + edgPct + '%;"></div></div>' +
+        '<div class="bar-tracks">' +
+          '<div class="bar-track"><div class="bar-seg-sym" style="width:' + symPct + '%;"></div></div>' +
+          '<div class="bar-track"><div class="bar-seg-edge" style="width:' + edgPct + '%;"></div></div>' +
+        '</div>' +
       '</div>';
     }).join('') + '</div>';
   }
 
-  // 2. Coverage & Health Donuts (only count tracked/checked branches; ignore untracked remote branches)
+  // 2. Coverage, Health Donuts & SCIP L2 Breakdown (balanced vertical layout, zero dead whitespace)
   const trackedTotal = typeof s.totalTrackedBranches === 'number'
     ? s.totalTrackedBranches
     : (s.totalIndexedBranches || 0);
@@ -1377,32 +1449,68 @@ function renderOverviewCharts() {
   repos.forEach(r => { statusCounts[classifyRepoStatus(r)] += 1; });
   const healthyPct = repos.length > 0 ? Math.round((statusCounts.completed / repos.length) * 100) + '%' : '0%';
 
+  const scipRepos = repos.filter(r => r.hasScipIndex);
+  const scipCount = s.scipIndexedRepos || scipRepos.length;
+  const l1OnlyCount = Math.max(0, statusCounts.completed - scipCount);
+  const scipPct = repos.length > 0 ? Math.round((scipCount / repos.length) * 100) : 0;
+  const l1Pct = repos.length > 0 ? Math.round((l1OnlyCount / repos.length) * 100) : 0;
+
+  const scipChipsHtml = scipRepos.length > 0
+    ? ('<div class="scip-repo-chips">' +
+        scipRepos.slice(0, 6).map(r => {
+          const vs = (r.scipVariants || []).filter(v => v !== 'default');
+          return '<button type="button" class="scip-repo-chip" data-overview-graph="' + esc(r.id) + '">' +
+            '<span>' + esc(r.id) + '</span>' +
+            (vs.length ? ('<span class="vtag">' + esc(vs.join('/')) + '</span>') : '<span class="vtag">L2</span>') +
+          '</button>';
+        }).join('') +
+        (scipRepos.length > 6 ? ('<span style="font-size:11px;color:var(--text-muted);align-self:center;">+' + (scipRepos.length - 6) + ' 个仓库</span>') : '') +
+      '</div>')
+    : '<div style="font-size:11px;color:var(--text-muted);">尚未接入编译器级 .scip 索引 · 当前全部仓库运行在 L1 符号解析模式</div>';
+
   document.getElementById('chartDonuts').innerHTML =
-    '<div class="donut-grid">' +
-      '<div class="donut-box">' +
-        buildDonutSvg([
-          { value: indexed, color: '#2563EB' },
-          { value: unindexed, color: '#E2E8F0' }
-        ], covPct, '分支覆盖') +
-        '<div class="donut-legend">' +
-          '<div class="legend-row"><span class="legend-dot" style="background:#2563EB;"></span>已索引分支：<b>' + fmtNum(indexed) + '</b></div>' +
-          '<div class="legend-row"><span class="legend-dot" style="background:#CBD5E1;"></span>待索引分支：<b>' + fmtNum(unindexed) + '</b></div>' +
-          '<div class="legend-row"><span class="legend-dot" style="background:#15803D;"></span>SCIP L2 库：<b>' + fmtNum(s.scipIndexedRepos || 0) + '</b></div>' +
+    '<div class="overview-health-body">' +
+      '<div class="donut-grid">' +
+        '<div class="donut-card">' +
+          buildDonutSvg([
+            { value: indexed, color: '#2563EB' },
+            { value: unindexed, color: '#E2E8F0' }
+          ], covPct, '分支覆盖') +
+          '<div class="donut-legend">' +
+            '<div class="legend-row"><span class="legend-row-left"><span class="legend-dot" style="background:#2563EB;"></span>已索引分支</span><b>' + fmtNum(indexed) + '</b></div>' +
+            '<div class="legend-row"><span class="legend-row-left"><span class="legend-dot" style="background:#CBD5E1;"></span>待索引分支</span><b>' + fmtNum(unindexed) + '</b></div>' +
+            '<div class="legend-row"><span class="legend-row-left"><span class="legend-dot" style="background:#64748B;"></span>追踪总计</span><b>' + fmtNum(trackedTotal) + '</b></div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="donut-card">' +
+          buildDonutSvg([
+            { value: statusCounts.completed, color: '#16A34A' },
+            { value: statusCounts.active, color: '#2563EB' },
+            { value: statusCounts.failed, color: '#DC2626' },
+            { value: statusCounts.idle, color: '#CBD5E1' }
+          ], healthyPct, '就绪仓库') +
+          '<div class="donut-legend">' +
+            '<div class="legend-row"><span class="legend-row-left"><span class="legend-dot" style="background:#16A34A;"></span>已完成</span><b>' + statusCounts.completed + '</b></div>' +
+            '<div class="legend-row"><span class="legend-row-left"><span class="legend-dot" style="background:#2563EB;"></span>解析中</span><b>' + statusCounts.active + '</b></div>' +
+            '<div class="legend-row"><span class="legend-row-left"><span class="legend-dot" style="background:#DC2626;"></span>失败</span><b>' + statusCounts.failed + '</b></div>' +
+            '<div class="legend-row"><span class="legend-row-left"><span class="legend-dot" style="background:#CBD5E1;"></span>未刷新</span><b>' + statusCounts.idle + '</b></div>' +
+          '</div>' +
         '</div>' +
       '</div>' +
-      '<div class="donut-box">' +
-        buildDonutSvg([
-          { value: statusCounts.completed, color: '#16A34A' },
-          { value: statusCounts.active, color: '#2563EB' },
-          { value: statusCounts.failed, color: '#DC2626' },
-          { value: statusCounts.idle, color: '#CBD5E1' }
-        ], healthyPct, '就绪仓库') +
-        '<div class="donut-legend">' +
-          '<div class="legend-row"><span class="legend-dot" style="background:#16A34A;"></span>已完成：<b>' + statusCounts.completed + '</b></div>' +
-          '<div class="legend-row"><span class="legend-dot" style="background:#2563EB;"></span>解析中：<b>' + statusCounts.active + '</b></div>' +
-          '<div class="legend-row"><span class="legend-dot" style="background:#DC2626;"></span>失败：<b>' + statusCounts.failed + '</b></div>' +
-          '<div class="legend-row"><span class="legend-dot" style="background:#CBD5E1;"></span>未刷新：<b>' + statusCounts.idle + '</b></div>' +
+      '<div class="scip-coverage-box">' +
+        '<div class="scip-cov-head">' +
+          '<span class="scip-cov-title">SCIP L2 编译器级精准覆盖</span>' +
+          '<span class="scip-cov-ratio">' + fmtNum(scipCount) + ' / ' + fmtNum(repos.length) + ' 仓库 (' + scipPct + '%)</span>' +
         '</div>' +
+        '<div class="seg-bar">' +
+          (scipPct > 0 ? '<div class="seg-bar-l2" style="width:' + scipPct + '%;" title="SCIP L2 精准索引"></div>' : '') +
+          (l1Pct > 0 ? '<div class="seg-bar-l1" style="width:' + l1Pct + '%;" title="L1 AST 符号索引"></div>' : '') +
+        '</div>' +
+        '<div class="scip-cov-meta">' +
+          '<span><i class="legend-dot" style="display:inline-block;background:#16A34A;margin-right:5px;"></i>SCIP L2：' + fmtNum(scipCount) + ' 库</span>' +
+          '<span><i class="legend-dot" style="display:inline-block;background:#3B82F6;margin-right:5px;"></i>L1 符号：' + fmtNum(l1OnlyCount) + ' 库</span>' +
+        '</div>' +
+        scipChipsHtml +
       '</div>' +
     '</div>';
 
@@ -1414,7 +1522,7 @@ function renderOverviewCharts() {
   };
   const kindsEl = document.getElementById('chartSymbolKinds');
   if (kinds.length === 0) {
-    kindsEl.innerHTML = '<div class="empty-cell">刷新任意仓库后，将在此展示 Class / Method / Function / Struct 类型分布</div>';
+    kindsEl.innerHTML = '<div class="empty-inset">刷新任意仓库后，将在此展示 Class / Method / Function / Struct 类型分布</div>';
   } else {
     const totalSym = Math.max(1, kinds.reduce((acc, k) => acc + k.count, 0));
     kindsEl.innerHTML = '<div class="bar-list">' + kinds.slice(0, 7).map(k => {
@@ -1437,14 +1545,14 @@ function renderOverviewCharts() {
   const maxTool = Math.max(1, ...tools.map(t => (t.ok || 0) + (t.error || 0)));
 
   const toolBars = tools.length === 0
-    ? '<div style="font-size:12px;color:var(--text-muted);text-align:center;padding:8px 0;">暂无 MCP 工具调用记录，IDE 或 Agent 调用 /mcp 后将实时展示分布</div>'
+    ? '<div class="empty-inset">暂无 MCP 工具调用记录，IDE 或 Agent 调用 /mcp 后将实时展示高频工具分布</div>'
     : '<div class="bar-list">' + tools.slice(0, 5).map(t => {
         const totalT = (t.ok || 0) + (t.error || 0);
         const pct = Math.max(6, Math.round((totalT / maxTool) * 100));
         return '<div class="kind-bar-row">' +
           '<span class="kind-label" style="width:118px;">' + esc(t.tool) + '</span>' +
           '<div class="kind-track"><div class="kind-fill" style="width:' + pct + '%;background:#2563EB;"></div></div>' +
-          '<span class="kind-val" style="width:94px;">' + fmtNum(totalT) + ' 次 · ' + t.avgMs + 'ms</span>' +
+          '<span class="kind-val" style="width:104px;">' + fmtNum(totalT) + ' 次 · ' + t.avgMs + 'ms</span>' +
         '</div>';
       }).join('') + '</div>';
 
@@ -2670,10 +2778,10 @@ document.addEventListener('keydown', (ev) => {
   if (ev.key === 'Escape') { closeRepoModal(); closeDeleteConfirm(); document.getElementById('logModal').classList.remove('open'); }
 });
 
-// Overview bar click -> open graph directly
-document.getElementById('chartRepoBars').addEventListener('click', (ev) => {
-  const row = ev.target.closest('[data-overview-graph]');
-  if (row) openGraphFor(row.dataset.overviewGraph);
+// Overview bar or SCIP repo chip click -> open graph directly
+document.getElementById('view-overview').addEventListener('click', (ev) => {
+  const target = ev.target.closest('[data-overview-graph]');
+  if (target) openGraphFor(target.dataset.overviewGraph);
 });
 
 // Repos view filters & row actions
