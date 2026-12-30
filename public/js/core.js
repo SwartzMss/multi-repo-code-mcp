@@ -320,7 +320,6 @@ function renderAll() {
 
   document.getElementById('navRepoCount').textContent = fmtNum(s.totalRepos ?? 0);
   document.getElementById('navAuditCount').textContent = fmtNum((state.audit || []).length);
-  document.getElementById('railRepoCount').textContent = fmtNum(s.totalRepos ?? 0) + ' 个仓库在线托管 · SQLite WAL';
 
   renderRoleChrome();
   renderOverviewCharts();
