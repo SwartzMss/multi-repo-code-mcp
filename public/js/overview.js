@@ -168,17 +168,19 @@ function renderOverviewCharts() {
     }).join('') + '</div>';
   }
 
-  // 4. High-Concurrency Runtime & Tool Calls
-  const cache = an.lruCache || { entries: 0, bytes: 0, hits: 0, misses: 0 };
-  const cacheTotal = (cache.hits || 0) + (cache.misses || 0);
-  const hitRate = cacheTotal > 0 ? Math.round((cache.hits / cacheTotal) * 100) + '%' : '-';
-  const cacheMb = ((cache.bytes || 0) / (1024 * 1024)).toFixed(2) + ' MB';
+  // 4. MCP Tool Usage & Response Latency
   const tools = an.toolCalls || [];
+  const totalCalls = tools.reduce((acc, t) => acc + (t.ok || 0) + (t.error || 0), 0);
+  const okCalls = tools.reduce((acc, t) => acc + (t.ok || 0), 0);
+  const okRate = totalCalls > 0 ? Math.round((okCalls / totalCalls) * 100) + '%' : '-';
+  const weightedAvgMs = totalCalls > 0
+    ? Math.round(tools.reduce((acc, t) => acc + ((t.ok || 0) + (t.error || 0)) * (t.avgMs || 0), 0) / totalCalls)
+    : 0;
   const maxTool = Math.max(1, ...tools.map(t => (t.ok || 0) + (t.error || 0)));
 
   const toolBars = tools.length === 0
-    ? '<div class="empty-inset">暂无 MCP 工具调用记录，IDE 或 Agent 调用 /mcp 后将实时展示高频工具分布</div>'
-    : '<div class="bar-list">' + tools.slice(0, 5).map(t => {
+    ? '<div class="empty-inset">暂无 MCP 工具调用记录，IDE 或 Agent 接入 /mcp 后将实时展示各工具调用统计与耗时</div>'
+    : '<div class="bar-list">' + tools.slice(0, 6).map(t => {
         const totalT = (t.ok || 0) + (t.error || 0);
         const pct = Math.max(6, Math.round((totalT / maxTool) * 100));
         return '<div class="kind-bar-row">' +
@@ -190,7 +192,7 @@ function renderOverviewCharts() {
 
   document.getElementById('chartRuntime').innerHTML =
     '<div class="health-kv-grid">' +
-      '<div class="health-kv"><div class="health-k">LRU 内容缓存命中率</div><div class="health-v">' + esc(hitRate) + ' <span style="font-size:11px;font-weight:500;color:var(--text-muted);">(' + fmtNum(cache.entries) + ' 项 / ' + cacheMb + ')</span></div></div>' +
-      '<div class="health-kv"><div class="health-k">Singleflight 鉴权合并</div><div class="health-v">' + fmtNum(an.authSingleflightCoalesced || 0) + ' <span style="font-size:11px;font-weight:500;color:var(--text-muted);">次并发去重</span></div></div>' +
+      '<div class="health-kv"><div class="health-k">累计工具调用</div><div class="health-v">' + fmtNum(totalCalls) + ' <span style="font-size:11px;font-weight:500;color:var(--text-muted);">次 · 成功率 ' + esc(okRate) + '</span></div></div>' +
+      '<div class="health-kv"><div class="health-k">平均响应耗时</div><div class="health-v">' + (totalCalls > 0 ? (fmtNum(weightedAvgMs) + ' ms') : '-') + ' <span style="font-size:11px;font-weight:500;color:var(--text-muted);">覆盖 ' + fmtNum(tools.length) + ' 个工具</span></div></div>' +
     '</div>' + toolBars;
 }
