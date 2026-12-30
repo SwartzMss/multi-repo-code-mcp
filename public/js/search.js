@@ -111,10 +111,7 @@ function renderPortalSearchResults() {
       html +=
         '<div class="panel">' +
           '<div class="panel-head">' +
-            '<div>' +
-              '<h2 class="panel-title">跨平台编译差异矩阵（SCIP L2 编译器实测）</h2>' +
-              '<div class="panel-caption">展示符号 "' + esc(data.query) + '" 在不同构建平台是否参与编译及对应实现文件（点击路径预览源码）</div>' +
-            '</div>' +
+            '<h2 class="panel-title">跨平台编译差异矩阵（SCIP L2 编译器实测）</h2>' +
           '</div>' +
           '<div class="panel-body" style="gap:10px;">' +
             matrix.map(m => {
@@ -149,10 +146,7 @@ function renderPortalSearchResults() {
       html +=
         '<div class="panel" style="margin-top:12px;">' +
           '<div class="panel-head">' +
-            '<div>' +
-              '<h2 class="panel-title">跨仓库 SCIP 符号关联 (' + cross.length + ')</h2>' +
-              '<div class="panel-caption">同一编译器符号在多个仓库间的精确定义与引用链路</div>' +
-            '</div>' +
+            '<h2 class="panel-title">跨仓库 SCIP 符号关联 (' + cross.length + ')</h2>' +
           '</div>' +
           '<div class="panel-body" style="gap:8px;">' +
             cross.slice(0, 8).map(c =>

@@ -176,7 +176,6 @@
             <div class="panel-head">
               <div>
                 <h2 class="panel-title">各仓库代码知识规模排行</h2>
-                <div class="panel-caption">按符号数与调用边分别归一化展示（点击任意仓库直达知识图谱）</div>
               </div>
               <div class="panel-head-right">
                 <div class="inline-legend">
@@ -194,7 +193,6 @@
             <div class="panel-head">
               <div>
                 <h2 class="panel-title">索引覆盖率与健康分布</h2>
-                <div class="panel-caption">已追踪分支覆盖度、仓库同步状态与 SCIP L2 精准度总览</div>
               </div>
             </div>
             <div id="chartDonuts" class="panel-body"></div>
@@ -205,7 +203,6 @@
             <div class="panel-head">
               <div>
                 <h2 class="panel-title">代码符号类型分布（SQLite WAL 聚合）</h2>
-                <div class="panel-caption">跨全部已索引仓库与分支的 Class / Method / Function / Struct 结构分布</div>
               </div>
             </div>
             <div id="chartSymbolKinds" class="panel-body"></div>
@@ -216,7 +213,6 @@
             <div class="panel-head">
               <div>
                 <h2 class="panel-title">MCP 调用统计与响应耗时</h2>
-                <div class="panel-caption">各 MCP 工具的实时调用次数、成功率与平均响应时间</div>
               </div>
             </div>
             <div id="chartRuntime" class="panel-body"></div>
@@ -394,10 +390,8 @@
         <div class="search-workspace">
           <div class="panel">
             <div class="panel-head">
-              <div>
-                <h2 class="panel-title">跨仓检索结果</h2>
-                <div id="searchMetaCaption" class="panel-caption">输入符号名或关键词开始跨仓库搜索（已上传 SCIP L2 的仓库自动展示 QNX / Android / T-Box 编译差异）</div>
-              </div>
+              <h2 class="panel-title">跨仓检索结果</h2>
+              <span id="searchMetaCaption" class="mono tabular" style="font-size:12px;color:var(--text-muted);"></span>
             </div>
             <div id="searchResultsList" class="panel-body search-results-body">
               <div class="empty-inset">在上方输入函数名、类名或代码片段并按回车，即可跨全部仓库检索并实时对比不同编译平台差异。</div>
@@ -406,10 +400,7 @@
 
           <div class="panel search-snippet-panel">
             <div class="panel-head">
-              <div>
-                <h2 class="panel-title">源码上下文预览</h2>
-                <div class="panel-caption">点击左侧结果或跨平台定义路径实时查看源码切片</div>
-              </div>
+              <h2 class="panel-title">源码上下文预览</h2>
             </div>
             <div id="searchSnippetPane" class="panel-body">
               <div class="empty-inset">点击左侧任意搜索命中项或跨平台编译路径，在此实时预览上下文源码并跳转调用图谱。</div>
@@ -498,10 +489,7 @@
           <!-- Universal MCP Config Generator -->
           <div class="panel">
             <div class="panel-head">
-              <div>
-                <h2 class="panel-title">通用 MCP 配置</h2>
-                <div class="panel-caption">无需本平台额外发 Token，直接在 Authorization 头中填入你本人的 GitLab PAT（glpat-xxx）</div>
-              </div>
+              <h2 class="panel-title">通用 MCP 配置</h2>
               <span class="meta-chip">JSON · 通用标准</span>
             </div>
             <div class="panel-body">
@@ -519,10 +507,7 @@
           <!-- Live Token ACL Tester -->
           <div class="panel">
             <div class="panel-head">
-              <div>
-                <h2 class="panel-title">在线检测我的 GitLab 仓库权限</h2>
-                <div class="panel-caption">实时用你的 GitLab Token 向 GitLab 核验哪些仓库对当前 MCP 可见（不落盘、不记录明文）</div>
-              </div>
+              <h2 class="panel-title">在线检测我的 GitLab 仓库权限</h2>
             </div>
             <div class="panel-body">
               <div class="token-test-row">
@@ -545,10 +530,7 @@
         <!-- MCP Tools Reference Catalog -->
         <div class="panel">
           <div class="panel-head">
-            <div>
-              <h2 class="panel-title">已提供的 MCP 代码级工具清单（11 项）</h2>
-              <div class="panel-caption">接入后，AI Agent 将按您本人的仓库权限自动调用以下工具完成跨仓检索、调用链与变更排障</div>
-            </div>
+            <h2 class="panel-title">已提供的 MCP 代码级工具清单（11 项）</h2>
           </div>
           <div class="panel-body">
             <div class="tools-catalog-grid">
@@ -605,10 +587,7 @@
       <section id="view-remote" class="view-pane hidden">
         <div class="panel">
           <div class="panel-head">
-            <div>
-              <h2 class="panel-title">远端 Linux 编译机节点（SSH / SFTP）</h2>
-              <div class="panel-caption">配置 QNX / Android / T-Box 编译服务器，凭据使用 AES-256 加密存储，支持一键环境体检</div>
-            </div>
+            <h2 class="panel-title">远端 Linux 编译机节点（SSH / SFTP）</h2>
             <button type="button" class="btn btn-primary" id="btnAddRemoteNode">新增编译机</button>
           </div>
           <div class="panel-body">
@@ -618,10 +597,7 @@
 
         <div class="panel">
           <div class="panel-head">
-            <div>
-              <h2 class="panel-title">仓库 SCIP L2 远程构建绑定</h2>
-              <div class="panel-caption">绑定仓库、编译机与 compile_commands.json 路径；点击触发后自动推送脚本、生成 .scip 并经 SFTP 拉回入库</div>
-            </div>
+            <h2 class="panel-title">仓库 SCIP L2 远程构建绑定</h2>
             <button type="button" class="btn" id="btnAddScipBinding">绑定仓库构建任务</button>
           </div>
           <div class="table-wrap">
@@ -643,10 +619,7 @@
 
         <div class="panel">
           <div class="panel-head">
-            <div>
-              <h2 class="panel-title">远程 SCIP 索引任务与实时进度</h2>
-              <div class="panel-caption">SSH 实时流式日志推送，入库后知识图谱与 MCP find_symbol / get_call_graph 立即生效</div>
-            </div>
+            <h2 class="panel-title">远程 SCIP 索引任务与实时进度</h2>
           </div>
           <div class="table-wrap">
             <table>
@@ -671,10 +644,7 @@
         <!-- Card 1: L1 Source Sync & Refresh Timing -->
         <div class="panel">
           <div class="panel-head">
-            <div>
-              <h2 class="panel-title">源码同步与 L1 刷新时机（本机 MCP）</h2>
-              <div class="panel-caption">统一控制全库 Git 增量同步频率与拉取深度；修改后立即热生效并持久化落盘</div>
-            </div>
+            <h2 class="panel-title">源码同步与 L1 刷新时机（本机 MCP）</h2>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <button type="button" class="btn" id="btnSettingsSyncAllNow">立即全库同步</button>
               <button type="button" class="btn btn-primary" id="btnSaveL1Policy">保存同步策略</button>
@@ -713,10 +683,7 @@
         <!-- Card 2: SCIP L2 Daily Build Pipeline & Schedule Overview -->
         <div class="panel">
           <div class="panel-head">
-            <div>
-              <h2 class="panel-title">SCIP L2 每日构建流水线与排程总览（远端编译机）</h2>
-              <div class="panel-caption">统一查看并调整各仓库的每日构建时机：远端拉代码 → 前置构建 → 生成 SCIP L2 → 联动刷新本机</div>
-            </div>
+            <h2 class="panel-title">SCIP L2 每日构建流水线与排程总览（远端编译机）</h2>
             <button type="button" class="btn" id="btnGoRemoteFromSettings">管理编译机与绑定</button>
           </div>
           <div class="panel-body" style="padding-bottom:10px;">
@@ -746,10 +713,7 @@
         <!-- Card 3: Auth Cache & Runtime Maintenance -->
         <div class="panel">
           <div class="panel-head">
-            <div>
-              <h2 class="panel-title">鉴权缓存与快捷维护</h2>
-              <div class="panel-caption">GitLab 仓库权限变更后可一键失效权限缓存实现秒级生效，无需等待 5 分钟过期</div>
-            </div>
+            <h2 class="panel-title">鉴权缓存与快捷维护</h2>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <button type="button" class="btn" id="btnClearAuthCache">立即刷新权限缓存</button>
               <button type="button" class="btn" id="btnClearContentCache">清空文件内容缓存</button>
