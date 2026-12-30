@@ -365,7 +365,6 @@ function openGitCredModal(credId = null) {
 
   document.getElementById('gitCredModalTitle').textContent = rec ? ('编辑 Git 拉取凭据 · ' + rec.name) : '新增 Git 拉取凭据';
   document.getElementById('gcName').value = rec ? rec.name : '';
-  document.getElementById('gcProvider').value = rec ? rec.provider : 'gitlab';
   document.getElementById('gcToken').value = '';
   document.getElementById('gcHost').value = rec ? (rec.host || '') : '';
   document.getElementById('gcUsername').value = rec ? (rec.username || '') : '';
@@ -383,7 +382,7 @@ async function submitGitCredForm() {
   const payload = {
     id: settingsState.editingGitCredId || undefined,
     name: document.getElementById('gcName').value.trim(),
-    provider: document.getElementById('gcProvider').value,
+    provider: 'gitlab',
     token: document.getElementById('gcToken').value.trim() || undefined,
     host: document.getElementById('gcHost').value.trim() || undefined,
     username: document.getElementById('gcUsername').value.trim() || undefined

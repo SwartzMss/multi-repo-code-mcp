@@ -8,14 +8,10 @@ async function main(): Promise<void> {
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
-  const githubOrgs = (process.env.GITHUB_ORGS ?? "")
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
   const prune = process.argv.includes("--prune");
 
-  if (gitlabGroups.length === 0 && githubOrgs.length === 0) {
-    console.error("Set GITLAB_GROUPS and/or GITHUB_ORGS in .env before running discovery.");
+  if (gitlabGroups.length === 0) {
+    console.error("Set GITLAB_GROUPS in .env before running discovery.");
     process.exit(1);
   }
 
@@ -23,9 +19,6 @@ async function main(): Promise<void> {
     gitlabUrl: config.gitlabUrl,
     gitlabToken: process.env.GITLAB_DISCOVERY_TOKEN || config.gitlabDeployToken,
     gitlabGroups,
-    githubApiUrl: config.githubApiUrl,
-    githubToken: process.env.GITHUB_DISCOVERY_TOKEN || config.githubDeployToken,
-    githubOrgs,
   });
 
   const existing = loadRepoConfigs(config.reposConfigPath);

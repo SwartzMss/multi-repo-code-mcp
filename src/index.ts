@@ -11,7 +11,6 @@ import { loadAppConfig, loadRepoConfigs, loadStaticTokens } from "./config.js";
 import { createApp } from "./http/createApp.js";
 import { MetricsRegistry } from "./http/metrics.js";
 import { UserRateLimiter } from "./http/rateLimit.js";
-import { GitHubProvider } from "./providers/githubProvider.js";
 import { GitLabProvider } from "./providers/gitlabProvider.js";
 import type { GitAuthProvider } from "./providers/gitProvider.js";
 import { StaticAuthProvider } from "./providers/staticProvider.js";
@@ -29,8 +28,6 @@ function buildProviders(config: ReturnType<typeof loadAppConfig>): GitAuthProvid
   for (const name of config.authProviders) {
     if (name === "gitlab") {
       providers.push(new GitLabProvider({ baseUrl: config.gitlabUrl }));
-    } else if (name === "github") {
-      providers.push(new GitHubProvider({ apiUrl: config.githubApiUrl }));
     } else if (name === "static") {
       const rules = loadStaticTokens(config.staticTokensPath);
       if (rules.length > 0) {
@@ -71,7 +68,6 @@ async function main(): Promise<void> {
     gitCredentials: {
       gitlabDeployToken: config.gitlabDeployToken,
       gitlabDeployUser: config.gitlabDeployUser,
-      githubDeployToken: config.githubDeployToken,
     },
     onScipImported: ({ repoId }) => {
       refreshManager.notifyReposChanged();

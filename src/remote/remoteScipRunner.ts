@@ -497,7 +497,6 @@ export interface ScipImportedEvent {
 export interface RemoteGitCredentials {
   gitlabDeployToken?: string;
   gitlabDeployUser?: string;
-  githubDeployToken?: string;
 }
 
 export class RemoteScipRunner extends EventEmitter {
@@ -992,15 +991,7 @@ export class RemoteScipRunner extends EventEmitter {
         : isHttp && repoCfg
           ? (() => {
               const out: Array<{ id: string; name: string; username: string; token: string; fromPool: boolean }> = [];
-              if (repoCfg.provider === "github" && this.gitCredentials?.githubDeployToken) {
-                out.push({
-                  id: "__env__",
-                  name: ".env",
-                  username: "x-access-token",
-                  token: this.gitCredentials.githubDeployToken,
-                  fromPool: false,
-                });
-              } else if (this.gitCredentials?.gitlabDeployToken) {
+              if (this.gitCredentials?.gitlabDeployToken) {
                 out.push({
                   id: "__env__",
                   name: ".env",

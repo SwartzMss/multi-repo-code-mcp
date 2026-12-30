@@ -63,7 +63,7 @@ async function runTokenPermissionTest() {
   const token = (input.value || '').trim();
   if (!token) {
     box.className = 'token-result-card err';
-    box.innerHTML = '<div style="font-weight:600;color:var(--error);">请先粘贴个人访问令牌</div><div style="font-size:12px;color:var(--text-secondary);">支持 GitLab PAT（read_api）、GitHub PAT 或管理员下发的静态 Token。</div>';
+    box.innerHTML = '<div style="font-weight:600;color:var(--error);">请先粘贴个人访问令牌</div><div style="font-size:12px;color:var(--text-secondary);">支持 GitLab PAT（read_api）或管理员下发的静态 Token。</div>';
     return;
   }
   btn.disabled = true;

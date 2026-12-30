@@ -6,9 +6,6 @@ export interface DiscoverOptions {
   gitlabUrl?: string;
   gitlabToken?: string;
   gitlabGroups?: string[];
-  githubApiUrl?: string;
-  githubToken?: string;
-  githubOrgs?: string[];
   includeArchived?: boolean;
   fetchImpl?: typeof fetch;
 }
@@ -20,17 +17,6 @@ interface GitLabGroupProject {
   visibility?: "private" | "internal" | "public";
   description?: string | null;
   archived?: boolean;
-  topics?: string[];
-}
-
-interface GitHubOrgRepo {
-  full_name: string;
-  clone_url: string;
-  default_branch?: string;
-  private?: boolean;
-  description?: string | null;
-  archived?: boolean;
-  language?: string | null;
   topics?: string[];
 }
 
@@ -82,62 +68,6 @@ export async function discoverGitLabGroupRepos(
       const nextPage = res.headers.get("x-next-page");
       if (!nextPage || items.length < 100) break;
       page = Number(nextPage);
-    }
-  }
-
-  return [...results.values()];
-}
-
-export async function discoverGitHubOrgRepos(
-  apiUrl: string,
-  token: string,
-  orgs: string[],
-  includeArchived = false,
-  fetchImpl: typeof fetch = fetch
-): Promise<RepoConfig[]> {
-  const cleanApi = apiUrl.replace(/\/+$/, "");
-  const results = new Map<string, RepoConfig>();
-
-  for (const org of orgs) {
-    const cleanOrg = encodeURIComponent(org.trim());
-    if (!cleanOrg) continue;
-
-    let page = 1;
-    while (page <= 20) {
-      const url = `${cleanApi}/orgs/${cleanOrg}/repos?type=all&per_page=100&page=${page}`;
-      const res = await fetchImpl(url, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          Accept: "application/vnd.github+json",
-          "X-GitHub-Api-Version": "2022-11-28",
-          "User-Agent": "multi-repo-code-mcp",
-        },
-        signal: AbortSignal.timeout(15_000),
-      });
-      if (!res.ok) {
-        throw new Error(`GitHub org discovery failed for "${org}" (${res.status})`);
-      }
-
-      const items = (await res.json()) as GitHubOrgRepo[];
-      for (const repo of items) {
-        if (!includeArchived && repo.archived) continue;
-        const id = repo.full_name.replace(/^\/+|\/+$/g, "");
-        const langs = new Set<string>(inferLanguagesFromTopics(repo.topics));
-        if (repo.language) langs.add(normalizeLanguage(repo.language));
-        results.set(id, {
-          id,
-          provider: "github",
-          providerPath: id,
-          remoteUrl: repo.clone_url,
-          defaultBranch: repo.default_branch || "main",
-          visibility: repo.private ? "private" : "public",
-          description: repo.description?.trim() || "",
-          languages: [...langs],
-        });
-      }
-
-      if (items.length < 100) break;
-      page += 1;
     }
   }
 
@@ -199,18 +129,6 @@ export async function runDiscovery(options: DiscoverOptions): Promise<RepoConfig
         options.gitlabUrl,
         options.gitlabToken,
         options.gitlabGroups,
-        options.includeArchived ?? false,
-        options.fetchImpl
-      ))
-    );
-  }
-
-  if (options.githubApiUrl && options.githubToken && options.githubOrgs?.length) {
-    all.push(
-      ...(await discoverGitHubOrgRepos(
-        options.githubApiUrl,
-        options.githubToken,
-        options.githubOrgs,
         options.includeArchived ?? false,
         options.fetchImpl
       ))

@@ -63,17 +63,11 @@ describe("Code review security & edge-case regressions", () => {
     expect(html).toContain('id="view-audit"');
   });
 
-  it("auto-syncs repository visibility from GitLab and GitHub APIs", async () => {
+  it("auto-syncs repository visibility from GitLab API", async () => {
     const mockFetch: typeof fetch = async (input) => {
       const url = String(input);
       if (url === "http://localhost:8929/api/v4/projects/root%2Ftest") {
         return new Response(JSON.stringify({ visibility: "internal" }), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        });
-      }
-      if (url === "https://api.github.com/repos/SwartzMss/multi-repo-code-mcp") {
-        return new Response(JSON.stringify({ private: false, visibility: "public" }), {
           status: 200,
           headers: { "content-type": "application/json" },
         });
@@ -83,24 +77,13 @@ describe("Code review security & edge-case regressions", () => {
 
     const cfg = {
       gitlabUrl: "https://gitlab.example.com",
-      githubApiUrl: "https://api.github.com",
     };
     const glVis = await fetchRemoteRepoVisibility(
       { id: "root/test", provider: "gitlab", remoteUrl: "http://localhost:8929/root/test" },
       cfg,
       mockFetch
     );
-    const ghVis = await fetchRemoteRepoVisibility(
-      {
-        id: "SwartzMss/multi-repo-code-mcp",
-        provider: "github",
-        remoteUrl: "https://github.com/SwartzMss/multi-repo-code-mcp",
-      },
-      cfg,
-      mockFetch
-    );
     expect(glVis).toBe("internal");
-    expect(ghVis).toBe("public");
   });
 
   it("parses git ls-remote --symref output and blocks unsafe remote URLs", () => {
@@ -123,15 +106,12 @@ describe("Code review security & edge-case regressions", () => {
     expect(assertSafeRemoteUrl("git@gitlab.corp:trade/order.git")).toBe("git@gitlab.corp:trade/order.git");
   });
 
-  it("auto-detects GitLab / GitHub / local provider and readable repo ID from remoteUrl", () => {
+  it("auto-detects GitLab / local provider and readable repo ID from remoteUrl", () => {
     const cfg = {
       gitlabUrl: "https://git.corp.internal",
-      githubApiUrl: "https://api.github.com",
-      authProviders: ["gitlab", "github"] as Array<"gitlab" | "github" | "static">,
+      authProviders: ["gitlab"] as Array<"gitlab" | "static">,
     };
     expect(inferRepoProvider("http://localhost:8929/root/test", cfg)).toBe("gitlab");
-    expect(inferRepoProvider("https://github.com/acme/demo.git", cfg)).toBe("github");
-    expect(inferRepoProvider("git@github.com:acme/demo.git", cfg)).toBe("github");
     expect(inferRepoProvider("https://gitlab.example.com/trade/order.git", cfg)).toBe("gitlab");
     expect(inferRepoProvider("git@git.corp.internal:trade/order.git", cfg)).toBe("gitlab");
     expect(inferRepoProvider("", cfg)).toBe("local");
@@ -140,7 +120,7 @@ describe("Code review security & edge-case regressions", () => {
     expect(inferRepoId("http://localhost:8929/root/test")).toBe("root/test");
     expect(inferRepoId("http://localhost:8929/root/test.git")).toBe("root/test");
     expect(inferRepoId("http://localhost:8929/root/test/-/tree/main")).toBe("root/test");
-    expect(inferRepoId("git@github.com:SwartzMss/multi-repo-code-mcp.git")).toBe("SwartzMss/multi-repo-code-mcp");
+    expect(inferRepoId("git@gitlab.corp:team/order-service.git")).toBe("team/order-service");
     expect(inferRepoId("ssh://git@gitlab.corp:2222/team/sub/order.git")).toBe("team/sub/order");
     expect(inferRepoId(undefined, "C:\\repos\\my-service")).toBe("my-service");
   });
@@ -636,7 +616,7 @@ describe("Code review security & edge-case regressions", () => {
         { path: "src/App.java" }
       );
       first.log(
-        { userId: "u2", provider: "github", allowedRepos: new Set() },
+        { userId: "u2", provider: "static", allowedRepos: new Set() },
         "search_code",
         ["r/secret"],
         false,

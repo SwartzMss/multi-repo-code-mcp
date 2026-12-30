@@ -23,12 +23,10 @@ export interface AppConfig {
   systemSettingsPath: string;
   searchBackend: "zoekt" | "ripgrep" | "auto";
   zoektUrl: string;
-  authProviders: Array<"gitlab" | "github" | "static">;
+  authProviders: Array<"gitlab" | "static">;
   gitlabUrl: string;
   gitlabDeployToken?: string;
   gitlabDeployUser?: string;
-  githubApiUrl: string;
-  githubDeployToken?: string;
   staticTokensPath?: string;
   adminToken?: string;
   adminUsername: string;
@@ -39,7 +37,6 @@ export interface AppConfig {
   rateLimitRpm: number;
   permissionCacheTtlMs: number;
   maxReadLines: number;
-  oauthAuthorizationServer?: string;
   publicBaseUrl?: string;
   syncIntervalMinutes: number;
   refreshIntervalMinutes: number;
@@ -73,14 +70,11 @@ function parseIntWithDefault(raw: string | undefined, fallback: number, min = 0,
 
 export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const cwd = process.cwd();
-  const providersRaw = env.AUTH_PROVIDERS ?? "gitlab,github,static";
+  const providersRaw = env.AUTH_PROVIDERS ?? "gitlab,static";
   const authProviders = providersRaw
     .split(",")
     .map((s) => s.trim().toLowerCase())
-    .filter(
-      (s): s is "gitlab" | "github" | "static" =>
-        s === "gitlab" || s === "github" || s === "static"
-    );
+    .filter((s): s is "gitlab" | "static" => s === "gitlab" || s === "static");
 
   const searchRaw = (env.SEARCH_BACKEND ?? "auto").trim().toLowerCase();
   const searchBackend: AppConfig["searchBackend"] =
@@ -126,12 +120,10 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     ),
     searchBackend,
     zoektUrl: (env.ZOEKT_URL?.trim() || "http://127.0.0.1:6070").replace(/\/+$/, ""),
-    authProviders: authProviders.length > 0 ? authProviders : ["gitlab", "github"],
+    authProviders: authProviders.length > 0 ? authProviders : ["gitlab", "static"],
     gitlabUrl: (env.GITLAB_URL?.trim() || "https://gitlab.com").replace(/\/+$/, ""),
     gitlabDeployToken: env.GITLAB_DEPLOY_TOKEN?.trim() || undefined,
     gitlabDeployUser: env.GITLAB_DEPLOY_USER?.trim() || "oauth2",
-    githubApiUrl: (env.GITHUB_API_URL?.trim() || "https://api.github.com").replace(/\/+$/, ""),
-    githubDeployToken: env.GITHUB_DEPLOY_TOKEN?.trim() || undefined,
     staticTokensPath: env.STATIC_TOKENS_PATH?.trim()
       ? path.resolve(env.STATIC_TOKENS_PATH.trim())
       : undefined,
@@ -144,7 +136,6 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     rateLimitRpm: parseIntWithDefault(env.RATE_LIMIT_RPM, 120, 0, 100_000),
     permissionCacheTtlMs: parseIntWithDefault(env.PERMISSION_CACHE_TTL_MS, 15 * 60 * 1000, 1000, 24 * 60 * 60 * 1000),
     maxReadLines: parseIntWithDefault(env.MAX_READ_LINES, 300, 20, 1000),
-    oauthAuthorizationServer: env.OAUTH_AUTHORIZATION_SERVER?.trim() || undefined,
     publicBaseUrl: env.PUBLIC_BASE_URL?.trim() || undefined,
     syncIntervalMinutes,
     refreshIntervalMinutes: parseIntWithDefault(

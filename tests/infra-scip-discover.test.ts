@@ -24,7 +24,6 @@ import { LocalSearchBackend } from "../src/search/localBackend.js";
 import { SearchService } from "../src/search/searchService.js";
 import { ZoektSearchBackend } from "../src/search/zoektBackend.js";
 import {
-  discoverGitHubOrgRepos,
   discoverGitLabGroupRepos,
   mergeRepoConfigs,
 } from "../src/sync/discover.js";
@@ -55,8 +54,8 @@ async function callMcp(
   return { status: res.status, headers: res.headers, json: parsed };
 }
 
-describe("GitLab Group & GitHub Org Auto-Discovery", () => {
-  it("discovers GitLab group + GitHub org repos and preserves manual metadata on merge", async () => {
+describe("GitLab Group Auto-Discovery", () => {
+  it("discovers GitLab group repos and preserves manual metadata on merge", async () => {
     const gitlabFetch: typeof fetch = async (input) => {
       const url = String(input);
       if (url.includes("/api/v4/groups/trade/projects")) {
@@ -83,26 +82,6 @@ describe("GitLab Group & GitHub Org Auto-Discovery", () => {
       return new Response("not found", { status: 404 });
     };
 
-    const githubFetch: typeof fetch = async (input) => {
-      const url = String(input);
-      if (url.includes("/orgs/acme/repos")) {
-        return new Response(
-          JSON.stringify([
-            {
-              full_name: "acme/cpp-engine",
-              clone_url: "https://github.com/acme/cpp-engine.git",
-              default_branch: "main",
-              private: true,
-              language: "C++",
-              description: "Core C++ engine",
-            },
-          ]),
-          { status: 200, headers: { "content-type": "application/json" } }
-        );
-      }
-      return new Response("not found", { status: 404 });
-    };
-
     const glRepos = await discoverGitLabGroupRepos(
       "https://gitlab.corp",
       "token",
@@ -110,18 +89,9 @@ describe("GitLab Group & GitHub Org Auto-Discovery", () => {
       false,
       gitlabFetch
     );
-    const ghRepos = await discoverGitHubOrgRepos(
-      "https://api.github.com",
-      "token",
-      ["acme"],
-      false,
-      githubFetch
-    );
 
     expect(glRepos).toHaveLength(1); // archived skipped
     expect(glRepos[0].languages).toEqual(["java"]);
-    expect(ghRepos).toHaveLength(1);
-    expect(ghRepos[0].languages).toEqual(["cpp"]);
 
     // Existing manual annotation (wikiUrl + custom description) must survive merge
     const existing: RepoConfig[] = [
@@ -131,8 +101,13 @@ describe("GitLab Group & GitHub Org Auto-Discovery", () => {
         wikiUrl: "https://wiki.corp/order-service",
         description: "Hand-curated order service description",
       },
+      {
+        id: "acme/cpp-engine",
+        provider: "gitlab",
+        description: "Existing C++ engine",
+      },
     ];
-    const merged = mergeRepoConfigs(existing, [...glRepos, ...ghRepos], false);
+    const merged = mergeRepoConfigs(existing, glRepos, false);
     const order = merged.find((r) => r.id === "trade/order-service");
     expect(order?.wikiUrl).toBe("https://wiki.corp/order-service");
     expect(order?.description).toBe("Hand-curated order service description");
@@ -361,7 +336,7 @@ describe("Infrastructure: SCIP upload + hybrid find_symbol + ACL + rate limit + 
     const updatedRepos: RepoConfig[] = [
       { id: "trade/order-service", provider: "gitlab" },
       { id: "gateway/cpp-proxy", provider: "gitlab" },
-      { id: "platform/new-service", provider: "github" },
+      { id: "platform/new-service", provider: "gitlab" },
     ];
     fs.writeFileSync(reposConfigPath, JSON.stringify({ repos: updatedRepos }, null, 2), "utf8");
 

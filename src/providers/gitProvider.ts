@@ -1,7 +1,7 @@
 import type { AuthContext, RepoConfig } from "../types.js";
 
 export interface GitAuthProvider {
-  readonly name: "gitlab" | "github" | "static";
+  readonly name: "gitlab" | "static";
   /**
    * Verify the incoming user Bearer token and compute the subset of configured
    * repositories this user is allowed to read.

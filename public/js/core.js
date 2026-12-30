@@ -11,7 +11,7 @@ const VIEW_META = {
 
 let activeView = 'overview';
 let state = {
-  auth: { role: 'guest', authEnabled: true, usingDefaultPassword: false, authProviders: ['gitlab', 'github'] },
+  auth: { role: 'guest', authEnabled: true, usingDefaultPassword: false, authProviders: ['gitlab'] },
   repos: [], jobs: [], audit: [], summary: {}, analytics: {}, schedule: {}
 };
 let expandedRepos = new Set();

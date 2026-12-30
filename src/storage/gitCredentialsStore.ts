@@ -7,8 +7,8 @@ const ENC_PREFIX = "enc:v1:";
 export interface GitCredentialRecord {
   id: string;
   name: string;
-  provider: "gitlab" | "github";
-  /** Optional hostname or origin filter (e.g. "gitlab.corp.com"); empty matches any host for the provider */
+  provider: "gitlab";
+  /** Optional hostname or origin filter (e.g. "gitlab.corp.com"); empty matches any host */
   host?: string;
   username: string;
   /** AES-256-GCM encrypted Personal Access Token (never returned via API) */
@@ -23,7 +23,7 @@ export interface GitCredentialRecord {
 export interface GitCredentialPublic {
   id: string;
   name: string;
-  provider: "gitlab" | "github";
+  provider: "gitlab";
   host?: string;
   username: string;
   tokenMask: string;
@@ -37,7 +37,7 @@ export interface GitCredentialPublic {
 export interface UpsertGitCredentialInput {
   id?: string;
   name: string;
-  provider: "gitlab" | "github";
+  provider?: "gitlab";
   host?: string;
   username?: string;
   token?: string;
@@ -225,7 +225,7 @@ export class GitCredentialsStore {
           return base;
         })();
 
-    const defaultUser = input.provider === "github" ? "x-access-token" : "oauth2";
+    const defaultUser = "oauth2";
     const encryptedToken = rawToken
       ? encryptToken(rawToken, this.secretSeed)
       : existing!.encryptedToken;
@@ -234,7 +234,7 @@ export class GitCredentialsStore {
     const record: GitCredentialRecord = {
       id,
       name: input.name.trim(),
-      provider: input.provider,
+      provider: "gitlab",
       host: normalizeHostFilter(input.host),
       username: (input.username ?? "").trim() || defaultUser,
       encryptedToken,
@@ -289,12 +289,11 @@ export class GitCredentialsStore {
    */
   getCandidatesForRepo(opts: {
     repoId?: string;
-    provider: "gitlab" | "github" | "local";
+    provider: "gitlab" | "local";
     remoteUrl?: string;
     envFallback?: {
       gitlabDeployToken?: string;
       gitlabDeployUser?: string;
-      githubDeployToken?: string;
     };
   }): ResolvedGitCandidate[] {
     if (opts.provider === "local") {
@@ -319,7 +318,7 @@ export class GitCredentialsStore {
         out.push({
           id: rec.id,
           name: rec.name,
-          username: rec.username || (rec.provider === "github" ? "x-access-token" : "oauth2"),
+          username: rec.username || "oauth2",
           token,
           fromPool: true,
         });
@@ -332,36 +331,28 @@ export class GitCredentialsStore {
     const cachedId = opts.repoId ? this.data.repoBindings[opts.repoId] : undefined;
     if (cachedId) {
       const cachedRec = this.data.credentials.find(
-        (c) => c.id === cachedId && c.provider === opts.provider && matchesHost(c)
+        (c) => c.id === cachedId && matchesHost(c)
       );
       if (cachedRec) pushPoolRec(cachedRec);
     }
 
     // 2. Host-specific pool credentials
-    const sameProvider = this.data.credentials.filter((c) => c.provider === opts.provider && matchesHost(c));
-    for (const rec of sameProvider) {
+    const matching = this.data.credentials.filter((c) => matchesHost(c));
+    for (const rec of matching) {
       if (rec.host) pushPoolRec(rec);
     }
     // 3. Wildcard pool credentials
-    for (const rec of sameProvider) {
+    for (const rec of matching) {
       if (!rec.host) pushPoolRec(rec);
     }
 
     // 4. .env fallback
-    if (opts.provider === "gitlab" && opts.envFallback?.gitlabDeployToken) {
+    if (opts.envFallback?.gitlabDeployToken) {
       out.push({
         id: "__env__",
         name: ".env GITLAB_DEPLOY_TOKEN",
         username: opts.envFallback.gitlabDeployUser || "oauth2",
         token: opts.envFallback.gitlabDeployToken,
-        fromPool: false,
-      });
-    } else if (opts.provider === "github" && opts.envFallback?.githubDeployToken) {
-      out.push({
-        id: "__env__",
-        name: ".env GITHUB_DEPLOY_TOKEN",
-        username: "x-access-token",
-        token: opts.envFallback.githubDeployToken,
         fromPool: false,
       });
     }
@@ -379,11 +370,11 @@ export class GitCredentialsStore {
   }
 
   /**
-   * Verifies a stored PAT against GitLab `/api/v4/user` or GitHub `/user` and updates its verified metadata.
+   * Verifies a stored GitLab PAT against `/api/v4/user` and updates its verified metadata.
    */
   async verifyCredential(
     id: string,
-    defaults: { gitlabUrl: string; githubApiUrl: string },
+    defaults: { gitlabUrl: string },
     fetchImpl: typeof fetch = fetch
   ): Promise<{ ok: boolean; username?: string; error?: string; credential?: GitCredentialPublic }> {
     const rec = this.getById(id);
@@ -398,44 +389,20 @@ export class GitCredentialsStore {
     }
 
     try {
-      if (rec.provider === "gitlab") {
-        let baseUrl = defaults.gitlabUrl.replace(/\/+$/, "");
-        if (rec.host) {
-          const scheme = baseUrl.startsWith("http://") ? "http://" : "https://";
-          baseUrl = `${scheme}${rec.host}`;
-        }
-        const res = await fetchImpl(`${baseUrl}/api/v4/user`, {
-          headers: { "PRIVATE-TOKEN": token, Accept: "application/json" },
-          signal: AbortSignal.timeout(8_000),
-        });
-        if (!res.ok) {
-          return { ok: false, error: `GitLab 校验失败 (HTTP ${res.status})，请检查 Token 是否过期或缺少 read_api 权限` };
-        }
-        const data = (await res.json()) as { username?: string; name?: string };
-        rec.verifiedUser = data.username || data.name || "verified";
-        rec.lastVerifiedAt = new Date().toISOString();
-        this.saveAtomic();
-        return {
-          ok: true,
-          username: rec.verifiedUser,
-          credential: this.listPublic().find((c) => c.id === id),
-        };
+      let baseUrl = defaults.gitlabUrl.replace(/\/+$/, "");
+      if (rec.host) {
+        const scheme = baseUrl.startsWith("http://") ? "http://" : "https://";
+        baseUrl = `${scheme}${rec.host}`;
       }
-
-      const apiBase = defaults.githubApiUrl.replace(/\/+$/, "");
-      const res = await fetchImpl(`${apiBase}/user`, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          Accept: "application/vnd.github+json",
-          "User-Agent": "multi-repo-code-mcp",
-        },
+      const res = await fetchImpl(`${baseUrl}/api/v4/user`, {
+        headers: { "PRIVATE-TOKEN": token, Accept: "application/json" },
         signal: AbortSignal.timeout(8_000),
       });
       if (!res.ok) {
-        return { ok: false, error: `GitHub 校验失败 (HTTP ${res.status})，请检查 Token 是否有效` };
+        return { ok: false, error: `GitLab 校验失败 (HTTP ${res.status})，请检查 Token 是否过期或缺少 read_api 权限` };
       }
-      const data = (await res.json()) as { login?: string };
-      rec.verifiedUser = data.login || "verified";
+      const data = (await res.json()) as { username?: string; name?: string };
+      rec.verifiedUser = data.username || data.name || "verified";
       rec.lastVerifiedAt = new Date().toISOString();
       this.saveAtomic();
       return {

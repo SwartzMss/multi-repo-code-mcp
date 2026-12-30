@@ -15,7 +15,6 @@ import {
 import { RepoRegistry } from "../src/code/repoRegistry.js";
 import { loadAppConfig } from "../src/config.js";
 import { createApp } from "../src/http/createApp.js";
-import { GitHubProvider } from "../src/providers/githubProvider.js";
 import { GitLabProvider } from "../src/providers/gitlabProvider.js";
 import { StaticAuthProvider } from "../src/providers/staticProvider.js";
 import { LocalSearchBackend } from "../src/search/localBackend.js";
@@ -85,14 +84,14 @@ describe("Zoekt permission pushdown & fs guards", () => {
   });
 });
 
-describe("GitLab and GitHub auth providers", () => {
+describe("GitLab auth provider", () => {
   const repos: RepoConfig[] = [
     { id: "trade/order-service", provider: "gitlab", providerPath: "trade/order-service", visibility: "private" },
     // Manually onboarded repos default to visibility="private" even when GitLab is actually "internal"
     { id: "platform/internal-lib", provider: "gitlab", providerPath: "platform/internal-lib", visibility: "private" },
     // Stale visibility="public" in repos.json must NOT bypass real-time GitLab 404 when repo is now private
     { id: "secret/core-algo", provider: "gitlab", providerPath: "secret/core-algo", visibility: "public" },
-    { id: "org/shared-proto", provider: "github", providerPath: "org/shared-proto", visibility: "private" },
+    { id: "org/shared-proto", provider: "local", providerPath: "org/shared-proto", visibility: "private" },
   ];
 
   it("resolves GitLab user with exact per-repo ACL (membership + direct probe; ignores stale visibility)", async () => {
@@ -202,30 +201,6 @@ describe("GitLab and GitHub auth providers", () => {
     // Exactly 1 /api/v4/user + 1 /api/graphql call, zero /api/v4/projects REST probes!
     expect(calledUrls).toEqual(["https://gitlab.corp/api/v4/user", "https://gitlab.corp/api/graphql"]);
   });
-
-  it("resolves GitHub user and filters private repos by pull permission", async () => {
-    const mockFetch: typeof fetch = async (input) => {
-      const url = String(input);
-      if (url.endsWith("/user")) {
-        return new Response(JSON.stringify({ id: 7, login: "bob" }), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        });
-      }
-      if (url.includes("/user/repos")) {
-        return new Response(
-          JSON.stringify([{ full_name: "org/shared-proto", permissions: { pull: true } }]),
-          { status: 200, headers: { "content-type": "application/json" } }
-        );
-      }
-      return new Response("not found", { status: 404 });
-    };
-
-    const provider = new GitHubProvider({ apiUrl: "https://api.github.com", fetchImpl: mockFetch });
-    const ctx = await provider.authenticate("ghp_test", repos);
-    expect(ctx?.userId).toBe("github:7");
-    expect([...(ctx?.allowedRepos ?? [])]).toEqual(["org/shared-proto"]);
-  });
 });
 
 describe("End-to-end Streamable HTTP MCP Server (multi-repo ACL + Java/C++ tools)", () => {
@@ -294,7 +269,7 @@ describe("End-to-end Streamable HTTP MCP Server (multi-repo ACL + Java/C++ tools
     const repoConfigs: RepoConfig[] = [
       { id: "trade/order-service", provider: "gitlab", languages: ["java"], description: "Java Order Service" },
       { id: "gateway/cpp-edge-proxy", provider: "gitlab", languages: ["cpp"], description: "C++ Edge Proxy" },
-      { id: "org/shared-proto", provider: "github", languages: ["proto"], description: "Shared Protobuf" },
+      { id: "org/shared-proto", provider: "gitlab", languages: ["proto"], description: "Shared Protobuf" },
     ];
 
     const config = loadAppConfig({

@@ -109,13 +109,12 @@ function buildAuthEnvForCandidate(
 
 function getOrderedCandidates(
   repo: Pick<RepoConfig, "id" | "provider" | "remoteUrl">,
-  config: Pick<AppConfig, "gitlabDeployToken" | "gitlabDeployUser" | "githubDeployToken">,
+  config: Pick<AppConfig, "gitlabDeployToken" | "gitlabDeployUser">,
   credentialsStore?: GitCredentialsStore
 ): ResolvedGitCandidate[] {
   const envFallback = {
     gitlabDeployToken: config.gitlabDeployToken,
     gitlabDeployUser: config.gitlabDeployUser,
-    githubDeployToken: config.githubDeployToken,
   };
   if (credentialsStore) {
     return credentialsStore.getCandidatesForRepo({
@@ -132,14 +131,6 @@ function getOrderedCandidates(
       name: ".env GITLAB_DEPLOY_TOKEN",
       username: config.gitlabDeployUser ?? "oauth2",
       token: config.gitlabDeployToken,
-      fromPool: false,
-    });
-  } else if (repo.provider === "github" && config.githubDeployToken) {
-    out.push({
-      id: "__env__",
-      name: ".env GITHUB_DEPLOY_TOKEN",
-      username: "x-access-token",
-      token: config.githubDeployToken,
       fromPool: false,
     });
   }
@@ -207,7 +198,7 @@ async function lsRemoteWithAutoAuth(
  */
 export async function detectRemoteBranches(
   remoteUrl: string,
-  provider: "gitlab" | "github" | "local",
+  provider: "gitlab" | "local",
   config: AppConfig,
   timeoutMs = 12_000,
   credentialsStore?: GitCredentialsStore,
@@ -239,17 +230,17 @@ export async function detectRemoteBranches(
 }
 
 /**
- * Best-effort queries the GitLab / GitHub REST API to auto-sync the repository's true
+ * Best-effort queries the GitLab REST API to auto-sync the repository's true
  * `visibility` ("private" | "internal" | "public"), eliminating manual visibility config.
  * Never throws; returns `undefined` if offline, unauthorized, or local.
  */
 export async function fetchRemoteRepoVisibility(
   repo: Pick<RepoConfig, "id" | "provider" | "providerPath" | "remoteUrl">,
-  config: Pick<AppConfig, "gitlabUrl" | "gitlabDeployToken" | "gitlabDeployUser" | "githubApiUrl" | "githubDeployToken">,
+  config: Pick<AppConfig, "gitlabUrl" | "gitlabDeployToken" | "gitlabDeployUser">,
   fetchImpl: typeof fetch = fetch,
   credentialsStore?: GitCredentialsStore
 ): Promise<"private" | "internal" | "public" | undefined> {
-  if (repo.provider === "local" || !repo.remoteUrl) return undefined;
+  if (repo.provider !== "gitlab" || !repo.remoteUrl) return undefined;
   const repoPath = (repo.providerPath ?? repo.id).replace(/^\/+|\/+$/g, "");
   if (!repoPath) return undefined;
 
@@ -257,51 +248,25 @@ export async function fetchRemoteRepoVisibility(
 
   for (const cand of candidates) {
     try {
-      if (repo.provider === "gitlab") {
-        let origin = config.gitlabUrl.replace(/\/+$/, "");
-        if (/^https?:\/\//i.test(repo.remoteUrl)) {
-          origin = new URL(repo.remoteUrl).origin;
-        }
-        const headers: Record<string, string> = { Accept: "application/json" };
-        if (cand.token) {
-          headers["PRIVATE-TOKEN"] = cand.token;
-        }
-        const res = await fetchImpl(
-          `${origin}/api/v4/projects/${encodeURIComponent(repoPath)}`,
-          { headers, signal: AbortSignal.timeout(3_000) }
-        );
-        if (!res.ok) continue;
-        const data = (await res.json()) as { visibility?: string };
-        if (cand.fromPool) credentialsStore?.recordRepoMatch(repo.id, cand.id);
-        if (data.visibility === "public" || data.visibility === "internal" || data.visibility === "private") {
-          return data.visibility;
-        }
-        return undefined;
+      let origin = config.gitlabUrl.replace(/\/+$/, "");
+      if (/^https?:\/\//i.test(repo.remoteUrl)) {
+        origin = new URL(repo.remoteUrl).origin;
       }
-
-      if (repo.provider === "github") {
-        const apiBase = config.githubApiUrl.replace(/\/+$/, "");
-        const headers: Record<string, string> = {
-          Accept: "application/vnd.github+json",
-          "User-Agent": "multi-repo-code-mcp",
-        };
-        if (cand.token) {
-          headers.Authorization = `Bearer ${cand.token}`;
-        }
-        const res = await fetchImpl(`${apiBase}/repos/${repoPath}`, {
-          headers,
-          signal: AbortSignal.timeout(3_000),
-        });
-        if (!res.ok) continue;
-        const data = (await res.json()) as { visibility?: string; private?: boolean };
-        if (cand.fromPool) credentialsStore?.recordRepoMatch(repo.id, cand.id);
-        if (data.visibility === "public" || data.visibility === "internal" || data.visibility === "private") {
-          return data.visibility;
-        }
-        if (typeof data.private === "boolean") {
-          return data.private ? "private" : "public";
-        }
+      const headers: Record<string, string> = { Accept: "application/json" };
+      if (cand.token) {
+        headers["PRIVATE-TOKEN"] = cand.token;
       }
+      const res = await fetchImpl(
+        `${origin}/api/v4/projects/${encodeURIComponent(repoPath)}`,
+        { headers, signal: AbortSignal.timeout(3_000) }
+      );
+      if (!res.ok) continue;
+      const data = (await res.json()) as { visibility?: string };
+      if (cand.fromPool) credentialsStore?.recordRepoMatch(repo.id, cand.id);
+      if (data.visibility === "public" || data.visibility === "internal" || data.visibility === "private") {
+        return data.visibility;
+      }
+      return undefined;
     } catch {
       continue;
     }
@@ -338,9 +303,6 @@ function buildGitAuthEnv(repo: RepoConfig, config: AppConfig): NodeJS.ProcessEnv
   if (repo.provider === "gitlab" && config.gitlabDeployToken) {
     username = config.gitlabDeployUser ?? "oauth2";
     password = config.gitlabDeployToken;
-  } else if (repo.provider === "github" && config.githubDeployToken) {
-    username = "x-access-token";
-    password = config.githubDeployToken;
   }
 
   if (password) {

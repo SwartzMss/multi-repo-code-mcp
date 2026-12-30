@@ -13,7 +13,7 @@ export class AccessDeniedError extends Error {
  * Multi-provider authentication service with TTL caching AND Singleflight request coalescing.
  *
  * Under high concurrency (e.g. 50 parallel Agent calls sharing the same user token on a cache miss),
- * Singleflight guarantees only ONE upstream GitLab/GitHub API round-trip is executed while the
+ * Singleflight guarantees only ONE upstream GitLab API round-trip is executed while the
  * other 49 callers await the same Promise, preventing Cache Stampede and upstream rate-limiting.
  */
 export class AuthService {

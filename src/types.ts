@@ -1,11 +1,11 @@
-export type GitProviderType = "gitlab" | "github" | "local";
+export type GitProviderType = "gitlab" | "local";
 
 export interface RepoConfig {
   /** Canonical repo ID shared with Wiki layer, e.g. "trade/order-service" */
   id: string;
   /** Source Git platform */
   provider: GitProviderType;
-  /** Provider-specific full path if different from id (e.g. GitLab path_with_namespace or GitHub owner/repo) */
+  /** Provider-specific full path if different from id (e.g. GitLab path_with_namespace) */
   providerPath?: string;
   /** Git clone URL (HTTPS or SSH) */
   remoteUrl?: string;
@@ -87,7 +87,7 @@ export interface RefreshJobProgress {
 export interface AuthContext {
   userId: string;
   username?: string;
-  provider: "gitlab" | "github" | "static";
+  provider: "gitlab" | "static";
   /** Authorized canonical repo IDs for this user */
   allowedRepos: Set<string>;
 }

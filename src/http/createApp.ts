@@ -142,7 +142,7 @@ const ScipBindingUpsertSchema = z.object({
 const GitCredentialUpsertSchema = z.object({
   id: z.string().max(80).optional(),
   name: z.string().trim().min(1, "请填写凭据名称").max(80),
-  provider: z.enum(["gitlab", "github"]).default("gitlab"),
+  provider: z.enum(["gitlab"]).default("gitlab"),
   host: z.string().trim().max(200).optional(),
   username: z.string().trim().max(80).optional(),
   token: z.string().trim().max(500).optional(),
@@ -190,7 +190,7 @@ const RepoUpsertSchema = z.object({
         return false;
       }
     }, "Invalid repository ID (only alphanumeric, '.', '_', '-', '/' allowed; no '..')"),
-  provider: z.enum(["gitlab", "github", "local"]).optional(),
+  provider: z.enum(["gitlab", "local"]).optional(),
   providerPath: z.string().optional(),
   remoteUrl: z.string().optional(),
   localPath: z.string().optional(),
@@ -222,73 +222,22 @@ function extractBearerToken(req: Request): string | undefined {
   return undefined;
 }
 
-function extractGitHost(remoteUrl: string): string {
-  const trimmed = remoteUrl.trim();
-  // SCP-style SSH URL: git@github.com:org/repo.git
-  const scpMatch = /^(?:[^@/\s]+@)?([^:/\s]+):/.exec(trimmed);
-  if (scpMatch && !/^https?$/i.test(scpMatch[1]) && !/^ssh$/i.test(scpMatch[1])) {
-    return scpMatch[1].toLowerCase();
-  }
-  try {
-    return new URL(trimmed).hostname.toLowerCase();
-  } catch {
-    return trimmed.toLowerCase();
-  }
-}
-
 /**
  * Automatically detects the Git hosting platform from the remote URL:
  * - Empty remoteUrl -> "local"
- * - github.com / *.github.com / configured GITHUB_API_URL host -> "github"
- * - gitlab.com / *.gitlab.com / configured GITLAB_URL host / self-hosted Git default -> "gitlab"
+ * - Any remote Git URL -> "gitlab"
  */
 export function inferRepoProvider(
   remoteUrl: string | undefined,
-  config?: Pick<AppConfig, "gitlabUrl" | "githubApiUrl" | "authProviders">
-): "gitlab" | "github" | "local" {
+  _config?: Pick<AppConfig, "gitlabUrl" | "authProviders">
+): "gitlab" | "local" {
   const trimmed = remoteUrl?.trim();
   if (!trimmed) return "local";
-
-  const host = extractGitHost(trimmed);
-  let gitlabHost = "";
-  let githubHost = "";
-  try {
-    if (config?.gitlabUrl) gitlabHost = new URL(config.gitlabUrl).hostname.toLowerCase();
-  } catch {
-    // ignore invalid configured URL
-  }
-  try {
-    if (config?.githubApiUrl) {
-      githubHost = new URL(config.githubApiUrl).hostname.toLowerCase().replace(/^api\./, "");
-    }
-  } catch {
-    // ignore invalid configured URL
-  }
-
-  if (
-    host === "github.com" ||
-    host.endsWith(".github.com") ||
-    host.includes("github") ||
-    (githubHost && host === githubHost)
-  ) {
-    return "github";
-  }
-  if (
-    host === "gitlab.com" ||
-    host.endsWith(".gitlab.com") ||
-    host.includes("gitlab") ||
-    (gitlabHost && host === gitlabHost)
-  ) {
-    return "gitlab";
-  }
-  if (config?.authProviders?.includes("github") && !config.authProviders.includes("gitlab")) {
-    return "github";
-  }
   return "gitlab";
 }
 
 /**
- * Cleans browser-pasted GitLab/GitHub web URLs (e.g. `/-/tree/main` or `/tree/main`)
+ * Cleans browser-pasted GitLab web URLs (e.g. `/-/tree/main` or `/tree/main`)
  * back to a cloneable Git URL without touching valid `.git` endpoints.
  */
 export function normalizeRemoteUrl(rawUrl: string | undefined): string | undefined {
@@ -356,7 +305,7 @@ export function inferRepoId(remoteUrl?: string, localPath?: string): string | un
 
 function normalizeRepoInput(
   parsed: z.infer<typeof RepoUpsertSchema>,
-  config?: Pick<AppConfig, "gitlabUrl" | "githubApiUrl" | "authProviders">
+  config?: Pick<AppConfig, "gitlabUrl" | "authProviders">
 ): RepoConfig {
   const defaultBranch = parsed.defaultBranch?.trim() || undefined;
   const cleanedTracked = (parsed.trackedBranches ?? []).map((s) => s.trim()).filter(Boolean);
@@ -568,7 +517,7 @@ export function createApp(deps: AppDependencies): Express {
     const token = (typeof body?.token === "string" ? body.token.trim() : "") || headerToken;
 
     if (!token) {
-      res.status(400).json({ ok: false, error: "请先粘贴您的个人访问令牌（GitLab / GitHub PAT 或静态 Token）" });
+      res.status(400).json({ ok: false, error: "请先粘贴您的个人访问令牌（GitLab PAT 或静态 Token）" });
       return;
     }
 
@@ -1737,7 +1686,6 @@ export function createApp(deps: AppDependencies): Express {
     })();
     const result = await deps.gitCredentialsStore.verifyCredential(id, {
       gitlabUrl: effectiveGitlabUrl,
-      githubApiUrl: deps.config.githubApiUrl,
     });
     res.json(result);
   });
@@ -1868,33 +1816,12 @@ export function createApp(deps: AppDependencies): Express {
     res.json({ ok: true, configuredRepos: fresh.length, cacheInvalidated: true });
   });
 
-  // RFC 9728 OAuth 2.1 Protected Resource Metadata
-  app.get("/.well-known/oauth-protected-resource", (req: Request, res: Response) => {
-    const baseUrl =
-      deps.config.publicBaseUrl ?? `${req.protocol}://${req.get("host") ?? "localhost"}`;
-    const authServers = deps.config.oauthAuthorizationServer
-      ? [deps.config.oauthAuthorizationServer]
-      : [deps.config.gitlabUrl];
-
-    res.json({
-      resource: `${baseUrl.replace(/\/+$/, "")}/mcp`,
-      authorization_servers: authServers,
-      bearer_methods_supported: ["header"],
-      scopes_supported: ["read_api", "code:read"],
-    });
-  });
-
   // Stateless Streamable HTTP MCP Endpoint
   app.post("/mcp", async (req: AuthenticatedRequest, res: Response) => {
     const token = extractBearerToken(req);
     if (!token) {
       metrics.recordAuth("none", "unauthorized");
-      const baseUrl =
-        deps.config.publicBaseUrl ?? `${req.protocol}://${req.get("host") ?? "localhost"}`;
-      res.setHeader(
-        "WWW-Authenticate",
-        `Bearer resource_metadata="${baseUrl.replace(/\/+$/, "")}/.well-known/oauth-protected-resource"`
-      );
+      res.setHeader("WWW-Authenticate", "Bearer");
       res.status(401).json({
         jsonrpc: "2.0",
         error: { code: -32001, message: "Missing Authorization: Bearer <token>" },
