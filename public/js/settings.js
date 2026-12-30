@@ -12,6 +12,11 @@ async function loadSystemSettings() {
     settingsState.loaded = true;
     settingsState.data = data;
     settingsState.selectedMode = data.settings?.l1SyncMode || 'manual';
+    if (typeof remoteState !== 'undefined') {
+      remoteState.nodes = data.nodes || remoteState.nodes;
+      remoteState.bindings = data.bindings || remoteState.bindings;
+      remoteState.fullBuilds = data.fullBuilds || remoteState.fullBuilds;
+    }
     renderSystemSettingsView();
   } catch (err) {
     showToast('加载调度与构建策略失败：' + err.message, 'error');

@@ -10,6 +10,7 @@ const remoteState = {
   localBinaries: [],
   deployNodeId: null,
   diagBindingId: null,
+  diagGroupId: null,
   editingNodeId: null,
   editingBindingId: null,
   editingFullBuildId: null,
@@ -65,6 +66,8 @@ function handleScipJobEvent(job, finished) {
   if (remoteState.jobs.length > 30) remoteState.jobs.pop();
 
   renderRemoteJobs();
+  renderFullBuildsList();
+  renderRemoteBindingsList();
 
   // If log modal is open and watching this exact SCIP job, stream logs live
   if (remoteState.activeLogJobId === job.jobId && document.getElementById('logModal').classList.contains('open')) {
@@ -77,8 +80,10 @@ function handleScipJobEvent(job, finished) {
     if (job.state === 'completed') {
       showToast(job.repoId + ' (' + job.variant + ') 远程 SCIP L2 入库完成：' + fmtNum(job.symbolCount) + ' 符号', 'success');
       loadOverview();
+      if (typeof loadSystemSettings === 'function' && activeView === 'settings') loadSystemSettings();
     } else if (job.state === 'failed') {
       showToast(job.repoId + ' 远程 SCIP 索引失败：' + (job.error || '请查看日志'), 'error');
+      if (typeof loadSystemSettings === 'function' && activeView === 'settings') loadSystemSettings();
     }
   }
 }
@@ -126,7 +131,9 @@ function renderRemoteNodesList() {
       }
     }
 
-    const bindCount = (remoteState.bindings || []).filter(b => b.nodeId === n.id).length;
+    const bindCount =
+      (remoteState.bindings || []).filter(b => b.nodeId === n.id).length +
+      (remoteState.fullBuilds || []).filter(g => g.nodeId === n.id).length;
     return '<div class="remote-node-card">' +
       '<div class="remote-node-head">' +
         '<div style="display:flex;align-items:center;gap:7px;min-width:0;flex-wrap:wrap;">' +
@@ -303,18 +310,29 @@ function renderRemoteJobs() {
   tbody.innerHTML = jobs.map(j => {
     const isDone = j.state === 'completed';
     const isErr = j.state === 'failed';
+    const isFull = j.kind === 'full_build';
+    const modResults = j.moduleResults || [];
+    const okMods = modResults.filter(m => m.state === 'completed');
+    const failMods = modResults.filter(m => m.state === 'failed');
     const statusClass = isErr ? 'status-err' : (isDone ? 'status-done' : 'status-active');
     const fillClass = isErr ? 'err' : (isDone ? 'done' : '');
     const statusText = isErr ? '失败' : (isDone ? '已完成 · 100%' : ('执行中 · ' + (j.percent || 0) + '%'));
     const failCount = (j.failedFiles || []).length;
     const hdrCount = (j.missingHeaders || []).length;
-    const hasDiag = failCount > 0 || hdrCount > 0;
+    const hasDiag = failCount > 0 || hdrCount > 0 || modResults.length > 0;
+    const diagLabel = modResults.length > 0
+      ? ('模块明细 (' + okMods.length + '/' + modResults.length + ')')
+      : ('失败摘要 (' + (failCount || hdrCount) + ')');
+    const graphTarget = isFull
+      ? (okMods[0] ? { repoId: okMods[0].repoId, branch: okMods[0].branch } : null)
+      : (isDone ? { repoId: j.repoId, branch: j.branch } : null);
     const passSummary = (j.totalCompileEntries && failCount > 0)
       ? (' · 失败 ' + failCount + '/' + j.totalCompileEntries + ' 文件')
       : (failCount > 0 ? (' · 失败 ' + failCount + ' 文件') : '');
     return '<tr>' +
       '<td>' +
         '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+          (isFull ? '<span class="schedule-pill">全量</span>' : '') +
           '<span class="mono" style="font-weight:600;">' + esc(j.repoId) + '</span>' +
           '<span class="meta-chip">' + esc(j.branch) + '</span>' +
           '<span class="scip-chip-xs">' + esc(j.variant) + '</span>' +
@@ -335,14 +353,15 @@ function renderRemoteJobs() {
       '<td class="mono tabular" style="font-size:12px;color:var(--text-secondary);">' +
         (isDone
           ? (fmtNum(j.symbolCount || 0) + ' 符号 / ' + fmtNum(j.occurrenceCount || 0) + ' 引用' +
-            (hasDiag ? ('<div style="font-size:11px;color:var(--warning);margin-top:2px;">失败 ' + failCount + ' 文件' + (hdrCount > 0 ? (' · 缺 ' + hdrCount + ' 头文件') : '') + '</div>') : ''))
-          : (hasDiag ? ('<span style="font-size:11px;color:var(--error);">失败 ' + failCount + ' 文件' + (hdrCount > 0 ? (' · 缺 ' + hdrCount + ' 头文件') : '') + '</span>') : '-')) +
+            (failMods.length > 0 ? ('<div style="font-size:11px;color:var(--warning);margin-top:2px;">模块成功 ' + okMods.length + '/' + modResults.length + '（失败 ' + failMods.length + '）</div>') : '') +
+            ((failCount > 0 || hdrCount > 0) ? ('<div style="font-size:11px;color:var(--warning);margin-top:2px;">失败 ' + failCount + ' 文件' + (hdrCount > 0 ? (' · 缺 ' + hdrCount + ' 头文件') : '') + '</div>') : ''))
+          : ((failCount > 0 || hdrCount > 0) ? ('<span style="font-size:11px;color:var(--error);">失败 ' + failCount + ' 文件' + (hdrCount > 0 ? (' · 缺 ' + hdrCount + ' 头文件') : '') + '</span>') : '-')) +
       '</td>' +
       '<td class="actions-cell">' +
         '<div class="actions-group">' +
-          (hasDiag ? '<button type="button" class="btn-xs warn" data-remote-action="job-diag" data-id="' + esc(j.jobId) + '">失败摘要 (' + (failCount || hdrCount) + ')</button>' : '') +
+          (hasDiag ? '<button type="button" class="btn-xs ' + (failMods.length > 0 || failCount > 0 || hdrCount > 0 ? 'warn' : 'subtle') + '" data-remote-action="job-diag" data-id="' + esc(j.jobId) + '">' + diagLabel + '</button>' : '') +
           '<button type="button" class="btn-xs subtle" data-remote-action="job-logs" data-id="' + esc(j.jobId) + '">实时日志</button>' +
-          (isDone ? '<button type="button" class="btn-xs accent" data-remote-action="job-graph" data-repo-id="' + esc(j.repoId) + '" data-branch="' + esc(j.branch) + '" data-variant="' + esc(j.variant) + '">查看 L2 图谱</button>' : '') +
+          (graphTarget ? '<button type="button" class="btn-xs accent" data-remote-action="job-graph" data-repo-id="' + esc(graphTarget.repoId) + '" data-branch="' + esc(graphTarget.branch) + '" data-variant="' + esc(j.variant) + '">查看 L2 图谱</button>' : '') +
         '</div>' +
       '</td>' +
     '</tr>';
@@ -765,15 +784,38 @@ function openScipDiagModal(jobId) {
   const job = remoteState.jobs.find(j => j.jobId === jobId);
   if (!job) return;
   remoteState.diagBindingId = job.bindingId || null;
+  remoteState.diagGroupId = job.groupId || null;
   document.getElementById('diagModalTitle').textContent =
-    '失败文件摘要 · ' + job.repoId + '@' + job.branch + ' (' + job.variant + ')';
+    (job.moduleResults && job.moduleResults.length > 0 ? '模块执行明细与诊断 · ' : '失败文件摘要 · ') +
+    job.repoId + ' (' + job.variant + ')';
 
   const openBindBtn = document.getElementById('btnDiagOpenBinding');
-  if (openBindBtn) openBindBtn.classList.toggle('hidden', !job.bindingId);
+  if (openBindBtn) openBindBtn.classList.toggle('hidden', !job.bindingId && !job.groupId);
 
+  const modResults = job.moduleResults || [];
   const missing = job.missingHeaders || [];
   const failed = job.failedFiles || [];
   const parts = [];
+
+  if (modResults.length > 0) {
+    parts.push(
+      '<div class="diag-section">' +
+        '<div class="diag-sec-title">全量构建各模块入库结果（共 ' + modResults.length + ' 个）</div>' +
+        '<div class="table-wrap" style="max-height:220px;overflow-y:auto;border:1px solid var(--border);border-radius:var(--radius-sm);">' +
+          '<table><thead><tr><th>仓库 / 分支</th><th>状态</th><th style="text-align:right;">符号 / 引用</th><th>说明</th></tr></thead><tbody>' +
+            modResults.map(m =>
+              '<tr>' +
+                '<td class="mono" style="font-size:11.5px;font-weight:600;">' + esc(m.repoId) + ' <span style="color:var(--text-muted);font-weight:400;">@' + esc(m.branch) + '</span></td>' +
+                '<td><span class="' + (m.state === 'completed' ? 'status-done' : 'status-err') + '">' + (m.state === 'completed' ? '成功' : '失败') + '</span></td>' +
+                '<td class="mono tabular" style="text-align:right;font-size:11.5px;">' + (m.state === 'completed' ? (fmtNum(m.symbolCount || 0) + ' / ' + fmtNum(m.occurrenceCount || 0)) : '-') + '</td>' +
+                '<td class="mono" style="font-size:11.5px;color:' + (m.error ? 'var(--error)' : 'var(--text-muted)') + ';word-break:break-word;">' + esc(m.error || (m.failedFileCount ? ('部分失败 ' + m.failedFileCount + ' 文件') : '正常入库')) + '</td>' +
+              '</tr>'
+            ).join('') +
+          '</tbody></table>' +
+        '</div>' +
+      '</div>'
+    );
+  }
 
   if (job.totalCompileEntries) {
     const passed = Math.max(0, job.totalCompileEntries - failed.length);

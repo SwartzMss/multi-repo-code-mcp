@@ -200,8 +200,10 @@ document.getElementById('btnCloseDiagModal').addEventListener('click', closeDiag
 document.getElementById('btnOkDiagModal').addEventListener('click', closeDiagModal);
 document.getElementById('btnDiagOpenBinding').addEventListener('click', () => {
   const bid = remoteState.diagBindingId;
+  const gid = remoteState.diagGroupId;
   closeDiagModal();
   if (bid) openScipBindingModal(bid);
+  else if (gid) openFullBuildModal(gid);
 });
 document.getElementById('sbRepoId').addEventListener('change', (ev) => {
   const repo = (state.repos || []).find(r => r.id === ev.target.value);
