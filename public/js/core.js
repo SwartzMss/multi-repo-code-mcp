@@ -6,6 +6,7 @@ const VIEW_META = {
   connect: { title: 'Code MCP 服务台 · MCP 接入指南' },
   settings: { title: 'Code MCP 管理台 · 调度与构建策略' },
   remote: { title: 'Code MCP 管理台 · 远端编译机' },
+  credentials: { title: 'Code MCP 管理台 · Git 拉取凭据' },
   audit: { title: 'Code MCP 管理台 · MCP 权限审计' }
 };
 
@@ -146,6 +147,7 @@ async function submitLogin() {
     connectSse();
     await loadOverview();
     if (typeof loadRemoteNodes === 'function') loadRemoteNodes();
+    if (typeof loadGitCredentials === 'function') loadGitCredentials();
   } catch (err) {
     errEl.textContent = err.message || '网络异常，请重试';
     errEl.classList.remove('hidden');
@@ -158,7 +160,7 @@ async function submitLogin() {
 async function performLogout() {
   try {
     await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
-    if (activeView === 'audit' || activeView === 'remote') switchView('overview');
+    if (activeView === 'audit' || activeView === 'remote' || activeView === 'settings' || activeView === 'credentials') switchView('overview');
     connectSse();
     await loadOverview();
     showToast('已退出管理模式，当前为游客只读视角', 'info');
@@ -184,7 +186,7 @@ function renderRoleChrome() {
   const goBtn = document.getElementById('btnGoReposFromOverview');
   if (goBtn) goBtn.textContent = admin ? '管理仓库' : '浏览仓库';
 
-  if (!admin && (activeView === 'audit' || activeView === 'remote' || activeView === 'settings')) {
+  if (!admin && (activeView === 'audit' || activeView === 'remote' || activeView === 'settings' || activeView === 'credentials')) {
     switchView('overview');
   }
 }
@@ -204,7 +206,7 @@ async function api(urlPath, options = {}) {
 
 function switchView(viewName) {
   if (!VIEW_META[viewName]) return;
-  if ((viewName === 'audit' || viewName === 'remote' || viewName === 'settings') && !isAdmin()) {
+  if ((viewName === 'audit' || viewName === 'remote' || viewName === 'settings' || viewName === 'credentials') && !isAdmin()) {
     openLoginModal();
     showToast('请先登录管理员账号后访问管理模块', 'info');
     return;
@@ -227,6 +229,8 @@ function switchView(viewName) {
     if (typeof loadRemoteNodes === 'function') loadRemoteNodes();
   } else if (viewName === 'settings') {
     if (typeof loadSystemSettings === 'function') loadSystemSettings();
+  } else if (viewName === 'credentials') {
+    if (typeof loadGitCredentials === 'function') loadGitCredentials();
   } else if (viewName === 'graph') {
     syncGraphSelectors();
     if (graphState.repo && (!graphState.data || graphState.data.repo !== graphState.repo || graphState.data.branch !== graphState.branch)) {
@@ -330,6 +334,9 @@ function renderAll() {
   syncGraphSelectors();
   if (isAdmin() && typeof remoteState !== 'undefined' && !remoteState.loaded && typeof loadRemoteNodes === 'function') {
     loadRemoteNodes();
+  }
+  if (isAdmin() && typeof settingsState !== 'undefined' && !settingsState.gitCredsLoaded && typeof loadGitCredentials === 'function') {
+    loadGitCredentials();
   }
   if (isAdmin() && activeView === 'settings' && typeof loadSystemSettings === 'function') {
     loadSystemSettings();

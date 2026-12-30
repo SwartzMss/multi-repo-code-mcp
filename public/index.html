@@ -82,6 +82,15 @@
               <span>远端编译机</span>
               <span id="navRemoteCount" class="nav-count">0</span>
             </button>
+            <button type="button" class="nav-item" data-view="credentials">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="7.5" cy="15.5" r="5.5"></circle>
+                <path d="m21 2-9.6 9.6"></path>
+                <path d="m15.5 7.5 3 3L22 7l-3-3"></path>
+              </svg>
+              <span>Git 拉取凭据</span>
+              <span id="navCredsCount" class="nav-count">0</span>
+            </button>
             <button type="button" class="nav-item" data-view="audit">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"></path>
@@ -718,31 +727,7 @@
           </div>
         </div>
 
-        <!-- Card 3: Multi-PAT Git Credential Pool (auto-matched read-only pull credentials) -->
-        <div class="panel" id="gitCredentialsPanel">
-          <div class="panel-head">
-            <h2 class="panel-title">Git 拉取凭据池（多 PAT 自动检测匹配）</h2>
-            <button type="button" class="btn btn-primary" id="btnAddGitCred">新增凭据</button>
-          </div>
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col">凭据名称</th>
-                  <th scope="col">平台 / 适用域名</th>
-                  <th scope="col">令牌掩码 / 校验账号</th>
-                  <th scope="col">自动命中仓库</th>
-                  <th scope="col" style="text-align:right;">操作</th>
-                </tr>
-              </thead>
-              <tbody id="gitCredsTbody">
-                <tr><td colspan="5" class="empty-cell">加载中...</td></tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        <!-- Card 4: Auth Cache & Runtime Maintenance -->
+        <!-- Card 3: Auth Cache & Runtime Maintenance -->
         <div class="panel">
           <div class="panel-head">
             <h2 class="panel-title">鉴权缓存与快捷维护</h2>
@@ -753,6 +738,32 @@
           </div>
           <div class="panel-body">
             <div id="settingsRuntimeCards" class="runtime-mini-grid"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===================== VIEW 8: Git 拉取凭据（管理员） ===================== -->
+      <section id="view-credentials" class="view-pane hidden">
+        <div class="panel" id="gitCredentialsPanel">
+          <div class="panel-head">
+            <h2 class="panel-title">Git 拉取凭据</h2>
+            <button type="button" class="btn btn-primary" id="btnAddGitCred">新增凭据</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">凭据名称</th>
+                  <th scope="col">适用域名</th>
+                  <th scope="col">令牌掩码 / 校验账号</th>
+                  <th scope="col">自动命中仓库</th>
+                  <th scope="col" style="text-align:right;">操作</th>
+                </tr>
+              </thead>
+              <tbody id="gitCredsTbody">
+                <tr><td colspan="5" class="empty-cell">加载中...</td></tr>
+              </tbody>
+            </table>
           </div>
         </div>
       </section>

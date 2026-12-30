@@ -1,9 +1,11 @@
 /* ==================== VIEW 7: SYSTEM SCHEDULING & BUILD STRATEGY (ADMIN) ==================== */
 const settingsState = {
   loaded: false,
+  gitCredsLoaded: false,
   data: null,
   selectedMode: 'daily',
-  editingGitCredId: null
+  editingGitCredId: null,
+  gitCredentials: []
 };
 
 async function loadSystemSettings() {
@@ -193,10 +195,12 @@ function renderSystemSettingsView() {
     }
   }
 
-  // 3. Multi-PAT Git Credential Pool
-  renderGitCredentialsTable(data.gitCredentials || []);
-
-  // 4. Auth Cache & Runtime Maintenance
+  // 3. Auth Cache & Runtime Maintenance
+  if (Array.isArray(data.gitCredentials)) {
+    settingsState.gitCredentials = data.gitCredentials;
+    const cntEl = document.getElementById('navCredsCount');
+    if (cntEl) cntEl.textContent = fmtNum(data.gitCredentials.length);
+  }
   const rtGrid = document.getElementById('settingsRuntimeCards');
   if (rtGrid) {
     const ttlMin = Math.round((rt.permissionCacheTtlMs || 300000) / 60000);
@@ -319,14 +323,28 @@ async function clearSystemCache(target) {
   }
 }
 
-/* --- Multi-PAT Git Credential Pool --- */
+/* --- Git Pull Credentials View --- */
+async function loadGitCredentials() {
+  if (!isAdmin()) return;
+  try {
+    const res = await api('/admin/api/git-credentials');
+    settingsState.gitCredsLoaded = true;
+    settingsState.gitCredentials = res.credentials || [];
+    const cntEl = document.getElementById('navCredsCount');
+    if (cntEl) cntEl.textContent = fmtNum(settingsState.gitCredentials.length);
+    renderGitCredentialsTable(settingsState.gitCredentials);
+  } catch (err) {
+    showToast('加载 Git 拉取凭据失败：' + err.message, 'error');
+  }
+}
+
 function renderGitCredentialsTable(creds) {
   const tbody = document.getElementById('gitCredsTbody');
   if (!tbody) return;
   if (!creds || creds.length === 0) {
     tbody.innerHTML =
       '<tr><td colspan="5" class="empty-cell">' +
-        '暂无凭据：点击右上角「新增凭据」录入各项目组的只读 PAT，后续录入仓库、同步与远端构建会自动逐个匹配可用凭据。' +
+        '暂无凭据：点击右上角「新增凭据」录入各项目组的只读 GitLab PAT，后续录入仓库、同步与远端构建会自动匹配可用凭据。' +
       '</td></tr>';
     return;
   }
@@ -336,10 +354,7 @@ function renderGitCredentialsTable(creds) {
       : '<span style="color:var(--text-muted);">未校验</span>';
     return '<tr>' +
       '<td class="mono" style="font-weight:600;">' + esc(c.name) + '</td>' +
-      '<td>' +
-        '<span class="meta-chip">' + esc(c.provider) + '</span> ' +
-        '<span class="mono" style="font-size:11.5px;color:var(--text-muted);">' + esc(c.host || '全部域名') + '</span>' +
-      '</td>' +
+      '<td class="mono" style="font-size:12px;color:var(--text-muted);">' + esc(c.host || '全部域名') + '</td>' +
       '<td style="font-size:12px;">' +
         '<span class="mono">' + esc(c.tokenMask) + '</span> · ' + verifyBadge +
       '</td>' +
@@ -360,7 +375,7 @@ function openGitCredModal(credId = null) {
   const errEl = document.getElementById('gitCredFormError');
   errEl.textContent = '';
   errEl.classList.add('hidden');
-  const creds = settingsState.data?.gitCredentials || [];
+  const creds = settingsState.gitCredentials || [];
   const rec = credId ? creds.find(c => c.id === credId) : null;
 
   document.getElementById('gitCredModalTitle').textContent = rec ? ('编辑 Git 拉取凭据 · ' + rec.name) : '新增 Git 拉取凭据';
@@ -391,7 +406,7 @@ async function submitGitCredForm() {
     await api('/admin/api/git-credentials', { method: 'POST', body: JSON.stringify(payload) });
     closeGitCredModal();
     showToast('已保存 Git 拉取凭据：' + payload.name, 'success');
-    await loadSystemSettings();
+    await loadGitCredentials();
   } catch (err) {
     errEl.textContent = err.message;
     errEl.classList.remove('hidden');
@@ -409,7 +424,7 @@ async function verifyGitCred(id) {
     } else {
       showToast(res.error || '凭据校验失败', 'error');
     }
-    await loadSystemSettings();
+    await loadGitCredentials();
   } catch (err) {
     showToast('凭据校验失败：' + err.message, 'error');
   }
@@ -419,7 +434,7 @@ async function deleteGitCred(id) {
   try {
     await api('/admin/api/git-credentials?id=' + encodeURIComponent(id), { method: 'DELETE' });
     showToast('已删除 Git 拉取凭据', 'info');
-    await loadSystemSettings();
+    await loadGitCredentials();
   } catch (err) {
     showToast('删除凭据失败：' + err.message, 'error');
   }
