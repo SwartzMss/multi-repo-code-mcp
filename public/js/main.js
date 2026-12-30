@@ -117,7 +117,7 @@ document.querySelectorAll('.nav-item[data-view]').forEach(btn => {
   btn.addEventListener('click', () => switchView(btn.dataset.view));
 });
 
-['repoModal', 'logModal', 'confirmModal', 'loginModal', 'remoteNodeModal', 'scipBindingModal'].forEach(modalId => {
+['repoModal', 'logModal', 'confirmModal', 'loginModal', 'remoteNodeModal', 'scipBindingModal', 'gitCredModal'].forEach(modalId => {
   const el = document.getElementById(modalId);
   if (!el) return;
   el.addEventListener('click', (ev) => {
@@ -127,6 +127,7 @@ document.querySelectorAll('.nav-item[data-view]').forEach(btn => {
       else if (modalId === 'loginModal') closeLoginModal();
       else if (modalId === 'remoteNodeModal') closeRemoteNodeModal();
       else if (modalId === 'scipBindingModal') closeScipBindingModal();
+      else if (modalId === 'gitCredModal') closeGitCredModal();
       else el.classList.remove('open');
     }
   });
@@ -141,6 +142,7 @@ document.addEventListener('keydown', (ev) => {
     closeFullBuildModal();
     closeDeployScipModal();
     closeDiagModal();
+    closeGitCredModal();
     document.getElementById('logModal').classList.remove('open');
   }
 });
@@ -283,6 +285,19 @@ document.getElementById('cfgScipAutoRefreshLocal').addEventListener('change', (e
 });
 document.getElementById('btnClearAuthCache').addEventListener('click', () => clearSystemCache('auth'));
 document.getElementById('btnClearContentCache').addEventListener('click', () => clearSystemCache('content'));
+document.getElementById('btnAddGitCred').addEventListener('click', () => openGitCredModal(null));
+document.getElementById('btnCloseGitCredModal').addEventListener('click', closeGitCredModal);
+document.getElementById('btnCancelGitCredModal').addEventListener('click', closeGitCredModal);
+document.getElementById('btnSubmitGitCred').addEventListener('click', submitGitCredForm);
+document.getElementById('gitCredsTbody').addEventListener('click', (ev) => {
+  const btn = ev.target.closest('button[data-cred-action]');
+  if (!btn) return;
+  const act = btn.dataset.credAction;
+  const id = btn.dataset.id;
+  if (act === 'verify') verifyGitCred(id);
+  else if (act === 'edit') openGitCredModal(id);
+  else if (act === 'del') deleteGitCred(id);
+});
 document.getElementById('strategyBindingsTbody').addEventListener('click', (ev) => {
   const btn = ev.target.closest('button[data-strategy-action]');
   if (!btn) return;

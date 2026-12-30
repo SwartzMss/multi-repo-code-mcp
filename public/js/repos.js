@@ -273,7 +273,8 @@ async function detectBranches(silent = false) {
       if (!branchForm.defaultBranch) branchForm.defaultBranch = res.defaultBranch || detectedList[0] || '';
     }
 
-    setDetectStatus('已检测到 ' + detectedList.length + ' 个分支，远端默认 ' + (res.defaultBranch || detectedList[0] || '-'), 'ok');
+    const credSuffix = res.matchedCredentialName ? (' · 凭据：' + res.matchedCredentialName) : '';
+    setDetectStatus('已检测到 ' + detectedList.length + ' 个分支' + credSuffix, 'ok');
     renderBranchFormControls();
   } catch (err) {
     setDetectStatus(silent ? '暂未连上远端，可手动填写默认分支或保存后自动识别' : err.message, 'err');

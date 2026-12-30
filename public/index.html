@@ -718,7 +718,31 @@
           </div>
         </div>
 
-        <!-- Card 3: Auth Cache & Runtime Maintenance -->
+        <!-- Card 3: Multi-PAT Git Credential Pool (auto-matched read-only pull credentials) -->
+        <div class="panel" id="gitCredentialsPanel">
+          <div class="panel-head">
+            <h2 class="panel-title">Git 拉取凭据池（多 PAT 自动检测匹配）</h2>
+            <button type="button" class="btn btn-primary" id="btnAddGitCred">新增凭据</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">凭据名称</th>
+                  <th scope="col">平台 / 适用域名</th>
+                  <th scope="col">令牌掩码 / 校验账号</th>
+                  <th scope="col">自动命中仓库</th>
+                  <th scope="col" style="text-align:right;">操作</th>
+                </tr>
+              </thead>
+              <tbody id="gitCredsTbody">
+                <tr><td colspan="5" class="empty-cell">加载中...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Card 4: Auth Cache & Runtime Maintenance -->
         <div class="panel">
           <div class="panel-head">
             <h2 class="panel-title">鉴权缓存与快捷维护</h2>
@@ -957,6 +981,46 @@
       <div class="modal-foot">
         <button type="button" class="btn" id="btnDiagOpenBinding">去任务绑定补 extraArgs</button>
         <button type="button" class="btn btn-primary" id="btnOkDiagModal">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Git Credential Pool Modal (Multi-PAT) -->
+  <div class="modal-backdrop" id="gitCredModal">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="gitCredModalTitle">
+      <div class="modal-head">
+        <h2 id="gitCredModalTitle" class="modal-title">新增 Git 拉取凭据</h2>
+        <button type="button" class="btn-xs subtle" id="btnCloseGitCredModal">关闭</button>
+      </div>
+      <div id="gitCredFormError" class="form-error hidden"></div>
+      <div class="form-grid">
+        <div class="field">
+          <label for="gcName">凭据名称 *</label>
+          <input id="gcName" class="input mono" placeholder="如 智驾组-张工PAT" />
+        </div>
+        <div class="field">
+          <label for="gcProvider">代码托管平台</label>
+          <select id="gcProvider" class="select">
+            <option value="gitlab">GitLab</option>
+            <option value="github">GitHub</option>
+          </select>
+        </div>
+        <div class="field full">
+          <label for="gcToken">Personal Access Token（只读 read_repository / read_api；AES-256 加密存储，编辑留空保留原值）*</label>
+          <input id="gcToken" class="input mono" type="password" autocomplete="new-password" placeholder="粘贴 glpat-xxx 或 ghp_xxx" />
+        </div>
+        <div class="field">
+          <label for="gcHost">可选：适用域名（留空适配同平台全部仓库）</label>
+          <input id="gcHost" class="input mono" placeholder="如 gitlab.corp.com" />
+        </div>
+        <div class="field">
+          <label for="gcUsername">可选：Git 用户名</label>
+          <input id="gcUsername" class="input mono" placeholder="留空默认 oauth2 / x-access-token" />
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn" id="btnCancelGitCredModal">取消</button>
+        <button type="button" class="btn btn-primary" id="btnSubmitGitCred">保存凭据</button>
       </div>
     </div>
   </div>

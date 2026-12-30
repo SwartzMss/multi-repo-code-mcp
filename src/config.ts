@@ -19,6 +19,7 @@ export interface AppConfig {
   graphsDir: string;
   reposConfigPath: string;
   remoteNodesConfigPath: string;
+  gitCredentialsConfigPath: string;
   systemSettingsPath: string;
   searchBackend: "zoekt" | "ripgrep" | "auto";
   zoektUrl: string;
@@ -116,6 +117,9 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     ),
     remoteNodesConfigPath: path.resolve(
       env.REMOTE_NODES_CONFIG_PATH?.trim() || path.join(cwd, "config", "remote-nodes.json")
+    ),
+    gitCredentialsConfigPath: path.resolve(
+      env.GIT_CREDENTIALS_CONFIG_PATH?.trim() || path.join(cwd, "config", "git-credentials.json")
     ),
     systemSettingsPath: path.resolve(
       env.SYSTEM_SETTINGS_PATH?.trim() || path.join(cwd, "config", "system-settings.json")

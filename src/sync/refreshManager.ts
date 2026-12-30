@@ -8,6 +8,7 @@ import type { CallGraphStore } from "../code/callGraph.js";
 import { resolveTrackedBranchesAsync } from "../code/gitObjects.js";
 import type { RepoRegistry } from "../code/repoRegistry.js";
 import type { AppConfig } from "../config.js";
+import type { GitCredentialsStore } from "../storage/gitCredentialsStore.js";
 import type { GitBranchInfo, L1SyncMode, RefreshJobProgress, SystemSettings } from "../types.js";
 import { writeReposConfigAtomic } from "./discover.js";
 import { fetchRemoteRepoVisibility, syncRepository } from "./gitSync.js";
@@ -21,6 +22,7 @@ export interface RefreshManagerEvents {
 
 export interface RefreshManagerOptions {
   contentCache?: LruCache<unknown>;
+  gitCredentialsStore?: GitCredentialsStore;
   workerScriptPath?: string;
 }
 
@@ -34,6 +36,7 @@ export class RefreshManager extends EventEmitter {
   private readonly callGraphStore: CallGraphStore;
   private readonly config: AppConfig;
   private readonly contentCache?: LruCache<unknown>;
+  private readonly gitCredentialsStore?: GitCredentialsStore;
   private readonly workerScriptPath?: string;
   private readonly activeJobs = new Map<string, RefreshJobProgress>();
   private readonly activeWorkers = new Set<Worker>();
@@ -58,6 +61,7 @@ export class RefreshManager extends EventEmitter {
     this.callGraphStore = callGraphStore;
     this.config = config;
     this.contentCache = options.contentCache;
+    this.gitCredentialsStore = options.gitCredentialsStore;
     this.workerScriptPath = options.workerScriptPath;
     this.gitFetchDepth = Math.max(1, Math.min(config.gitFetchDepth || 1, 500));
     if (config.refreshIntervalMinutes > 0) {
@@ -374,14 +378,14 @@ export class RefreshManager extends EventEmitter {
           ...this.config,
           gitFetchDepth: this.gitFetchDepth,
         };
-        const syncRes = await syncRepository(repo, this.registry, effectiveConfig);
+        const syncRes = await syncRepository(repo, this.registry, effectiveConfig, this.gitCredentialsStore);
         if (syncRes.status === "error") {
           throw new Error(`Git sync failed: ${syncRes.message ?? "unknown error"}`);
         }
         this.logStep(job, `Git 同步完成 (${syncRes.status})`);
 
         // Persist auto-detected defaultBranch and/or true remote visibility if changed
-        const detectedVis = await fetchRemoteRepoVisibility(repo, this.config);
+        const detectedVis = await fetchRemoteRepoVisibility(repo, this.config, fetch, this.gitCredentialsStore);
         const detectedBranch = syncRes.detectedDefaultBranch;
         const needBranchUpdate = Boolean(detectedBranch && !repo.defaultBranch);
         const needVisUpdate = Boolean(detectedVis && detectedVis !== repo.visibility);

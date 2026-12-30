@@ -20,6 +20,7 @@ import { RemoteNodesStore } from "./remote/remoteNodesStore.js";
 import { RemoteScipRunner } from "./remote/remoteScipRunner.js";
 import { SearchService } from "./search/searchService.js";
 import { ZoektSearchBackend } from "./search/zoektBackend.js";
+import { GitCredentialsStore } from "./storage/gitCredentialsStore.js";
 import { SystemSettingsStore } from "./storage/systemSettingsStore.js";
 import { RefreshManager } from "./sync/refreshManager.js";
 
@@ -51,8 +52,13 @@ async function main(): Promise<void> {
     maxBytes: 64 * 1024 * 1024, // 64 MB immutable commit-content cache
   });
   const systemSettingsStore = new SystemSettingsStore(config.systemSettingsPath, config);
+  const gitCredentialsStore = new GitCredentialsStore(
+    config.gitCredentialsConfigPath,
+    config.adminSessionSecret
+  );
   const refreshManager = new RefreshManager(registry, callGraphStore, config, {
     contentCache,
+    gitCredentialsStore,
   });
   refreshManager.applySchedule(systemSettingsStore.get());
   const remoteNodesStore = new RemoteNodesStore(
@@ -61,6 +67,7 @@ async function main(): Promise<void> {
   );
   const remoteScipRunner = new RemoteScipRunner(remoteNodesStore, scipStore, {
     getRepoConfig: (repoId) => registry.getConfig(repoId),
+    gitCredentialsStore,
     gitCredentials: {
       gitlabDeployToken: config.gitlabDeployToken,
       gitlabDeployUser: config.gitlabDeployUser,
@@ -105,6 +112,7 @@ async function main(): Promise<void> {
     refreshManager,
     remoteNodesStore,
     remoteScipRunner,
+    gitCredentialsStore,
     systemSettingsStore,
     metrics,
     rateLimiter,

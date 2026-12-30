@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client as Ssh2Client, type ConnectConfig, type SFTPWrapper } from "ssh2";
 import type { ScipIndexStore } from "../code/scipStore.js";
+import type { GitCredentialsStore } from "../storage/gitCredentialsStore.js";
 import type {
   RemoteBuildNode,
   RemoteFullBuildModuleResult,
@@ -416,6 +417,7 @@ export class RemoteScipRunner extends EventEmitter {
   private readonly onScipImported?: (event: ScipImportedEvent) => void;
   private readonly getRepoConfig?: (repoId: string) => RepoConfig | undefined;
   private readonly gitCredentials?: RemoteGitCredentials;
+  private readonly gitCredentialsStore?: GitCredentialsStore;
   private readonly toolsBinDir: string;
   private readonly activeByTarget = new Map<string, RemoteScipJob>();
   private readonly recentJobs: RemoteScipJob[] = [];
@@ -429,6 +431,7 @@ export class RemoteScipRunner extends EventEmitter {
       onScipImported?: (event: ScipImportedEvent) => void;
       getRepoConfig?: (repoId: string) => RepoConfig | undefined;
       gitCredentials?: RemoteGitCredentials;
+      gitCredentialsStore?: GitCredentialsStore;
       toolsBinDir?: string;
     } = {}
   ) {
@@ -439,6 +442,7 @@ export class RemoteScipRunner extends EventEmitter {
     this.onScipImported = options.onScipImported;
     this.getRepoConfig = options.getRepoConfig;
     this.gitCredentials = options.gitCredentials;
+    this.gitCredentialsStore = options.gitCredentialsStore;
     this.toolsBinDir = path.resolve(options.toolsBinDir ?? resolveDefaultToolsBinDir());
   }
 
@@ -860,23 +864,21 @@ export class RemoteScipRunner extends EventEmitter {
     return resolved;
   }
 
-  private buildGitAuthPrefix(remoteUrl: string, provider?: string): string {
-    if (!/^https?:\/\//i.test(remoteUrl) || !this.gitCredentials) return "git";
-    if (provider === "github" && this.gitCredentials.githubDeployToken) {
-      const b64 = Buffer.from(`x-access-token:${this.gitCredentials.githubDeployToken}`, "utf8").toString("base64");
-      return `git -c http.extraHeader=${shellQuote(`Authorization: Basic ${b64}`)}`;
-    }
-    if (this.gitCredentials.gitlabDeployToken) {
-      const user = this.gitCredentials.gitlabDeployUser || "oauth2";
-      const b64 = Buffer.from(`${user}:${this.gitCredentials.gitlabDeployToken}`, "utf8").toString("base64");
-      return `git -c http.extraHeader=${shellQuote(`Authorization: Basic ${b64}`)}`;
-    }
-    return "git";
+  private buildGitPrefixForCandidate(
+    remoteUrl: string,
+    candidate?: { username: string; token: string }
+  ): string {
+    if (!/^https?:\/\//i.test(remoteUrl) || !candidate?.token) return "git";
+    const b64 = Buffer.from(`${candidate.username || "oauth2"}:${candidate.token}`, "utf8").toString(
+      "base64"
+    );
+    return `git -c http.extraHeader=${shellQuote(`Authorization: Basic ${b64}`)}`;
   }
 
   /**
    * Ensures `<workDir>/modules/<repoId>` exists and is checked out at the latest `branch`.
-   * Automatically clones on first run using the repo's configured remoteUrl if `.git` is absent.
+   * Automatically clones on first run using the repo's configured remoteUrl if `.git` is absent,
+   * automatically trying matching PATs from the Git credential pool (never persisted to `.git/config`).
    */
   private async ensureRemoteModuleRepo(
     session: RemoteSshSession,
@@ -887,7 +889,40 @@ export class RemoteScipRunner extends EventEmitter {
   ): Promise<void> {
     const repoCfg = this.getRepoConfig?.(repoId);
     const remoteUrl = repoCfg?.remoteUrl?.trim();
-    const gitBin = remoteUrl ? this.buildGitAuthPrefix(remoteUrl, repoCfg?.provider) : "git";
+    const isHttp = Boolean(remoteUrl && /^https?:\/\//i.test(remoteUrl));
+
+    const candidates =
+      isHttp && this.gitCredentialsStore && repoCfg
+        ? this.gitCredentialsStore.getCandidatesForRepo({
+            repoId,
+            provider: repoCfg.provider,
+            remoteUrl,
+            envFallback: this.gitCredentials,
+          })
+        : isHttp && repoCfg
+          ? (() => {
+              const out: Array<{ id: string; name: string; username: string; token: string; fromPool: boolean }> = [];
+              if (repoCfg.provider === "github" && this.gitCredentials?.githubDeployToken) {
+                out.push({
+                  id: "__env__",
+                  name: ".env",
+                  username: "x-access-token",
+                  token: this.gitCredentials.githubDeployToken,
+                  fromPool: false,
+                });
+              } else if (this.gitCredentials?.gitlabDeployToken) {
+                out.push({
+                  id: "__env__",
+                  name: ".env",
+                  username: this.gitCredentials.gitlabDeployUser || "oauth2",
+                  token: this.gitCredentials.gitlabDeployToken,
+                  fromPool: false,
+                });
+              }
+              out.push({ id: "__anonymous__", name: "anonymous", username: "", token: "", fromPool: false });
+              return out;
+            })()
+          : [{ id: "__anonymous__", name: "anonymous", username: "", token: "", fromPool: false }];
 
     const gitCheck = await session.exec(
       `if [ -d ${shellQuote(`${moduleDir}/.git`)} ]; then echo GIT_OK; else echo GIT_MISSING; fi`
@@ -902,31 +937,41 @@ export class RemoteScipRunner extends EventEmitter {
       }
       logLine(`工作区首次拉取模块代码：git clone (${branch}) -> ${moduleDir}`);
       const parentDir = path.posix.dirname(moduleDir);
-      const cloneCmd = [
-        `mkdir -p ${shellQuote(parentDir)}`,
-        `${gitBin} clone --branch ${shellQuote(branch)} --single-branch ${shellQuote(remoteUrl)} ${shellQuote(moduleDir)}`,
-      ].join(" && ");
-      const cloneRes = await session.exec(cloneCmd, (line) => logLine(`[git] ${line}`));
-      if (cloneRes.code !== 0) {
-        throw new Error(
-          `远端自动 clone 仓库失败 (exit=${cloneRes.code})：${(cloneRes.stderr || cloneRes.stdout).slice(-400)}`
-        );
+      let lastErr = "";
+      for (const cand of candidates) {
+        const gitBin = this.buildGitPrefixForCandidate(remoteUrl, cand);
+        const cloneCmd = [
+          `mkdir -p ${shellQuote(parentDir)}`,
+          `rm -rf ${shellQuote(moduleDir)}`,
+          `${gitBin} clone --branch ${shellQuote(branch)} --single-branch ${shellQuote(remoteUrl)} ${shellQuote(moduleDir)}`,
+        ].join(" && ");
+        const cloneRes = await session.exec(cloneCmd, (line) => logLine(`[git] ${line}`));
+        if (cloneRes.code === 0) {
+          if (cand.fromPool) this.gitCredentialsStore?.recordRepoMatch(repoId, cand.id);
+          logLine("远端模块仓库初次克隆完成");
+          return;
+        }
+        lastErr = (cloneRes.stderr || cloneRes.stdout).slice(-400);
       }
-      logLine("远端模块仓库初次克隆完成");
-      return;
+      throw new Error(`远端自动 clone 仓库失败：${lastErr}`);
     }
 
-    const pullCmd = [
-      `${gitBin} -C ${shellQuote(moduleDir)} fetch --prune origin ${shellQuote(branch)}`,
-      `${gitBin} -C ${shellQuote(moduleDir)} checkout -B ${shellQuote(branch)} FETCH_HEAD`,
-    ].join(" && ");
-    const pullRes = await session.exec(pullCmd, (line) => logLine(`[git] ${line}`));
-    if (pullRes.code !== 0) {
-      throw new Error(
-        `远端代码拉取失败 (exit=${pullRes.code})：${(pullRes.stderr || pullRes.stdout).slice(-400)}`
-      );
+    let lastErr = "";
+    for (const cand of candidates) {
+      const gitBin = remoteUrl ? this.buildGitPrefixForCandidate(remoteUrl, cand) : "git";
+      const pullCmd = [
+        `${gitBin} -C ${shellQuote(moduleDir)} fetch --prune origin ${shellQuote(branch)}`,
+        `${gitBin} -C ${shellQuote(moduleDir)} checkout -B ${shellQuote(branch)} FETCH_HEAD`,
+      ].join(" && ");
+      const pullRes = await session.exec(pullCmd, (line) => logLine(`[git] ${line}`));
+      if (pullRes.code === 0) {
+        if (cand.fromPool) this.gitCredentialsStore?.recordRepoMatch(repoId, cand.id);
+        logLine("远端代码已更新至最新提交");
+        return;
+      }
+      lastErr = (pullRes.stderr || pullRes.stdout).slice(-400);
     }
-    logLine("远端代码已更新至最新提交");
+    throw new Error(`远端代码拉取失败：${lastErr}`);
   }
 
   /**

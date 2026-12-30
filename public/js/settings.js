@@ -2,7 +2,8 @@
 const settingsState = {
   loaded: false,
   data: null,
-  selectedMode: 'daily'
+  selectedMode: 'daily',
+  editingGitCredId: null
 };
 
 async function loadSystemSettings() {
@@ -192,7 +193,10 @@ function renderSystemSettingsView() {
     }
   }
 
-  // 3. Auth Cache & Runtime Maintenance
+  // 3. Multi-PAT Git Credential Pool
+  renderGitCredentialsTable(data.gitCredentials || []);
+
+  // 4. Auth Cache & Runtime Maintenance
   const rtGrid = document.getElementById('settingsRuntimeCards');
   if (rtGrid) {
     const ttlMin = Math.round((rt.permissionCacheTtlMs || 300000) / 60000);
@@ -312,5 +316,112 @@ async function clearSystemCache(target) {
     loadOverview();
   } catch (err) {
     showToast('清理缓存失败：' + err.message, 'error');
+  }
+}
+
+/* --- Multi-PAT Git Credential Pool --- */
+function renderGitCredentialsTable(creds) {
+  const tbody = document.getElementById('gitCredsTbody');
+  if (!tbody) return;
+  if (!creds || creds.length === 0) {
+    tbody.innerHTML =
+      '<tr><td colspan="5" class="empty-cell">' +
+        '暂无凭据：点击右上角「新增凭据」录入各项目组的只读 PAT，后续录入仓库、同步与远端构建会自动逐个匹配可用凭据。' +
+      '</td></tr>';
+    return;
+  }
+  tbody.innerHTML = creds.map(c => {
+    const verifyBadge = c.verifiedUser
+      ? '<span class="status-done">已校验 · ' + esc(c.verifiedUser) + '</span>'
+      : '<span style="color:var(--text-muted);">未校验</span>';
+    return '<tr>' +
+      '<td class="mono" style="font-weight:600;">' + esc(c.name) + '</td>' +
+      '<td>' +
+        '<span class="meta-chip">' + esc(c.provider) + '</span> ' +
+        '<span class="mono" style="font-size:11.5px;color:var(--text-muted);">' + esc(c.host || '全部域名') + '</span>' +
+      '</td>' +
+      '<td style="font-size:12px;">' +
+        '<span class="mono">' + esc(c.tokenMask) + '</span> · ' + verifyBadge +
+      '</td>' +
+      '<td class="mono tabular" style="font-size:12px;color:var(--text-secondary);">' + fmtNum(c.boundRepoCount || 0) + ' 个仓库</td>' +
+      '<td class="actions-cell">' +
+        '<div class="actions-group">' +
+          '<button type="button" class="btn-xs accent" data-cred-action="verify" data-id="' + esc(c.id) + '">校验</button>' +
+          '<button type="button" class="btn-xs subtle" data-cred-action="edit" data-id="' + esc(c.id) + '">编辑</button>' +
+          '<button type="button" class="btn-xs danger" data-cred-action="del" data-id="' + esc(c.id) + '">删除</button>' +
+        '</div>' +
+      '</td>' +
+    '</tr>';
+  }).join('');
+}
+
+function openGitCredModal(credId = null) {
+  settingsState.editingGitCredId = credId;
+  const errEl = document.getElementById('gitCredFormError');
+  errEl.textContent = '';
+  errEl.classList.add('hidden');
+  const creds = settingsState.data?.gitCredentials || [];
+  const rec = credId ? creds.find(c => c.id === credId) : null;
+
+  document.getElementById('gitCredModalTitle').textContent = rec ? ('编辑 Git 拉取凭据 · ' + rec.name) : '新增 Git 拉取凭据';
+  document.getElementById('gcName').value = rec ? rec.name : '';
+  document.getElementById('gcProvider').value = rec ? rec.provider : 'gitlab';
+  document.getElementById('gcToken').value = '';
+  document.getElementById('gcHost').value = rec ? (rec.host || '') : '';
+  document.getElementById('gcUsername').value = rec ? (rec.username || '') : '';
+  document.getElementById('gitCredModal').classList.add('open');
+}
+
+function closeGitCredModal() {
+  document.getElementById('gitCredModal')?.classList.remove('open');
+}
+
+async function submitGitCredForm() {
+  const errEl = document.getElementById('gitCredFormError');
+  errEl.textContent = '';
+  errEl.classList.add('hidden');
+  const payload = {
+    id: settingsState.editingGitCredId || undefined,
+    name: document.getElementById('gcName').value.trim(),
+    provider: document.getElementById('gcProvider').value,
+    token: document.getElementById('gcToken').value.trim() || undefined,
+    host: document.getElementById('gcHost').value.trim() || undefined,
+    username: document.getElementById('gcUsername').value.trim() || undefined
+  };
+  try {
+    await api('/admin/api/git-credentials', { method: 'POST', body: JSON.stringify(payload) });
+    closeGitCredModal();
+    showToast('已保存 Git 拉取凭据：' + payload.name, 'success');
+    await loadSystemSettings();
+  } catch (err) {
+    errEl.textContent = err.message;
+    errEl.classList.remove('hidden');
+  }
+}
+
+async function verifyGitCred(id) {
+  try {
+    const res = await api('/admin/api/git-credentials/verify', {
+      method: 'POST',
+      body: JSON.stringify({ id })
+    });
+    if (res.ok) {
+      showToast('凭据有效，对应账号：' + (res.username || 'verified'), 'success');
+    } else {
+      showToast(res.error || '凭据校验失败', 'error');
+    }
+    await loadSystemSettings();
+  } catch (err) {
+    showToast('凭据校验失败：' + err.message, 'error');
+  }
+}
+
+async function deleteGitCred(id) {
+  try {
+    await api('/admin/api/git-credentials?id=' + encodeURIComponent(id), { method: 'DELETE' });
+    showToast('已删除 Git 拉取凭据', 'info');
+    await loadSystemSettings();
+  } catch (err) {
+    showToast('删除凭据失败：' + err.message, 'error');
   }
 }

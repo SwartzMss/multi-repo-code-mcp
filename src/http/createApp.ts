@@ -34,6 +34,7 @@ import type { RemoteNodesStore } from "../remote/remoteNodesStore.js";
 import type { RemoteScipRunner } from "../remote/remoteScipRunner.js";
 import { resolveGitLabRepoOrigin } from "../providers/gitlabProvider.js";
 import type { SearchService } from "../search/searchService.js";
+import type { GitCredentialsStore } from "../storage/gitCredentialsStore.js";
 import type { SystemSettingsStore } from "../storage/systemSettingsStore.js";
 import { writeReposConfigAtomic } from "../sync/discover.js";
 import { detectRemoteBranches } from "../sync/gitSync.js";
@@ -54,6 +55,7 @@ export interface AppDependencies {
   refreshManager?: RefreshManager;
   remoteNodesStore?: RemoteNodesStore;
   remoteScipRunner?: RemoteScipRunner;
+  gitCredentialsStore?: GitCredentialsStore;
   systemSettingsStore?: SystemSettingsStore;
   metrics?: MetricsRegistry;
   rateLimiter?: UserRateLimiter;
@@ -135,6 +137,15 @@ const ScipBindingUpsertSchema = z.object({
     .optional(),
   autoGitPull: z.boolean().optional(),
   remoteBuildCommand: z.string().max(1000).optional(),
+});
+
+const GitCredentialUpsertSchema = z.object({
+  id: z.string().max(80).optional(),
+  name: z.string().trim().min(1, "请填写凭据名称").max(80),
+  provider: z.enum(["gitlab", "github"]).default("gitlab"),
+  host: z.string().trim().max(200).optional(),
+  username: z.string().trim().max(80).optional(),
+  token: z.string().trim().max(500).optional(),
 });
 
 const SystemSettingsPatchSchema = z.object({
@@ -1360,7 +1371,14 @@ export function createApp(deps: AppDependencies): Express {
       }
 
       try {
-        const detected = await detectRemoteBranches(normalizedUrl, provider, deps.config);
+        const detected = await detectRemoteBranches(
+          normalizedUrl,
+          provider,
+          deps.config,
+          12_000,
+          deps.gitCredentialsStore,
+          repoId || inferredId
+        );
         res.json({
           ok: true,
           source: "remote",
@@ -1368,6 +1386,7 @@ export function createApp(deps: AppDependencies): Express {
           provider,
           defaultBranch: detected.defaultBranch,
           branches: detected.branches,
+          matchedCredentialName: detected.matchedCredentialName,
         });
         return;
       } catch (err) {
@@ -1443,7 +1462,14 @@ export function createApp(deps: AppDependencies): Express {
     // If defaultBranch was not explicitly provided, probe remote HEAD automatically (never hardcode "main")
     if (!repoCfg.defaultBranch && repoCfg.provider !== "local" && repoCfg.remoteUrl) {
       try {
-        const detected = await detectRemoteBranches(repoCfg.remoteUrl, repoCfg.provider, deps.config, 3_000);
+        const detected = await detectRemoteBranches(
+          repoCfg.remoteUrl,
+          repoCfg.provider,
+          deps.config,
+          3_000,
+          deps.gitCredentialsStore,
+          repoCfg.id
+        );
         if (detected.defaultBranch) {
           repoCfg = {
             ...repoCfg,
@@ -1527,6 +1553,7 @@ export function createApp(deps: AppDependencies): Express {
     deps.contentCache?.deleteByPrefix(`tree:${repoId}:`);
     deps.contentCache?.deleteByPrefix(`sym:${repoId}:`);
     deps.authService.invalidateCache();
+    deps.gitCredentialsStore?.removeRepoBinding(repoId);
     deps.refreshManager?.notifyReposChanged();
 
     res.json({ ok: true, removed: repoId, totalRepos: updated.length });
@@ -1641,7 +1668,78 @@ export function createApp(deps: AppDependencies): Express {
       bindings: deps.remoteNodesStore?.listBindings() ?? [],
       fullBuilds: deps.remoteNodesStore?.listFullBuilds() ?? [],
       recentScipJobs: deps.remoteScipRunner?.getJobs(30) ?? [],
+      gitCredentials: deps.gitCredentialsStore?.listPublic() ?? [],
     });
+  });
+
+  // --- Admin-Only Multi-PAT Git Credential Pool (auto-matched read-only pull credentials) ---
+  app.get("/admin/api/git-credentials", (req: Request, res: Response) => {
+    if (!requireAdmin(req, res)) return;
+    res.json({ credentials: deps.gitCredentialsStore?.listPublic() ?? [] });
+  });
+
+  app.post("/admin/api/git-credentials", (req: Request, res: Response) => {
+    if (!requireAdmin(req, res)) return;
+    if (!deps.gitCredentialsStore) {
+      res.status(501).json({ error: "Git 凭据池未启用" });
+      return;
+    }
+    const parsed = GitCredentialUpsertSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues.map((i) => i.message).join("; ") });
+      return;
+    }
+    try {
+      const saved = deps.gitCredentialsStore.upsert(parsed.data);
+      res.json({ ok: true, credential: saved });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "保存凭据失败" });
+    }
+  });
+
+  app.delete("/admin/api/git-credentials", (req: Request, res: Response) => {
+    if (!requireAdmin(req, res)) return;
+    if (!deps.gitCredentialsStore) {
+      res.status(501).json({ error: "Git 凭据池未启用" });
+      return;
+    }
+    const id = typeof req.query.id === "string" ? req.query.id.trim() : "";
+    if (!id || !deps.gitCredentialsStore.delete(id)) {
+      res.status(404).json({ error: "凭据不存在" });
+      return;
+    }
+    res.json({ ok: true, deleted: id });
+  });
+
+  app.post("/admin/api/git-credentials/verify", async (req: Request, res: Response) => {
+    if (!requireAdmin(req, res)) return;
+    if (!deps.gitCredentialsStore) {
+      res.status(501).json({ error: "Git 凭据池未启用" });
+      return;
+    }
+    const id =
+      typeof (req.body as { id?: unknown })?.id === "string"
+        ? (req.body as { id: string }).id.trim()
+        : "";
+    if (!id) {
+      res.status(400).json({ error: "缺少凭据 ID" });
+      return;
+    }
+    const configs = deps.registry.getAllConfigs();
+    const effectiveGitlabUrl = (() => {
+      if (deps.config.gitlabUrl !== "https://gitlab.com") return deps.config.gitlabUrl;
+      const firstGitlab = configs.find(
+        (r) => r.provider === "gitlab" && r.remoteUrl && /^https?:\/\//i.test(r.remoteUrl)
+      );
+      return firstGitlab
+        ? resolveGitLabRepoOrigin(firstGitlab, deps.config.gitlabUrl)
+        : deps.config.gitlabUrl;
+    })();
+    const result = await deps.gitCredentialsStore.verifyCredential(id, {
+      gitlabUrl: effectiveGitlabUrl,
+      githubApiUrl: deps.config.githubApiUrl,
+    });
+    res.json(result);
   });
 
   app.put("/admin/api/system-settings", (req: Request, res: Response) => {

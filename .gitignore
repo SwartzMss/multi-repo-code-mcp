@@ -8,6 +8,7 @@ tools/bin/*
 config/repos.json
 config/static-tokens.json
 config/remote-nodes.json
+config/git-credentials.json
 config/system-settings.json
 *.log
 *.scip

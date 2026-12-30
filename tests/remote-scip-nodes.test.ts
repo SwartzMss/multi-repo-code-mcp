@@ -27,6 +27,7 @@ import {
 import { LocalSearchBackend } from "../src/search/localBackend.js";
 import { SearchService } from "../src/search/searchService.js";
 import { ZoektSearchBackend } from "../src/search/zoektBackend.js";
+import { GitCredentialsStore } from "../src/storage/gitCredentialsStore.js";
 import { SystemSettingsStore } from "../src/storage/systemSettingsStore.js";
 import { RefreshManager } from "../src/sync/refreshManager.js";
 import type { RepoConfig } from "../src/types.js";
@@ -41,6 +42,8 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
   let refreshManager: RefreshManager;
   let systemSettingsPath: string;
   let remoteNodesPath: string;
+  let gitCredentialsPath: string;
+  let gitCredentialsStore: GitCredentialsStore;
   let toolsBinDir: string;
   const executedCommands: string[] = [];
   const uploadedPaths: string[] = [];
@@ -221,6 +224,7 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mcp-remote-scip-"));
     const reposConfigPath = path.join(tmpDir, "repos.json");
     remoteNodesPath = path.join(tmpDir, "remote-nodes.json");
+    gitCredentialsPath = path.join(tmpDir, "git-credentials.json");
     systemSettingsPath = path.join(tmpDir, "system-settings.json");
     const scipDir = path.join(tmpDir, "scip");
     const graphsDir = path.join(tmpDir, "graphs");
@@ -268,10 +272,12 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
     refreshManager = new RefreshManager(registry, callGraphStore, config);
     refreshManager.applySchedule(systemSettingsStore.get());
     const remoteNodesStore = new RemoteNodesStore(remoteNodesPath, config.adminSessionSecret);
+    gitCredentialsStore = new GitCredentialsStore(gitCredentialsPath, config.adminSessionSecret);
     remoteScipRunner = new RemoteScipRunner(remoteNodesStore, scipStore, {
       transport: mockTransport,
       toolsBinDir,
       getRepoConfig: (repoId) => registry.getConfig(repoId),
+      gitCredentialsStore,
       onScipImported: (ev) => importedEvents.push(ev),
     });
     const authService = new AuthService(
@@ -295,6 +301,7 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
       refreshManager,
       remoteNodesStore,
       remoteScipRunner,
+      gitCredentialsStore,
       systemSettingsStore,
     });
 
@@ -727,5 +734,75 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
       `full:${fullGroup.id}`,
     ]);
     expect(remoteScipRunner.runDueScheduledJobs(new Date(2026, 11, 30, 2, 0))).toEqual([]);
+
+    // 9. Multi-PAT Git Credential Pool: blocks guests, encrypts tokens at rest, and auto-prioritizes host & cached matches
+    const guestCreds = await fetch(`${baseUrl}/admin/api/git-credentials`);
+    expect(guestCreds.status).toBe(401);
+
+    const addCred1 = await fetch(`${baseUrl}/admin/api/git-credentials`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookiePair },
+      body: JSON.stringify({
+        name: "team-a-pat",
+        provider: "gitlab",
+        token: "glpat-secret-team-a-1111",
+      }),
+    });
+    expect(addCred1.status).toBe(200);
+    const cred1 = ((await addCred1.json()) as any).credential;
+    expect(cred1.tokenMask).toBe("glpa****1111");
+    expect(cred1.encryptedToken).toBeUndefined();
+
+    const addCred2 = await fetch(`${baseUrl}/admin/api/git-credentials`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookiePair },
+      body: JSON.stringify({
+        name: "team-b-pat",
+        provider: "gitlab",
+        host: "gitlab.corp.local",
+        token: "glpat-secret-team-b-2222",
+      }),
+    });
+    expect(addCred2.status).toBe(200);
+    const cred2 = ((await addCred2.json()) as any).credential;
+
+    // Plaintext tokens NEVER touch disk
+    const credDisk = fs.readFileSync(gitCredentialsPath, "utf8");
+    expect(credDisk).not.toContain("glpat-secret-team-a-1111");
+    expect(credDisk).not.toContain("glpat-secret-team-b-2222");
+    expect(credDisk).toContain("enc:v1:");
+
+    // Candidate ordering: host-specific comes before wildcard, and cached repo match moves to #1!
+    const beforeCache = gitCredentialsStore.getCandidatesForRepo({
+      repoId: "FWK/lpCanEngine",
+      provider: "gitlab",
+      remoteUrl: "https://gitlab.corp.local/FWK/lpCanEngine.git",
+    });
+    expect(beforeCache[0].id).toBe(cred2.id);
+    expect(beforeCache[1].id).toBe(cred1.id);
+
+    gitCredentialsStore.recordRepoMatch("FWK/lpCanEngine", cred1.id);
+    const afterCache = gitCredentialsStore.getCandidatesForRepo({
+      repoId: "FWK/lpCanEngine",
+      provider: "gitlab",
+      remoteUrl: "https://gitlab.corp.local/FWK/lpCanEngine.git",
+    });
+    expect(afterCache[0].id).toBe(cred1.id);
+    expect(afterCache[1].id).toBe(cred2.id);
+
+    // System settings exposes gitCredentials with boundRepoCount = 1
+    const sysRes = await fetch(`${baseUrl}/admin/api/system-settings`, {
+      headers: { Cookie: cookiePair },
+    });
+    const sysJson = (await sysRes.json()) as any;
+    const listedCred1 = sysJson.gitCredentials.find((c: any) => c.id === cred1.id);
+    expect(listedCred1.boundRepoCount).toBe(1);
+
+    // Deleting a credential succeeds and clears its repo bindings
+    const delCred = await fetch(
+      `${baseUrl}/admin/api/git-credentials?id=${encodeURIComponent(cred1.id)}`,
+      { method: "DELETE", headers: { Cookie: cookiePair } }
+    );
+    expect(delCred.status).toBe(200);
   });
 });
