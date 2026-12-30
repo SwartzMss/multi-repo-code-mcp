@@ -862,6 +862,11 @@ tr.subtable-row > td { padding: 12px 20px; border-bottom: 1px solid var(--border
   background: var(--warning-bg); border-color: var(--warning-border); color: var(--warning);
 }
 .btn-xs.warn:hover { background: #FEF08A; }
+.btn-xs.primary-solid {
+  background: var(--primary); border-color: var(--primary); color: #FFFFFF; font-weight: 600;
+}
+.btn-xs.primary-solid:hover { background: var(--primary-hover); border-color: var(--primary-hover); }
+.btn-xs.primary-solid:disabled { opacity: 0.6; cursor: not-allowed; }
 .modal.modal-lg { max-width: 760px; }
 .diag-body { display: flex; flex-direction: column; gap: 14px; }
 .diag-section { display: flex; flex-direction: column; gap: 8px; }

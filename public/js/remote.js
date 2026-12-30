@@ -129,10 +129,18 @@ function renderRemoteBindingsList() {
   const nodeById = new Map((remoteState.nodes || []).map(n => [n.id, n]));
 
   if (bindings.length === 0) {
+    const hasNodes = (remoteState.nodes || []).length > 0;
     tbody.innerHTML = '<tr><td colspan="4" class="empty-cell">' +
-      ((remoteState.nodes || []).length === 0
-        ? '请先在上方新增一台远端编译机，然后再绑定仓库与 compile_commands.json 路径'
-        : '暂无仓库 SCIP 构建绑定，点击右上角「绑定仓库构建任务」开始配置') +
+      '<div style="display:flex;flex-direction:column;align-items:center;gap:10px;padding:8px 0;">' +
+        '<div>' +
+          (hasNodes
+            ? '还差最后一步：请先绑定「仓库 + 编译机 + compile_commands.json 路径」，保存后该行右侧即会出现「一键生成 SCIP」按钮。'
+            : '请按顺序操作：第 1 步在上方「新增编译机」 → 第 2 步「绑定仓库构建任务」 → 第 3 步点击绑定行的「一键生成 SCIP」。') +
+        '</div>' +
+        (hasNodes
+          ? '<button type="button" class="btn btn-primary" data-remote-action="open-add-binding">立即绑定仓库构建任务</button>'
+          : '<button type="button" class="btn btn-primary" data-remote-action="open-add-node">先新增一台远端编译机</button>') +
+      '</div>' +
     '</td></tr>';
     return;
   }
@@ -157,13 +165,13 @@ function renderRemoteBindingsList() {
         '<div class="mono" style="font-size:12px;font-weight:500;">' + esc(node ? node.name : b.nodeId) + '</div>' +
         '<div class="mono" style="font-size:11px;color:var(--text-muted);">' + esc(node ? (node.username + '@' + node.host) : '节点已删除') + '</div>' +
       '</td>' +
-      '<td>' +
+      '<td style="max-width:340px;">' +
         '<div class="mono" style="font-size:11.5px;color:var(--text);word-break:break-all;">Root: ' + esc(b.remoteProjectRoot) + '</div>' +
         '<div class="mono" style="font-size:11px;color:var(--text-muted);word-break:break-all;">CompDB: ' + esc(b.remoteCompdbPath) + '</div>' +
       '</td>' +
       '<td class="actions-cell">' +
         '<div class="actions-group">' +
-          '<button type="button" class="btn-xs accent" data-remote-action="run-binding" data-id="' + esc(b.id) + '"' + (activeJob ? ' disabled' : '') + '>' +
+          '<button type="button" class="btn-xs primary-solid" data-remote-action="run-binding" data-id="' + esc(b.id) + '"' + (activeJob ? ' disabled' : '') + '>' +
             (activeJob ? ('执行中 ' + activeJob.percent + '%') : '一键生成 SCIP') +
           '</button>' +
           '<button type="button" class="btn-xs subtle" data-remote-action="sample-binding" data-id="' + esc(b.id) + '"' + (activeJob ? ' disabled' : '') + '>抽样试跑(10)</button>' +
@@ -180,7 +188,14 @@ function renderRemoteJobs() {
   if (!tbody) return;
   const jobs = remoteState.jobs || [];
   if (jobs.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="4" class="empty-cell">暂无远程 SCIP 索引任务，点击上方「一键生成 SCIP」即可远程执行并实时查看进度</td></tr>';
+    const hasNodes = (remoteState.nodes || []).length > 0;
+    const hasBindings = (remoteState.bindings || []).length > 0;
+    const emptyMsg = !hasNodes
+      ? '暂无远程 SCIP 任务：请先在上方第 1 块新增远端编译机，再绑定仓库构建任务。'
+      : (!hasBindings
+          ? '暂无远程 SCIP 任务：请先在上方第 2 块点击「绑定仓库构建任务」，保存后即可点击该行的「一键生成 SCIP」。'
+          : '暂无执行记录：点击上方绑定列表中的蓝色「一键生成 SCIP」按钮即可开始远程索引并在此查看实时进度。');
+    tbody.innerHTML = '<tr><td colspan="4" class="empty-cell">' + emptyMsg + '</td></tr>';
     return;
   }
 

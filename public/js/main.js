@@ -188,6 +188,8 @@ document.getElementById('view-remote').addEventListener('click', (ev) => {
   const act = btn.dataset.remoteAction;
   const id = btn.dataset.id;
   if (act === 'test-node') testRemoteNode(id);
+  else if (act === 'open-add-node') openRemoteNodeModal(null);
+  else if (act === 'open-add-binding') openScipBindingModal(null);
   else if (act === 'deploy-scip') openDeployScipModal(id);
   else if (act === 'edit-node') openRemoteNodeModal(id);
   else if (act === 'del-node') deleteRemoteNode(id);
