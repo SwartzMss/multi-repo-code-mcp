@@ -343,7 +343,7 @@ function renderGitCredentialsTable(creds) {
   if (!tbody) return;
   if (!creds || creds.length === 0) {
     tbody.innerHTML =
-      '<tr><td colspan="5" class="empty-cell">' +
+      '<tr><td colspan="4" class="empty-cell">' +
         '暂无凭据：点击右上角「新增凭据」录入各项目组的只读 GitLab PAT，后续录入仓库、同步与远端构建会自动匹配可用凭据。' +
       '</td></tr>';
     return;
@@ -354,7 +354,6 @@ function renderGitCredentialsTable(creds) {
       : '<span style="color:var(--text-muted);">未校验</span>';
     return '<tr>' +
       '<td class="mono" style="font-weight:600;">' + esc(c.name) + '</td>' +
-      '<td class="mono" style="font-size:12px;color:var(--text-muted);">' + esc(c.host || '全部域名') + '</td>' +
       '<td style="font-size:12px;">' +
         '<span class="mono">' + esc(c.tokenMask) + '</span> · ' + verifyBadge +
       '</td>' +
@@ -381,8 +380,6 @@ function openGitCredModal(credId = null) {
   document.getElementById('gitCredModalTitle').textContent = rec ? ('编辑 Git 拉取凭据 · ' + rec.name) : '新增 Git 拉取凭据';
   document.getElementById('gcName').value = rec ? rec.name : '';
   document.getElementById('gcToken').value = '';
-  document.getElementById('gcHost').value = rec ? (rec.host || '') : '';
-  document.getElementById('gcUsername').value = rec ? (rec.username || '') : '';
   document.getElementById('gitCredModal').classList.add('open');
 }
 
@@ -398,9 +395,7 @@ async function submitGitCredForm() {
     id: settingsState.editingGitCredId || undefined,
     name: document.getElementById('gcName').value.trim(),
     provider: 'gitlab',
-    token: document.getElementById('gcToken').value.trim() || undefined,
-    host: document.getElementById('gcHost').value.trim() || undefined,
-    username: document.getElementById('gcUsername').value.trim() || undefined
+    token: document.getElementById('gcToken').value.trim() || undefined
   };
   try {
     await api('/admin/api/git-credentials', { method: 'POST', body: JSON.stringify(payload) });
