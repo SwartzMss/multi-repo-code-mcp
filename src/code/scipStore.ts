@@ -1,6 +1,11 @@
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { openWalSqlite, runInTransaction } from "../storage/sqliteDb.js";
+import {
+  checkpointWal,
+  openWalSqlite,
+  optimizeAndCloseSqlite,
+  runInTransaction,
+} from "../storage/sqliteDb.js";
 import type { CallGraphNode } from "../types.js";
 import type { BranchGraphEdge, BranchGraphNode, BranchGraphResult, CallGraphQueryResult } from "./callGraph.js";
 import { formatCitation, isSensitivePath } from "./fsGuard.js";
@@ -208,7 +213,7 @@ export class ScipIndexStore {
   }
 
   close(): void {
-    this.db.close();
+    optimizeAndCloseSqlite(this.db);
   }
 
   hasIndex(repoId: string, branch?: string, variant?: string): boolean {
@@ -270,6 +275,7 @@ export class ScipIndexStore {
         this.db.prepare("DELETE FROM scip_repo_branches WHERE repo_id = ?").run(repoId);
       }
     });
+    checkpointWal(this.db, "TRUNCATE");
   }
 
   listIndexedRepos(): ScipIndexedBranchEntry[] {
@@ -468,6 +474,7 @@ export class ScipIndexStore {
     });
 
     this.invalidateGraphModelCache(repoId);
+    checkpointWal(this.db, "TRUNCATE");
 
     return {
       repoId,
@@ -853,7 +860,12 @@ export class ScipIndexStore {
 
     const cacheKey = `${repoId}\0${branch}\0${resolved.variant}\0${resolved.importedAt}`;
     const cached = this.graphModelCache.get(cacheKey);
-    if (cached) return cached;
+    if (cached) {
+      // Refresh LRU recency so frequently viewed repo graphs are retained
+      this.graphModelCache.delete(cacheKey);
+      this.graphModelCache.set(cacheKey, cached);
+      return cached;
+    }
 
     const symRows = this.db
       .prepare(
@@ -1115,7 +1127,7 @@ export class ScipIndexStore {
       getMeta,
     };
 
-    if (this.graphModelCache.size >= 16) {
+    if (this.graphModelCache.size >= 20) {
       const oldest = this.graphModelCache.keys().next().value;
       if (oldest) this.graphModelCache.delete(oldest);
     }

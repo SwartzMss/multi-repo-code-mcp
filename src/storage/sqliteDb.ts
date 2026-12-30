@@ -17,10 +17,40 @@ export function openWalSqlite(dbPath: string): DatabaseSync {
     PRAGMA journal_mode = WAL;
     PRAGMA synchronous = NORMAL;
     PRAGMA temp_store = MEMORY;
+    PRAGMA cache_size = -65536;
+    PRAGMA mmap_size = 268435456;
+    PRAGMA wal_autocheckpoint = 2000;
     PRAGMA busy_timeout = 5000;
     PRAGMA foreign_keys = ON;
   `);
   return db;
+}
+
+/**
+ * Reclaims WAL log space after large batch imports (e.g. daily SCIP overwrite).
+ * Never throws if another reader briefly holds a snapshot.
+ */
+export function checkpointWal(
+  db: DatabaseSync,
+  mode: "PASSIVE" | "TRUNCATE" = "TRUNCATE"
+): void {
+  try {
+    db.exec(`PRAGMA wal_checkpoint(${mode});`);
+  } catch {
+    // non-fatal under concurrent read load
+  }
+}
+
+/**
+ * Runs SQLite query-planner statistics optimization before cleanly closing the handle.
+ */
+export function optimizeAndCloseSqlite(db: DatabaseSync): void {
+  try {
+    db.exec("PRAGMA optimize;");
+  } catch {
+    // ignore
+  }
+  db.close();
 }
 
 /**
