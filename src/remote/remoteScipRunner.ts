@@ -957,11 +957,18 @@ export class RemoteScipRunner extends EventEmitter {
     remoteUrl: string,
     candidate?: { username: string; token: string }
   ): string {
-    if (!/^https?:\/\//i.test(remoteUrl) || !candidate?.token) return "git";
-    const b64 = Buffer.from(`${candidate.username || "oauth2"}:${candidate.token}`, "utf8").toString(
-      "base64"
-    );
-    return `git -c http.extraHeader=${shellQuote(`Authorization: Basic ${b64}`)}`;
+    if (!/^https?:\/\//i.test(remoteUrl) || !candidate?.token) {
+      return "GIT_TERMINAL_PROMPT=0 git";
+    }
+    const user = candidate.username || "oauth2";
+    const helper = '!f() { test "$1" = get && printf "username=%s\\npassword=%s\\n" "$_MCP_GIT_USER" "$_MCP_GIT_PASS"; }; f';
+    return [
+      "GIT_TERMINAL_PROMPT=0",
+      `_MCP_GIT_USER=${shellQuote(user)}`,
+      `_MCP_GIT_PASS=${shellQuote(candidate.token)}`,
+      "git -c credential.helper=",
+      `-c credential.helper=${shellQuote(helper)}`,
+    ].join(" ");
   }
 
   /**
@@ -1005,6 +1012,15 @@ export class RemoteScipRunner extends EventEmitter {
             })()
           : [{ id: "__anonymous__", name: "anonymous", username: "", token: "", fromPool: false }];
 
+    const authCandCount = candidates.filter((c) => Boolean(c.token)).length;
+    const formatAuthHint = () => {
+      if (!isHttp) return "";
+      if (authCandCount === 0) {
+        return "（当前未配置任何 Git 拉取凭据，请到「系统管理 → 调度与构建策略 → Git 拉取凭据池」添加有该仓库 read_repository 权限的 GitLab PAT，或在 .env 配置 GITLAB_DEPLOY_TOKEN）";
+      }
+      return `（已自动尝试 ${authCandCount} 组拉取凭据均失败，请确认凭据池中存在具备该仓库 read_repository 权限的有效 PAT）`;
+    };
+
     const gitCheck = await session.exec(
       `if [ -d ${shellQuote(`${moduleDir}/.git`)} ]; then echo GIT_OK; else echo GIT_MISSING; fi`
     );
@@ -1016,7 +1032,10 @@ export class RemoteScipRunner extends EventEmitter {
           `远端工作区目录 ${moduleDir} 尚未初始化 Git 仓库，且本机未配置 ${repoId} 的 Remote URL，无法自动拉取代码`
         );
       }
-      logLine(`工作区首次拉取模块代码：git clone (${branch}) -> ${moduleDir}`);
+      logLine(
+        `工作区首次拉取模块代码：git clone (${branch}) -> ${moduleDir}` +
+          (authCandCount > 0 ? `（可用凭据 ${authCandCount} 组）` : "（无凭据，尝试免密拉取）")
+      );
       const parentDir = path.posix.dirname(moduleDir);
       let lastErr = "";
       for (const cand of candidates) {
@@ -1029,17 +1048,17 @@ export class RemoteScipRunner extends EventEmitter {
         const cloneRes = await session.exec(cloneCmd, (line) => logLine(`[git] ${line}`));
         if (cloneRes.code === 0) {
           if (cand.fromPool) this.gitCredentialsStore?.recordRepoMatch(repoId, cand.id);
-          logLine("远端模块仓库初次克隆完成");
+          logLine(`远端模块仓库初次克隆完成${cand.token ? `（凭据：${cand.name}）` : ""}`);
           return;
         }
         lastErr = (cloneRes.stderr || cloneRes.stdout).slice(-400);
       }
-      throw new Error(`远端自动 clone 仓库失败：${lastErr}`);
+      throw new Error(`远端自动 clone 仓库失败：${lastErr}${formatAuthHint()}`);
     }
 
     let lastErr = "";
     for (const cand of candidates) {
-      const gitBin = remoteUrl ? this.buildGitPrefixForCandidate(remoteUrl, cand) : "git";
+      const gitBin = remoteUrl ? this.buildGitPrefixForCandidate(remoteUrl, cand) : "GIT_TERMINAL_PROMPT=0 git";
       const pullCmd = [
         `${gitBin} -C ${shellQuote(moduleDir)} fetch --prune origin ${shellQuote(branch)}`,
         `${gitBin} -C ${shellQuote(moduleDir)} checkout -B ${shellQuote(branch)} FETCH_HEAD`,
@@ -1047,12 +1066,12 @@ export class RemoteScipRunner extends EventEmitter {
       const pullRes = await session.exec(pullCmd, (line) => logLine(`[git] ${line}`));
       if (pullRes.code === 0) {
         if (cand.fromPool) this.gitCredentialsStore?.recordRepoMatch(repoId, cand.id);
-        logLine("远端代码已更新至最新提交");
+        logLine(`远端代码已更新至最新提交${cand.token ? `（凭据：${cand.name}）` : ""}`);
         return;
       }
       lastErr = (pullRes.stderr || pullRes.stdout).slice(-400);
     }
-    throw new Error(`远端代码拉取失败：${lastErr}`);
+    throw new Error(`远端代码拉取失败：${lastErr}${formatAuthHint()}`);
   }
 
   /**
