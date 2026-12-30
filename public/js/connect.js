@@ -34,12 +34,9 @@ function renderConnectGuide() {
       }
     }
   }, null, 2);
-  const hint = '提示：Authorization 中的 "Bearer " 只是 HTTP 标准头格式，后面直接填你的 GitLab Personal Access Token（如 glpat-xxxx，仅需勾选 read_api）；若个别客户端要求显式声明协议，补充 "type": "http" 即可。';
 
   const codeEl = document.getElementById('connectCodeBlock');
-  const hintEl = document.getElementById('connectClientHint');
   if (codeEl) codeEl.textContent = code;
-  if (hintEl) hintEl.textContent = hint;
 }
 
 async function copyText(text, okMsg) {
