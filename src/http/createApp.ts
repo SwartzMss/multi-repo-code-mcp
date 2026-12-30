@@ -136,7 +136,7 @@ const ScipBindingUpsertSchema = z.object({
     )
     .optional(),
   autoGitPull: z.boolean().optional(),
-  remoteBuildCommand: z.string().max(1000).optional(),
+  remoteBuildCommand: z.string().trim().min(1, "请填写模块构建命令").max(1000),
 });
 
 const GitCredentialUpsertSchema = z.object({

@@ -622,8 +622,7 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
         nodeId: freshNode.id,
         branch: "develop_p35",
         variant: "tbox",
-        remoteProjectRoot: "/home/dev/work/lpCanEngine",
-        remoteCompdbPath: "/home/dev/work/lpCanEngine/build/compile_commands.json",
+        remoteBuildCommand: "./build_tbox.sh",
       }),
     });
     expect(freshBindRes.status).toBe(200);

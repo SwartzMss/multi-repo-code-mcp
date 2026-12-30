@@ -279,8 +279,6 @@ function renderRemoteBindingsList() {
           '<span class="pill-default">' + esc(b.branch) + '</span>' +
           '<span class="scip-chip">' + esc(b.variant) + '</span>' +
           (b.scheduleTime ? '<span class="schedule-pill">每日 ' + esc(b.scheduleTime) + ' 自动</span>' : '') +
-          (b.autoGitPull ? '<span class="meta-chip">自动拉代码</span>' : '') +
-          (b.remoteBuildCommand ? '<span class="meta-chip">前置构建</span>' : '') +
         '</div>' +
       '</td>' +
       '<td>' +
@@ -289,17 +287,15 @@ function renderRemoteBindingsList() {
       '</td>' +
       '<td style="max-width:340px;">' +
         '<div class="mono" style="font-size:11.5px;color:var(--text);word-break:break-all;">工作区: ' + esc(b.remoteProjectRoot || ((node?.workDir || '~/code-mcp-workspace').replace(/\/+$/, '') + '/modules/' + b.repoId)) + '</div>' +
-        '<div class="mono" style="font-size:11px;color:var(--text-muted);word-break:break-all;">Cmd: ' + esc(b.remoteBuildCommand || '自动同步并发现 compile_commands.json') + '</div>' +
+        '<div class="mono" style="font-size:11px;color:var(--text-muted);word-break:break-all;">Cmd: ' + esc(b.remoteBuildCommand || '-') + '</div>' +
         (b.remoteCompdbPath ? ('<div class="mono" style="font-size:11px;color:var(--text-muted);word-break:break-all;">CompDB: ' + esc(b.remoteCompdbPath) + '</div>') : '') +
       '</td>' +
       '<td class="actions-cell">' +
         '<div class="actions-group">' +
           '<button type="button" class="btn-xs primary-solid" data-remote-action="run-binding" data-id="' + esc(b.id) + '"' + (activeJob ? ' disabled' : '') + '>' +
-            (activeJob ? ('执行中 ' + activeJob.percent + '%') : (b.remoteBuildCommand ? '构建并生成 SCIP' : '一键生成 SCIP')) +
+            (activeJob ? ('执行中 ' + activeJob.percent + '%') : '构建并生成 SCIP') +
           '</button>' +
-          (b.remoteBuildCommand
-            ? ('<button type="button" class="btn-xs subtle" data-remote-action="run-binding-skip" data-id="' + esc(b.id) + '"' + (activeJob ? ' disabled' : '') + '>仅重跑 SCIP</button>')
-            : '') +
+          '<button type="button" class="btn-xs subtle" data-remote-action="run-binding-skip" data-id="' + esc(b.id) + '"' + (activeJob ? ' disabled' : '') + '>仅重跑 SCIP</button>' +
           '<button type="button" class="btn-xs subtle" data-remote-action="sample-binding" data-id="' + esc(b.id) + '"' + (activeJob ? ' disabled' : '') + '>抽样试跑(10)</button>' +
           '<button type="button" class="btn-xs subtle" data-remote-action="edit-binding" data-id="' + esc(b.id) + '">编辑</button>' +
           '<button type="button" class="btn-xs danger" data-remote-action="del-binding" data-id="' + esc(b.id) + '">删除</button>' +
