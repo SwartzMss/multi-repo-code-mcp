@@ -138,7 +138,7 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     adminAuthEnabled,
     usingDefaultAdminPassword,
     rateLimitRpm: parseIntWithDefault(env.RATE_LIMIT_RPM, 120, 0, 100_000),
-    permissionCacheTtlMs: parseIntWithDefault(env.PERMISSION_CACHE_TTL_MS, 5 * 60 * 1000, 1000, 24 * 60 * 60 * 1000),
+    permissionCacheTtlMs: parseIntWithDefault(env.PERMISSION_CACHE_TTL_MS, 15 * 60 * 1000, 1000, 24 * 60 * 60 * 1000),
     maxReadLines: parseIntWithDefault(env.MAX_READ_LINES, 300, 20, 1000),
     oauthAuthorizationServer: env.OAUTH_AUTHORIZATION_SERVER?.trim() || undefined,
     publicBaseUrl: env.PUBLIC_BASE_URL?.trim() || undefined,

@@ -22,6 +22,9 @@ export interface GitLabProviderOptions {
 }
 
 const DEFAULT_GITLAB_PUBLIC_URL = "https://gitlab.com";
+const GRAPHQL_BATCH_SIZE = 50;
+const GRAPHQL_PROJECTS_QUERY =
+  "query($paths: [ID!]!) { projects(fullPaths: $paths, first: 50) { nodes { fullPath visibility } } }";
 
 /**
  * Extracts the HTTP(S) origin from a GitLab repository's remoteUrl when available
@@ -137,6 +140,26 @@ export class GitLabProvider implements GitAuthProvider {
 
       const originRepos = reposByOrigin.get(origin) ?? [];
       if (originRepos.length === 0) {
+        continue;
+      }
+
+      // Fast path (O(1) requests): batch-verify up to 50 repos per HTTP call via GitLab GraphQL.
+      // Automatically falls back to REST (membership=true + per-project probe) on older GitLab instances.
+      const graphqlAllowed = await this.batchCheckAccessibleViaGraphql(
+        origin,
+        token,
+        usePrivateToken,
+        originRepos,
+        Boolean(user.external)
+      );
+
+      if (graphqlAllowed !== null) {
+        for (const repo of originRepos) {
+          const key = (repo.providerPath ?? repo.id).toLowerCase();
+          if (graphqlAllowed.has(key)) {
+            allowedRepos.add(repo.id);
+          }
+        }
         continue;
       }
 
@@ -257,6 +280,65 @@ export class GitLabProvider implements GitAuthProvider {
     }
 
     return paths;
+  }
+
+  /**
+   * Batch-verifies repository read permissions in O(N/50) HTTP requests using GitLab GraphQL
+   * `projects(fullPaths: [...])`. GitLab natively omits any project the token cannot read.
+   * Returns `null` if GraphQL is unavailable or unsupported so caller seamlessly falls back to REST.
+   */
+  private async batchCheckAccessibleViaGraphql(
+    origin: string,
+    token: string,
+    usePrivateToken: boolean,
+    repos: RepoConfig[],
+    isExternalUser: boolean
+  ): Promise<Set<string> | null> {
+    const allowed = new Set<string>();
+    const paths = repos.map((r) => (r.providerPath ?? r.id).trim().replace(/^\/+|\/+$/g, ""));
+
+    for (let i = 0; i < paths.length; i += GRAPHQL_BATCH_SIZE) {
+      const chunk = paths.slice(i, i + GRAPHQL_BATCH_SIZE);
+      try {
+        const res = await this.fetchImpl(`${origin}/api/graphql`, {
+          method: "POST",
+          headers: {
+            ...this.buildHeaders(token, usePrivateToken),
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            query: GRAPHQL_PROJECTS_QUERY,
+            variables: { paths: chunk },
+          }),
+          signal: AbortSignal.timeout(this.timeoutMs),
+        });
+        if (!res.ok) {
+          return null;
+        }
+        const payload = (await res.json()) as {
+          data?: { projects?: { nodes?: Array<{ fullPath?: string; visibility?: string }> } };
+          errors?: unknown[];
+        };
+        if (payload.errors && payload.errors.length > 0) {
+          return null;
+        }
+        const nodes = payload.data?.projects?.nodes;
+        if (!Array.isArray(nodes)) {
+          return null;
+        }
+        for (const node of nodes) {
+          if (!node?.fullPath) continue;
+          if (isExternalUser && (node.visibility ?? "").toLowerCase() === "internal") {
+            continue;
+          }
+          allowed.add(node.fullPath.toLowerCase());
+        }
+      } catch {
+        return null;
+      }
+    }
+
+    return allowed;
   }
 
   /**

@@ -163,6 +163,46 @@ describe("GitLab and GitHub auth providers", () => {
     expect(calledUrls.some((u) => u.startsWith("https://gitlab.com"))).toBe(false);
   });
 
+  it("batch-verifies GitLab repo ACLs in a single GraphQL request without N+1 REST probes", async () => {
+    const calledUrls: string[] = [];
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      calledUrls.push(url);
+      if (url.endsWith("/api/v4/user")) {
+        return new Response(JSON.stringify({ id: 55, username: "carol", state: "active" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.endsWith("/api/graphql")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              projects: {
+                nodes: [
+                  { fullPath: "trade/order-service", visibility: "private" },
+                  { fullPath: "platform/internal-lib", visibility: "internal" },
+                ],
+              },
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      return new Response("unexpected REST call", { status: 500 });
+    };
+
+    const provider = new GitLabProvider({ baseUrl: "https://gitlab.corp", fetchImpl: mockFetch });
+    const ctx = await provider.authenticate("glpat-graphql", repos);
+    expect(ctx?.userId).toBe("gitlab:55");
+    expect([...(ctx?.allowedRepos ?? [])].sort()).toEqual([
+      "platform/internal-lib",
+      "trade/order-service",
+    ]);
+    // Exactly 1 /api/v4/user + 1 /api/graphql call, zero /api/v4/projects REST probes!
+    expect(calledUrls).toEqual(["https://gitlab.corp/api/v4/user", "https://gitlab.corp/api/graphql"]);
+  });
+
   it("resolves GitHub user and filters private repos by pull permission", async () => {
     const mockFetch: typeof fetch = async (input) => {
       const url = String(input);
