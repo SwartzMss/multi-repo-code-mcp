@@ -44,7 +44,24 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
   let toolsBinDir: string;
   const executedCommands: string[] = [];
   const uploadedPaths: string[] = [];
+  const downloadedPaths: string[] = [];
   const importedEvents: Array<{ repoId: string; branch: string; variant: string; commitSha: string }> = [];
+
+  const sampleCompdbPayload = Buffer.from(
+    JSON.stringify([
+      {
+        directory: "/home/dangfan/work/lpCanEngine/build",
+        file: "../src/can_engine.cpp",
+        command: "ntoaarch64-g++ -Vgcc_ntoaarch64le -I../include -c ../src/can_engine.cpp -o can_engine.o",
+      },
+      {
+        directory: "/home/dangfan/work/lpCanEngine/build",
+        file: "../src/qnx_driver.cpp",
+        command: "ntoaarch64-g++ -Vgcc_ntoaarch64le -I../include -c ../src/qnx_driver.cpp -o qnx_driver.o",
+      },
+    ]),
+    "utf8"
+  );
 
   const sampleScipPayload = Buffer.from(
     encodeScipBinary({
@@ -113,7 +130,6 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
               stdout: [
                 "OS:Linux 5.15.0 x86_64",
                 "GLIBC:ldd (Ubuntu GLIBC 2.35-0ubuntu3) 2.35",
-                "NODE:v22.14.0",
                 "SCIP:OK",
                 "SYSROOT:OK",
               ].join("\n"),
@@ -133,13 +149,24 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
           if (command.includes("rev-parse --short HEAD")) {
             return { code: 0, stdout: "af611ad\n", stderr: "" };
           }
-          if (command.includes("qnx-scip-index.mjs")) {
-            onLine?.("[1/3] 转换 compile_commands.json 完成", "stdout");
-            onLine?.("      处理条数: 499/499 | 识别交叉编译平台: qnx (499 条)", "stdout");
+          if (command.includes("-E -x") && command.includes("-v /dev/null")) {
+            return {
+              code: 0,
+              stdout: "",
+              stderr: "#include <...> search starts here:\n /opt/qnx800/target/qnx/usr/include/c++/v1\n /opt/qnx800/target/qnx/usr/include\nEnd of search list.\n",
+            };
+          }
+          if (command.includes("-dM -E -x")) {
+            return {
+              code: 0,
+              stdout: "#define __QNX__ 1\n#define _NTO_VERSION 800\n",
+              stderr: "",
+            };
+          }
+          if (command.includes("--compdb-path=")) {
             onLine?.("src/can/parser.cpp:14:10: fatal error: 'calBase.h' file not found", "stderr");
             onLine?.("src/can/legacy.cpp:88:5: error: use of undeclared identifier 'foo'", "stderr");
-            onLine?.("[2/3] scip-clang 索引完成", "stdout");
-            onLine?.("[3/3] 产物已写入 index.scip", "stdout");
+            onLine?.("scip-clang indexed successfully", "stdout");
             return { code: 0, stdout: "done\n", stderr: "" };
           }
           if (command.includes("--version")) {
@@ -158,7 +185,11 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
           expect(fs.existsSync(localPath)).toBe(true);
           uploadedPaths.push(remotePath);
         },
-        async downloadBuffer(_remotePath) {
+        async downloadBuffer(remotePath) {
+          downloadedPaths.push(remotePath);
+          if (remotePath.endsWith(".json")) {
+            return sampleCompdbPayload;
+          }
           return sampleScipPayload;
         },
         close() {},
@@ -359,7 +390,6 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
     const probeJson = (await probeRes.json()) as any;
     expect(probeJson.ok).toBe(true);
     expect(probeJson.scipClangFound).toBe(true);
-    expect(probeJson.nodeVersion).toBe("v22.14.0");
     expect(probeJson.glibc).toContain("2.35");
 
     // 5. Bind FWK/lpCanEngine@develop_p35 (qnx) to qnx-build-01 with daily 03:00 schedule
@@ -398,15 +428,18 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
     expect(runJson.job.commitSha).toBe("af611ad");
     expect(runJson.job.symbolCount).toBe(2);
     expect(runJson.job.occurrenceCount).toBe(3);
-    expect(runJson.job.totalCompileEntries).toBe(499);
+    expect(runJson.job.totalCompileEntries).toBe(2);
     expect(runJson.job.failedFiles).toHaveLength(2);
     expect(runJson.job.missingHeaders).toHaveLength(1);
     expect(runJson.job.missingHeaders[0].header).toBe("calBase.h");
     expect(executedCommands.some((c) => c.includes("git -C") && c.includes("pull --ff-only"))).toBe(true);
     expect(executedCommands.some((c) => c.includes("./build_qnx.sh"))).toBe(true);
     expect(importedEvents.some((e) => e.repoId === "FWK/lpCanEngine" && e.variant === "qnx")).toBe(true);
-    expect(uploadedPaths.some((p) => p.endsWith("/qnx-scip-index.mjs"))).toBe(true);
-    expect(executedCommands.some((c) => c.includes("qnx-scip-index.mjs") && c.includes("--jobs 8"))).toBe(true);
+    // Zero remote Node.js dependency: compdb rewritten locally and uploaded as .clang.json; pure scip-clang invoked directly!
+    expect(uploadedPaths.some((p) => p.endsWith("/qnx-scip-index.mjs"))).toBe(false);
+    expect(uploadedPaths.some((p) => p.endsWith(".clang.json"))).toBe(true);
+    expect(downloadedPaths.some((p) => p.endsWith("/compile_commands.json"))).toBe(true);
+    expect(executedCommands.some((c) => c.includes("--compdb-path=") && c.includes("--jobs=8"))).toBe(true);
     expect(executedCommands.some((c) => c.startsWith("rm -f "))).toBe(true);
 
     // 6d. System Scheduling & Build Strategy API + persistence + inline schedule patch + cache clear
@@ -654,9 +687,10 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
     // Sync and full build commands executed EXACTLY ONCE for both modules!
     expect(newFullCmds.filter((c) => c.includes("repo sync -j4"))).toHaveLength(1);
     expect(newFullCmds.filter((c) => c.includes("./build_all_qnx.sh"))).toHaveLength(1);
-    // Each module ran qnx-scip-index.mjs against its own compdb path
-    expect(newFullCmds.some((c) => c.includes("fwk/lpCanEngine/build/compile_commands.json"))).toBe(true);
-    expect(newFullCmds.some((c) => c.includes("fwk/lpPHM/build/compile_commands.json"))).toBe(true);
+    // Each module downloaded its own compdb via SFTP and executed pure binary scip-clang directly!
+    expect(downloadedPaths.some((p) => p.endsWith("fwk/lpCanEngine/build/compile_commands.json"))).toBe(true);
+    expect(downloadedPaths.some((p) => p.endsWith("fwk/lpPHM/build/compile_commands.json"))).toBe(true);
+    expect(newFullCmds.filter((c) => c.includes("--compdb-path="))).toHaveLength(2);
 
     // 8b. skipBuild / onlyRepoId skips full build cmd and re-runs SCIP for just FWK/lpPHM
     const cmdCountBeforeSkip = executedCommands.length;

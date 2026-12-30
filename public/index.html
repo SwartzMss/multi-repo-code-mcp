@@ -783,11 +783,7 @@
           <label for="rnScipClangPath">可选：远端 scip-clang 路径（留空则首次运行自动经 SFTP 分发仓库内置 glibc 2.31 兼容包）</label>
           <input id="rnScipClangPath" class="input mono" placeholder="留空自动分发（默认解压到远端工作目录/tools 并定位 run-scip-clang）" />
         </div>
-        <div class="field">
-          <label for="rnNodePath">远端 Node 路径</label>
-          <input id="rnNodePath" class="input mono" value="node" placeholder="node 或 /usr/local/bin/node" />
-        </div>
-        <div class="field">
+        <div class="field full">
           <label for="rnWorkDir">远端临时工作目录</label>
           <input id="rnWorkDir" class="input mono" value="/tmp/code-mcp-scip" />
         </div>

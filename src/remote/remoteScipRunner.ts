@@ -14,6 +14,13 @@ import type {
   RemoteScipMissingHeader,
 } from "../types.js";
 import type { RemoteNodesStore } from "./remoteNodesStore.js";
+import {
+  convertCompileCommandsAsync,
+  parseDriverIncludesOutput,
+  parseDriverMacrosOutput,
+  type DriverProbeResult,
+  type RawCompdbEntry,
+} from "./compdbRewriter.js";
 
 /**
  * POSIX-safe single-quote escaping preventing shell injection on remote Linux hosts.
@@ -163,32 +170,10 @@ export interface NodeProbeResult {
   ok: boolean;
   os?: string;
   glibc?: string;
-  nodeVersion?: string;
-  nodeResolvedPath?: string;
   scipClangFound: boolean;
   scipClangPath: string;
   sysrootFound?: boolean;
   error?: string;
-}
-
-/**
- * Builds a POSIX-safe shell snippet that locates `node` even in non-interactive SSH sessions
- * where nvm/fnm/volta or custom ~/.bashrc PATH exports are not loaded by default.
- * Prints `NODE_PATH:<path>` + `NODE:<version>` on success, or `NODE:MISSING` on failure.
- */
-function buildNodeDiscoverySnippet(configuredNodeBin: string): string {
-  const bin = configuredNodeBin.trim() || "node";
-  const qBin = shellQuote(bin);
-  return [
-    `NBIN=${qBin}`,
-    `R_NODE=""`,
-    `case "$NBIN" in */*) [ -x "$NBIN" ] && R_NODE="$NBIN" ;; esac`,
-    `if [ -z "$R_NODE" ]; then R_NODE=$(command -v "$NBIN" 2>/dev/null || true); fi`,
-    `if [ -z "$R_NODE" ]; then R_NODE=$(bash -lc 'command -v "$1" 2>/dev/null' _ "$NBIN" </dev/null 2>/dev/null | tail -n 1 || true); fi`,
-    `if [ -z "$R_NODE" ]; then R_NODE=$(bash -ic 'echo "__NODE__$(command -v "$1" 2>/dev/null)"' _ "$NBIN" </dev/null 2>/dev/null | sed -n 's/^__NODE__//p' | tail -n 1 || true); fi`,
-    `if [ -z "$R_NODE" ]; then for cand in /usr/local/bin/node /usr/bin/node "$HOME/.local/bin/node" "$HOME/.volta/bin/node" "$HOME/.fnm/current/bin/node" "$HOME/.asdf/shims/node" $(ls -1d "$HOME/.nvm/versions/node"/*/bin/node "$HOME/.fnm/node-versions"/*/installation/bin/node /opt/node*/bin/node "$HOME"/node*/bin/node 2>/dev/null | sort -V -r || true); do if [ -x "$cand" ]; then R_NODE="$cand"; break; fi; done; fi`,
-    `if [ -n "$R_NODE" ] && NVER=$("$R_NODE" -v 2>/dev/null); then echo "NODE_PATH:$R_NODE"; echo "NODE:$NVER"; else echo "NODE:MISSING"; fi`,
-  ].join(" ; ");
 }
 
 function expandHomeDir(p: string): string {
@@ -347,13 +332,6 @@ export class Ssh2Transport implements RemoteSshTransport {
       },
     };
   }
-}
-
-function resolveLocalQnxIndexerScript(): string {
-  const here = path.dirname(fileURLToPath(import.meta.url));
-  const candidate = path.resolve(here, "..", "..", "scripts", "qnx-scip-index.mjs");
-  if (fs.existsSync(candidate)) return candidate;
-  return path.resolve(process.cwd(), "scripts", "qnx-scip-index.mjs");
 }
 
 function resolveDefaultToolsBinDir(): string {
@@ -771,7 +749,6 @@ export class RemoteScipRunner extends EventEmitter {
       throw new Error(`远端编译机不存在: ${nodeId}`);
     }
     const creds = this.store.decryptNodeCredentials(node);
-    const nodeBin = node.nodePath || "node";
     const scipBin = (node.scipClangPath || "").trim();
 
     let session: RemoteSshSession | undefined;
@@ -783,7 +760,6 @@ export class RemoteScipRunner extends EventEmitter {
       const probeParts = [
         `echo "OS:$(uname -srm 2>/dev/null || echo unknown)"`,
         `echo "GLIBC:$(ldd --version 2>&1 | head -n 1 || echo unknown)"`,
-        buildNodeDiscoverySnippet(nodeBin),
         scipCheckCmd,
       ];
       if (node.defaultSysroot) {
@@ -798,17 +774,12 @@ export class RemoteScipRunner extends EventEmitter {
         const line = out.split(/\r?\n/).find((l) => l.startsWith(prefix));
         return line ? line.slice(prefix.length).trim() : undefined;
       };
-      const rawNodeVer = pick("NODE:");
-      const nodeVer = rawNodeVer && /^v?\d+\.\d+/i.test(rawNodeVer) ? rawNodeVer : undefined;
-      const nodeResolvedPath = pick("NODE_PATH:");
       const scipStatus = pick("SCIP:");
       const sysStatus = pick("SYSROOT:");
       return {
         ok: true,
         os: pick("OS:"),
         glibc: pick("GLIBC:"),
-        nodeVersion: nodeVer,
-        nodeResolvedPath: nodeVer ? nodeResolvedPath : undefined,
         scipClangFound: scipStatus === "OK",
         scipClangPath: scipBin,
         sysrootFound: node.defaultSysroot ? sysStatus === "OK" : undefined,
@@ -825,25 +796,128 @@ export class RemoteScipRunner extends EventEmitter {
     }
   }
 
-  private async resolveRemoteNodeBin(
-    session: RemoteSshSession,
-    node: RemoteBuildNode
-  ): Promise<string> {
-    const configured = (node.nodePath || "node").trim() || "node";
-    const res = await session.exec(buildNodeDiscoverySnippet(configured));
-    const lines = res.stdout.split(/\r?\n/);
-    const pathLine = lines.find((l) => l.startsWith("NODE_PATH:"));
-    if (pathLine) {
-      const resolved = pathLine.slice("NODE_PATH:".length).trim();
-      if (resolved) return resolved;
+  private async detectRemoteQnxTarget(session: RemoteSshSession): Promise<string | undefined> {
+    try {
+      const res = await session.exec(`printf '%s' "\${QNX_TARGET:-}"`);
+      const val = res.stdout.trim();
+      return val && val.startsWith("/") ? val : undefined;
+    } catch {
+      return undefined;
     }
-    const verLine = lines.find((l) => l.startsWith("NODE:"));
-    if (verLine && verLine.includes("MISSING")) {
+  }
+
+  private async probeRemoteCompilerDriver(
+    session: RemoteSshSession,
+    compiler: string,
+    isCpp: boolean,
+    probeFlags: string[],
+    cwd: string
+  ): Promise<DriverProbeResult> {
+    const lang = isCpp ? "c++" : "c";
+    const flagPart = probeFlags.map(shellQuote).join(" ");
+    const cdPrefix = cwd ? `cd ${shellQuote(cwd)} 2>/dev/null || true; ` : "";
+    const incCmd = `${cdPrefix}${shellQuote(compiler)} ${flagPart} -E -x ${lang} -v /dev/null 2>&1 || true`;
+    const macCmd = `${cdPrefix}${shellQuote(compiler)} ${flagPart} -dM -E -x ${lang} /dev/null 2>/dev/null || true`;
+    let includes: string[] = [];
+    let macros: string[] = [];
+    try {
+      const incRes = await session.exec(incCmd);
+      includes = parseDriverIncludesOutput(incRes.stderr || incRes.stdout);
+    } catch {
+      // non-fatal
+    }
+    try {
+      const macRes = await session.exec(macCmd);
+      macros = parseDriverMacrosOutput(macRes.stdout);
+    } catch {
+      // non-fatal
+    }
+    return { includes, macros };
+  }
+
+  private async downloadAndConvertCompdb(
+    session: RemoteSshSession,
+    opts: {
+      remoteCompdbPath: string;
+      remoteCompdbOut: string;
+      projectRoot: string;
+      explicitTarget?: string;
+      explicitSysroot?: string;
+      remoteQnxTarget?: string;
+      onlyInProjectRoot?: boolean;
+      extraArgs?: string[];
+      sampleLimit?: number;
+      probeCache?: Map<string, DriverProbeResult>;
+      rawCompdbCache?: Map<string, RawCompdbEntry[]>;
+    },
+    logLine: (msg: string) => void
+  ): Promise<{ processedEntries: number; inputEntries: number; summaryLine: string }> {
+    let rawEntries = opts.rawCompdbCache?.get(opts.remoteCompdbPath);
+    if (!rawEntries) {
+      logLine(`正在通过 SFTP 拉取 compile_commands.json: ${opts.remoteCompdbPath}`);
+      let rawBuf: Buffer;
+      try {
+        rawBuf = await session.downloadBuffer(opts.remoteCompdbPath);
+      } catch (err) {
+        throw new Error(
+          `无法读取远端 compile_commands.json (${opts.remoteCompdbPath}): ${
+            err instanceof Error ? err.message : String(err)
+          }`
+        );
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawBuf.toString("utf8"));
+      } catch (err) {
+        throw new Error(
+          `compile_commands.json 解析失败 (${opts.remoteCompdbPath}): ${
+            err instanceof Error ? err.message : String(err)
+          }`
+        );
+      }
+      if (!Array.isArray(parsed)) {
+        throw new Error(`compile_commands.json 格式无效（应为 JSON 数组）: ${opts.remoteCompdbPath}`);
+      }
+      rawEntries = parsed as RawCompdbEntry[];
+      opts.rawCompdbCache?.set(opts.remoteCompdbPath, rawEntries);
+    }
+
+    const { converted, stats } = await convertCompileCommandsAsync(rawEntries, {
+      explicitTarget: opts.explicitTarget,
+      explicitSysroot: opts.explicitSysroot,
+      remoteQnxTarget: opts.remoteQnxTarget,
+      projectRoot: opts.projectRoot,
+      normalizePaths: true,
+      onlyInProjectRoot: opts.onlyInProjectRoot,
+      extraArgs: opts.extraArgs,
+      enableProbe: true,
+      probeCache: opts.probeCache,
+      probeDriver: (compiler, isCpp, pflags, cwd) =>
+        this.probeRemoteCompilerDriver(session, compiler, isCpp, pflags, cwd),
+      sampleLimit: opts.sampleLimit,
+    });
+
+    if (converted.length === 0) {
       throw new Error(
-        `远端编译机未找到可用的 Node.js（当前配置：${configured}），请在编译机设置中填写远端 Node 绝对路径`
+        `转换后无有效编译条目 (原始 ${stats.inputEntries} 条，已过滤 ${stats.filteredOutCount} 条)，请检查模块路径与 compile_commands.json`
       );
     }
-    return configured;
+
+    const summaryLine =
+      `处理条数: ${stats.processedEntries}/${stats.inputEntries} | ` +
+      `识别交叉编译平台: ${stats.detectedPlatform} (${stats.crossEntriesDetected} 条) | ` +
+      `路径归一化: ${stats.normalizedPathCount} 条 | 实测探测驱动: ${stats.probedDrivers}`;
+    logLine(`[本机 MCP 转换完成] ${summaryLine}`);
+
+    const outBuf = Buffer.from(JSON.stringify(converted, null, 2), "utf8");
+    await session.uploadBuffer(opts.remoteCompdbOut, outBuf);
+    logLine(`已回传 Clang 兼容 compdb (${(outBuf.length / 1024).toFixed(1)} KB) -> ${opts.remoteCompdbOut}`);
+
+    return {
+      processedEntries: stats.processedEntries,
+      inputEntries: stats.inputEntries,
+      summaryLine,
+    };
   }
 
   private async ensureRemoteScipBinary(
@@ -944,7 +1018,6 @@ export class RemoteScipRunner extends EventEmitter {
 
     let session: RemoteSshSession | undefined;
     const workDir = (node.workDir || "/tmp/code-mcp-scip").replace(/\/+$/, "");
-    const remoteScript = `${workDir}/qnx-scip-index.mjs`;
     const remoteCompdbOut = `${workDir}/${job.jobId}.clang.json`;
     const remoteScipOut = `${workDir}/${job.jobId}.scip`;
 
@@ -1008,19 +1081,13 @@ export class RemoteScipRunner extends EventEmitter {
         logLine("已勾选跳过构建：直接复用远端现有 compile_commands.json 重跑 SCIP");
       }
 
-      // 2. Upload latest qnx-scip-index.mjs via SFTP
+      // 2. Prepare remote workDir & rewrite compile_commands.json locally on MCP server (zero remote Node needed)
       job.state = "uploading_script";
-      job.percent = 30;
-      job.currentStep = `正在推送最新索引脚本至 ${remoteScript}`;
-      logLine(job.currentStep);
-
+      job.percent = 34;
+      job.currentStep = "本机 MCP 正在转换 compile_commands.json 并回传远端...";
       await session.exec(`mkdir -p ${shellQuote(workDir)}`);
-      const localScriptPath = resolveLocalQnxIndexerScript();
-      const scriptBuffer = fs.readFileSync(localScriptPath);
-      await session.uploadBuffer(remoteScript, scriptBuffer);
-      logLine(`已同步索引脚本 (${(scriptBuffer.length / 1024).toFixed(1)} KB)`);
 
-      // Best-effort detect remote Git HEAD SHA
+      // Best-effort detect remote Git HEAD SHA & QNX_TARGET
       let commitSha = "unknown";
       try {
         const shaRes = await session.exec(
@@ -1034,66 +1101,44 @@ export class RemoteScipRunner extends EventEmitter {
         // non-fatal
       }
       job.commitSha = commitSha;
-
-      // 3. Execute remote indexing command (convert compdb + run scip-clang)
-      job.state = "indexing";
-      job.percent = 35;
-      job.currentStep = `远端编译机正在转换 compile_commands.json 并执行 scip-clang (${binding.variant})...`;
       logLine(`目标仓库 ${binding.repoId}@${binding.branch} [${binding.variant}] HEAD=${commitSha}`);
 
-      const nodeBin = await this.resolveRemoteNodeBin(session, node);
-      const cmdArgs = [
-        shellQuote(nodeBin),
-        shellQuote(remoteScript),
-        "--compdb",
-        shellQuote(binding.remoteCompdbPath),
-        "--out-compdb",
-        shellQuote(remoteCompdbOut),
-        "--project-root",
-        shellQuote(binding.remoteProjectRoot),
-        "--scip-clang",
-        shellQuote(effectiveScipBin || "scip-clang"),
-        "--output",
-        shellQuote(remoteScipOut),
-        "--branch",
-        shellQuote(binding.branch),
-        "--variant",
-        shellQuote(binding.variant),
-      ];
-      const targetTriple = binding.targetTriple || node.defaultTarget;
-      if (targetTriple) {
-        cmdArgs.push("--target", shellQuote(targetTriple));
-      }
-      const sysroot = binding.sysroot || node.defaultSysroot;
-      if (sysroot) {
-        cmdArgs.push("--sysroot", shellQuote(sysroot));
-      }
-      if (binding.jobs && binding.jobs > 0) {
-        cmdArgs.push("--jobs", String(binding.jobs));
-      }
-      const sample = overrides.sample ?? binding.sample;
-      if (sample && sample > 0) {
-        cmdArgs.push("--sample", String(sample));
-      }
-      for (const extra of binding.extraArgs ?? []) {
-        cmdArgs.push("--extra-arg", shellQuote(extra));
-      }
+      const remoteQnxTarget = await this.detectRemoteQnxTarget(session);
+      const convResult = await this.downloadAndConvertCompdb(
+        session,
+        {
+          remoteCompdbPath: binding.remoteCompdbPath,
+          remoteCompdbOut,
+          projectRoot: binding.remoteProjectRoot,
+          explicitTarget: binding.targetTriple || node.defaultTarget,
+          explicitSysroot: binding.sysroot || node.defaultSysroot,
+          remoteQnxTarget,
+          extraArgs: binding.extraArgs,
+          sampleLimit: overrides.sample ?? binding.sample,
+        },
+        logLine
+      );
+      rawDiagLines.push(convResult.summaryLine);
 
-      const fullCmd = cmdArgs.join(" ");
+      // 3. Execute pure binary scip-clang directly on remote host (no Node.js required on build machine!)
+      job.state = "indexing";
+      job.percent = 55;
+      job.currentStep = `远端编译机正在运行 scip-clang 生成 ${binding.variant} 索引...`;
+
+      const scipArgs = [
+        shellQuote(effectiveScipBin || "scip-clang"),
+        shellQuote(`--compdb-path=${remoteCompdbOut}`),
+        shellQuote(`--index-output-path=${remoteScipOut}`),
+        "--log-level=info",
+      ];
+      if (binding.jobs && binding.jobs > 0) {
+        scipArgs.push(`--jobs=${binding.jobs}`);
+      }
+      const fullCmd = `cd ${shellQuote(binding.remoteProjectRoot)} && ${scipArgs.join(" ")}`;
       logLine(`执行命令: ${fullCmd}`);
 
       const execRes = await session.exec(fullCmd, (line, stream) => {
         if (rawDiagLines.length < 4000) rawDiagLines.push(line);
-        if (line.includes("[1/3]")) {
-          job.percent = 45;
-          job.currentStep = "阶段 1/3：转换 compile_commands.json 并探测交叉编译器...";
-        } else if (line.includes("[2/3]")) {
-          job.percent = 60;
-          job.currentStep = `阶段 2/3：正在执行 scip-clang 生成 ${binding.variant} 索引...`;
-        } else if (line.includes("[3/3]")) {
-          job.percent = 76;
-          job.currentStep = "阶段 3/3：远端索引文件已生成，准备回传...";
-        }
         logLine(stream === "stderr" ? `[stderr] ${line}` : line);
       });
 
@@ -1263,7 +1308,6 @@ export class RemoteScipRunner extends EventEmitter {
 
     let session: RemoteSshSession | undefined;
     const workDir = (node.workDir || "/tmp/code-mcp-scip").replace(/\/+$/, "");
-    const remoteScript = `${workDir}/qnx-scip-index.mjs`;
 
     try {
       // 1. Connect SSH once
@@ -1322,17 +1366,13 @@ export class RemoteScipRunner extends EventEmitter {
         logLine("已跳过全量构建：直接复用各子模块现有 compile_commands.json 跑 SCIP");
       }
 
-      // 4. Upload qnx-scip-index.mjs once
-      job.state = "uploading_script";
-      job.percent = 36;
-      job.currentStep = `正在推送索引脚本至 ${remoteScript}`;
+      // 4. Prepare workDir & shared caches (no remote Node.js needed!)
       await session.exec(`mkdir -p ${shellQuote(workDir)}`);
-      const scriptBuffer = fs.readFileSync(resolveLocalQnxIndexerScript());
-      await session.uploadBuffer(remoteScript, scriptBuffer);
-      logLine(`已同步索引脚本 (${(scriptBuffer.length / 1024).toFixed(1)} KB)`);
+      const remoteQnxTarget = await this.detectRemoteQnxTarget(session);
+      const driverProbeCache = new Map<string, DriverProbeResult>();
+      const rawCompdbCache = new Map<string, RawCompdbEntry[]>();
 
       // 5. Iterate each checked module with per-module fault isolation
-      const nodeBin = await this.resolveRemoteNodeBin(session, node);
       const totalMods = targetModules.length;
       let totalSymbols = 0;
       let totalOccurrences = 0;
@@ -1381,38 +1421,36 @@ export class RemoteScipRunner extends EventEmitter {
             // non-fatal
           }
 
-          const cmdArgs = [
-            shellQuote(nodeBin),
-            shellQuote(remoteScript),
-            "--compdb",
-            shellQuote(compdbPath),
-            "--out-compdb",
-            shellQuote(remoteCompdbOut),
-            "--project-root",
-            shellQuote(moduleRoot),
-            "--scip-clang",
-            shellQuote(effectiveScipBin),
-            "--output",
-            shellQuote(remoteScipOut),
-            "--branch",
-            shellQuote(mod.branch),
-            "--variant",
-            shellQuote(group.variant),
-          ];
-          if (usingSharedCompdb) {
-            cmdArgs.push("--only-in-project-root");
-          }
-          const targetTriple = group.targetTriple || node.defaultTarget;
-          if (targetTriple) cmdArgs.push("--target", shellQuote(targetTriple));
-          const sysroot = group.sysroot || node.defaultSysroot;
-          if (sysroot) cmdArgs.push("--sysroot", shellQuote(sysroot));
-          if (group.jobs && group.jobs > 0) cmdArgs.push("--jobs", String(group.jobs));
-          if (overrides.sample && overrides.sample > 0) cmdArgs.push("--sample", String(overrides.sample));
-          for (const extra of [...(group.extraArgs ?? []), ...(mod.extraArgs ?? [])]) {
-            cmdArgs.push("--extra-arg", shellQuote(extra));
-          }
+          const conv = await this.downloadAndConvertCompdb(
+            session,
+            {
+              remoteCompdbPath: compdbPath,
+              remoteCompdbOut,
+              projectRoot: moduleRoot,
+              explicitTarget: group.targetTriple || node.defaultTarget,
+              explicitSysroot: group.sysroot || node.defaultSysroot,
+              remoteQnxTarget,
+              onlyInProjectRoot: usingSharedCompdb,
+              extraArgs: [...(group.extraArgs ?? []), ...(mod.extraArgs ?? [])],
+              sampleLimit: overrides.sample,
+              probeCache: driverProbeCache,
+              rawCompdbCache,
+            },
+            (msg) => logLine(`[${mod.repoId}] ${msg}`)
+          );
+          modDiagLines.push(conv.summaryLine);
+          allDiagLines.push(conv.summaryLine);
 
-          const execRes = await session.exec(cmdArgs.join(" "), (line, stream) => {
+          const scipArgs = [
+            shellQuote(effectiveScipBin || "scip-clang"),
+            shellQuote(`--compdb-path=${remoteCompdbOut}`),
+            shellQuote(`--index-output-path=${remoteScipOut}`),
+            "--log-level=info",
+          ];
+          if (group.jobs && group.jobs > 0) scipArgs.push(`--jobs=${group.jobs}`);
+          const scipCmd = `cd ${shellQuote(moduleRoot)} && ${scipArgs.join(" ")}`;
+
+          const execRes = await session.exec(scipCmd, (line, stream) => {
             if (modDiagLines.length < 2000) modDiagLines.push(line);
             if (allDiagLines.length < 4000) allDiagLines.push(line);
             logLine(`[${mod.repoId}]${stream === "stderr" ? " [stderr]" : ""} ${line}`);

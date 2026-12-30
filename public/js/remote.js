@@ -116,9 +116,6 @@ function renderRemoteNodesList() {
         probeHtml = '<div class="probe-strip info">正在 SSH 探测编译机环境（OS / glibc / Node / scip-clang）...</div>';
       } else if (probe.ok) {
         const issues = [];
-        if (!probe.nodeVersion) {
-          issues.push('未找到 Node（请确认远端 Node 路径或安装 Node.js）');
-        }
         if (probe.scipClangPath && !probe.scipClangFound) {
           issues.push('指定的 scip-clang 路径不可用：' + probe.scipClangPath);
         }
@@ -409,7 +406,6 @@ function openRemoteNodeModal(nodeId = null) {
   document.getElementById('rnSecret').value = '';
   document.getElementById('rnPassphrase').value = '';
   document.getElementById('rnScipClangPath').value = node ? (node.scipClangPath || '') : '';
-  document.getElementById('rnNodePath').value = node ? (node.nodePath || 'node') : 'node';
   document.getElementById('rnWorkDir').value = node ? (node.workDir || '/tmp/code-mcp-scip') : '/tmp/code-mcp-scip';
   syncNodeAuthFields();
   document.getElementById('remoteNodeModal').classList.add('open');
@@ -436,7 +432,6 @@ async function submitRemoteNodeForm() {
     secret: isPassword ? (document.getElementById('rnSecret').value || undefined) : undefined,
     passphrase: isPassword ? undefined : (document.getElementById('rnPassphrase').value || undefined),
     scipClangPath: document.getElementById('rnScipClangPath').value.trim(),
-    nodePath: document.getElementById('rnNodePath').value.trim() || 'node',
     workDir: document.getElementById('rnWorkDir').value.trim() || '/tmp/code-mcp-scip'
   };
   try {
