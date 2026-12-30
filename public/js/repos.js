@@ -133,8 +133,7 @@ function renderRepos() {
         '<div class="actions-group">' +
           (hasGraph ? '<button type="button" class="btn-xs accent" data-action="graph" data-repo-id="' + esc(r.id) + '">知识图谱</button>' : (!isAdmin() ? '<span style="font-size:11px;color:var(--text-muted);">只读</span>' : '')) +
           (isAdmin()
-            ? ('<button type="button" class="btn-xs" data-action="refresh" data-repo-id="' + esc(r.id) + '">刷新</button>' +
-               (job && job.logs && job.logs.length > 0 ? '<button type="button" class="btn-xs subtle" data-action="logs" data-repo-id="' + esc(r.id) + '">日志</button>' : '') +
+            ? ((job && job.logs && job.logs.length > 0 ? '<button type="button" class="btn-xs subtle" data-action="logs" data-repo-id="' + esc(r.id) + '">日志</button>' : '') +
                '<button type="button" class="btn-xs subtle" data-action="edit" data-repo-id="' + esc(r.id) + '">编辑</button>' +
                '<button type="button" class="btn-xs danger" data-action="delete" data-repo-id="' + esc(r.id) + '">删除</button>')
             : '') +

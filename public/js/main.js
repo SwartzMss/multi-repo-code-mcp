@@ -1,6 +1,5 @@
 /* ==================== EVENT BINDINGS ==================== */
 document.getElementById('btnAddRepo').addEventListener('click', () => openRepoModal());
-document.getElementById('btnRefreshAll').addEventListener('click', () => triggerRefreshAll(false));
 document.getElementById('btnCloseRepoModal').addEventListener('click', closeRepoModal);
 document.getElementById('btnCancelRepoModal').addEventListener('click', closeRepoModal);
 document.getElementById('btnSubmitRepo').addEventListener('click', submitRepoForm);
@@ -272,7 +271,6 @@ document.getElementById('reposTbody').addEventListener('click', (ev) => {
   if (!repoId) return;
   if (action === 'toggle') toggleExpand(repoId);
   else if (action === 'graph') openGraphFor(repoId, btn.dataset.branch || '');
-  else if (action === 'refresh') triggerRefresh(repoId, false);
   else if (action === 'logs') showRepoLogs(repoId);
   else if (action === 'edit') openRepoModal(repoId);
   else if (action === 'delete') openDeleteConfirm(repoId);
@@ -290,7 +288,7 @@ document.querySelectorAll('.seg-btn[data-l1-mode]').forEach(btn => {
   });
 });
 document.getElementById('btnSaveL1Policy').addEventListener('click', saveL1Policy);
-document.getElementById('btnSettingsSyncAllNow').addEventListener('click', triggerRefreshAll);
+document.getElementById('btnSettingsSyncAllNow').addEventListener('click', () => triggerRefreshAll(false));
 document.getElementById('btnGoRemoteFromSettings').addEventListener('click', () => switchView('remote'));
 document.getElementById('cfgScipAutoRefreshLocal').addEventListener('change', (ev) => {
   toggleScipAutoLinkage(ev.target.checked);
