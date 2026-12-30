@@ -164,10 +164,6 @@ document.getElementById('btnAddFullBuild').addEventListener('click', () => openF
 document.getElementById('btnCloseFullBuildModal').addEventListener('click', closeFullBuildModal);
 document.getElementById('btnCancelFullBuildModal').addEventListener('click', closeFullBuildModal);
 document.getElementById('btnSubmitFullBuild').addEventListener('click', submitFullBuildForm);
-document.getElementById('fbNodeId').addEventListener('change', (ev) => {
-  const node = (remoteState.nodes || []).find(n => n.id === ev.target.value);
-  if (node && node.platform) document.getElementById('fbVariant').value = node.platform;
-});
 document.getElementById('fbModulesList').addEventListener('change', (ev) => {
   const cb = ev.target.closest('.fb-mod-cb');
   if (!cb) return;
@@ -203,10 +199,6 @@ document.getElementById('btnDiagOpenBinding').addEventListener('click', () => {
 document.getElementById('sbRepoId').addEventListener('change', (ev) => {
   const repo = (state.repos || []).find(r => r.id === ev.target.value);
   if (repo && repo.defaultBranch) document.getElementById('sbBranch').value = repo.defaultBranch;
-});
-document.getElementById('sbNodeId').addEventListener('change', (ev) => {
-  const node = (remoteState.nodes || []).find(n => n.id === ev.target.value);
-  if (node && node.platform) document.getElementById('sbVariant').value = node.platform;
 });
 
 document.getElementById('view-remote').addEventListener('click', (ev) => {

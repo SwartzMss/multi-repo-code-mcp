@@ -744,13 +744,9 @@
       </div>
       <div id="remoteNodeFormError" class="form-error hidden"></div>
       <div class="form-grid">
-        <div class="field">
+        <div class="field full">
           <label for="rnName">编译机名称 *</label>
           <input id="rnName" class="input mono" placeholder="如 qnx-build-01" />
-        </div>
-        <div class="field">
-          <label for="rnPlatform">默认平台标签 *</label>
-          <input id="rnPlatform" class="input mono" value="qnx" placeholder="qnx / android / tbox / linux" />
         </div>
         <div class="field">
           <label for="rnHost">SSH 主机 IP / 域名 *</label>
@@ -795,18 +791,6 @@
           <label for="rnWorkDir">远端临时工作目录</label>
           <input id="rnWorkDir" class="input mono" value="/tmp/code-mcp-scip" />
         </div>
-        <div class="field">
-          <label for="rnDefaultTarget">可选：默认 Target Triple</label>
-          <input id="rnDefaultTarget" class="input mono" placeholder="如 aarch64-unknown-nto-8.0.0（留空自动推断）" />
-        </div>
-        <div class="field">
-          <label for="rnDefaultSysroot">可选：默认 QNX_TARGET / Sysroot</label>
-          <input id="rnDefaultSysroot" class="input mono" placeholder="如 /opt/qnx800/target/qnx" />
-        </div>
-        <div class="field full">
-          <label for="rnEnvSetupCmd">可选：公共环境初始化命令（该机器执行构建命令前自动前置执行）</label>
-          <input id="rnEnvSetupCmd" class="input mono" placeholder="如 source /opt/qnx800/qnxsdp-env.sh" />
-        </div>
       </div>
       <div class="modal-foot">
         <button type="button" class="btn" id="btnCancelRemoteNodeModal">取消</button>
@@ -850,11 +834,11 @@
         </div>
         <div class="field">
           <label for="sbTarget">可选：覆盖 Target Triple</label>
-          <input id="sbTarget" class="input mono" placeholder="留空自动推断或用编译机默认" />
+          <input id="sbTarget" class="input mono" placeholder="留空自动推断" />
         </div>
         <div class="field">
           <label for="sbSysroot">可选：覆盖 Sysroot</label>
-          <input id="sbSysroot" class="input mono" placeholder="留空自动探测或用编译机默认" />
+          <input id="sbSysroot" class="input mono" placeholder="留空自动探测" />
         </div>
         <div class="field">
           <label for="sbJobs">可选：并发线程数 (--jobs)</label>
@@ -933,11 +917,11 @@
         </div>
         <div class="field">
           <label for="fbTarget">可选：覆盖 Target Triple</label>
-          <input id="fbTarget" class="input mono" placeholder="留空自动推断或用编译机默认" />
+          <input id="fbTarget" class="input mono" placeholder="留空自动推断" />
         </div>
         <div class="field">
           <label for="fbSysroot">可选：覆盖 Sysroot</label>
-          <input id="fbSysroot" class="input mono" placeholder="留空自动探测或用编译机默认" />
+          <input id="fbSysroot" class="input mono" placeholder="留空自动探测" />
         </div>
         <div class="field full">
           <label for="fbExtraArgs">可选：全局额外 Clang 参数（逗号分隔）</label>

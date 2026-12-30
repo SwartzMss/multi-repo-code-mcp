@@ -138,7 +138,6 @@ function renderRemoteNodesList() {
       '<div class="remote-node-head">' +
         '<div style="display:flex;align-items:center;gap:7px;min-width:0;flex-wrap:wrap;">' +
           '<span class="remote-node-name">' + esc(n.name) + '</span>' +
-          '<span class="scip-chip-xs">' + esc(n.platform) + '</span>' +
           '<span class="meta-chip">' + (n.authType === 'password' ? 'SSH 密码' : 'SSH 密钥') + '</span>' +
         '</div>' +
         '<div class="actions-group">' +
@@ -151,9 +150,6 @@ function renderRemoteNodesList() {
       '<div class="remote-node-meta mono">' +
         '<div>SSH：<b>' + esc(n.username + '@' + n.host + ':' + n.port) + '</b> · 已绑 ' + bindCount + ' 个任务</div>' +
         '<div>scip-clang：' + (n.scipClangPath ? esc(n.scipClangPath) : '<span style="color:var(--primary);">自动分发（首次执行自动安装内置 glibc 2.31 兼容包）</span>') + '</div>' +
-        (n.envSetupCmd ? ('<div>环境初始化：' + esc(n.envSetupCmd) + '</div>') : '') +
-        (n.defaultTarget ? ('<div>默认 Target：' + esc(n.defaultTarget) + '</div>') : '') +
-        (n.defaultSysroot ? ('<div>默认 Sysroot：' + esc(n.defaultSysroot) + '</div>') : '') +
       '</div>' +
       probeHtml +
     '</div>';
@@ -385,7 +381,6 @@ function openRemoteNodeModal(nodeId = null) {
 
   document.getElementById('remoteNodeModalTitle').textContent = node ? ('编辑远端编译机 · ' + node.name) : '新增远端 Linux 编译机';
   document.getElementById('rnName').value = node ? node.name : '';
-  document.getElementById('rnPlatform').value = node ? node.platform : 'qnx';
   document.getElementById('rnHost').value = node ? node.host : '';
   document.getElementById('rnPort').value = node ? String(node.port || 22) : '22';
   document.getElementById('rnUsername').value = node ? node.username : '';
@@ -396,9 +391,6 @@ function openRemoteNodeModal(nodeId = null) {
   document.getElementById('rnScipClangPath').value = node ? (node.scipClangPath || '') : '';
   document.getElementById('rnNodePath').value = node ? (node.nodePath || 'node') : 'node';
   document.getElementById('rnWorkDir').value = node ? (node.workDir || '/tmp/code-mcp-scip') : '/tmp/code-mcp-scip';
-  document.getElementById('rnDefaultTarget').value = node ? (node.defaultTarget || '') : '';
-  document.getElementById('rnDefaultSysroot').value = node ? (node.defaultSysroot || '') : '';
-  document.getElementById('rnEnvSetupCmd').value = node ? (node.envSetupCmd || '') : '';
   syncNodeAuthFields();
   document.getElementById('remoteNodeModal').classList.add('open');
 }
@@ -416,7 +408,6 @@ async function submitRemoteNodeForm() {
   const payload = {
     id: remoteState.editingNodeId || undefined,
     name: document.getElementById('rnName').value.trim(),
-    platform: document.getElementById('rnPlatform').value.trim() || 'qnx',
     host: document.getElementById('rnHost').value.trim(),
     port: Number(document.getElementById('rnPort').value) || 22,
     username: document.getElementById('rnUsername').value.trim(),
@@ -426,10 +417,7 @@ async function submitRemoteNodeForm() {
     passphrase: isPassword ? undefined : (document.getElementById('rnPassphrase').value || undefined),
     scipClangPath: document.getElementById('rnScipClangPath').value.trim(),
     nodePath: document.getElementById('rnNodePath').value.trim() || 'node',
-    workDir: document.getElementById('rnWorkDir').value.trim() || '/tmp/code-mcp-scip',
-    defaultTarget: document.getElementById('rnDefaultTarget').value.trim() || undefined,
-    defaultSysroot: document.getElementById('rnDefaultSysroot').value.trim() || undefined,
-    envSetupCmd: document.getElementById('rnEnvSetupCmd').value.trim() || undefined
+    workDir: document.getElementById('rnWorkDir').value.trim() || '/tmp/code-mcp-scip'
   };
   try {
     await api('/admin/api/remote-nodes', { method: 'POST', body: JSON.stringify(payload) });
@@ -460,7 +448,7 @@ function openScipBindingModal(bindingId = null) {
 
   const nodeSel = document.getElementById('sbNodeId');
   nodeSel.innerHTML = nodes.length
-    ? nodes.map(n => '<option value="' + esc(n.id) + '">' + esc(n.name + ' (' + n.platform + ' · ' + n.host + ')') + '</option>').join('')
+    ? nodes.map(n => '<option value="' + esc(n.id) + '">' + esc(n.name + ' (' + n.host + ')') + '</option>').join('')
     : '<option value="">请先新增远端编译机</option>';
 
   document.getElementById('scipBindingModalTitle').textContent = binding ? '编辑 SCIP 远程构建任务' : '绑定仓库 SCIP 远程构建任务';
@@ -480,9 +468,8 @@ function openScipBindingModal(bindingId = null) {
     document.getElementById('sbBuildCmd').value = binding.remoteBuildCommand || '';
   } else {
     const firstRepo = repos[0];
-    const firstNode = nodes[0];
     document.getElementById('sbBranch').value = firstRepo?.defaultBranch || 'main';
-    document.getElementById('sbVariant').value = firstNode?.platform || 'qnx';
+    document.getElementById('sbVariant').value = 'qnx';
     document.getElementById('sbProjectRoot').value = '';
     document.getElementById('sbCompdbPath').value = '';
     document.getElementById('sbTarget').value = '';
@@ -636,7 +623,7 @@ function openFullBuildModal(groupId = null) {
   const nodes = remoteState.nodes || [];
   const nodeSel = document.getElementById('fbNodeId');
   nodeSel.innerHTML = nodes.length
-    ? nodes.map(n => '<option value="' + esc(n.id) + '">' + esc(n.name + ' (' + n.platform + ' · ' + n.host + ')') + '</option>').join('')
+    ? nodes.map(n => '<option value="' + esc(n.id) + '">' + esc(n.name + ' (' + n.host + ')') + '</option>').join('')
     : '<option value="">请先新增远端编译机</option>';
 
   document.getElementById('fullBuildModalTitle').textContent = group ? ('编辑全量源码构建组 · ' + group.name) : '新建全量源码构建组';
@@ -655,9 +642,8 @@ function openFullBuildModal(groupId = null) {
     document.getElementById('fbExtraArgs').value = (group.extraArgs || []).join(', ');
     renderFullBuildModulesPicker(group.modules);
   } else {
-    const firstNode = nodes[0];
     document.getElementById('fbName').value = '';
-    document.getElementById('fbVariant').value = firstNode?.platform || 'qnx';
+    document.getElementById('fbVariant').value = 'qnx';
     document.getElementById('fbScheduleTime').value = '';
     document.getElementById('fbWorkspaceRoot').value = '';
     document.getElementById('fbSyncCmd').value = '';
