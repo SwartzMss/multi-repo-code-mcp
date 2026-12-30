@@ -42,7 +42,7 @@ export class RepoRegistry {
     }
   }
 
-  /** Invalidates cached HEAD SHA & branch snapshots (called after refresh jobs or webhooks). */
+  /** Invalidates cached HEAD SHA & branch snapshots (called after refresh jobs). */
   invalidateCache(repoId?: string): void {
     if (repoId) {
       this.gitCache.delete(repoId);

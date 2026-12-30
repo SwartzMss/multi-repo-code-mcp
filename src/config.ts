@@ -28,7 +28,6 @@ export interface AppConfig {
   githubApiUrl: string;
   githubDeployToken?: string;
   staticTokensPath?: string;
-  webhookSecret?: string;
   adminToken?: string;
   adminUsername: string;
   adminPassword?: string;
@@ -128,7 +127,6 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     staticTokensPath: env.STATIC_TOKENS_PATH?.trim()
       ? path.resolve(env.STATIC_TOKENS_PATH.trim())
       : undefined,
-    webhookSecret: env.WEBHOOK_SECRET?.trim() || undefined,
     adminToken,
     adminUsername,
     adminPassword,

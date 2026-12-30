@@ -65,7 +65,7 @@ export type RefreshJobState =
 export interface RefreshJobProgress {
   jobId: string;
   repoId: string;
-  trigger: "manual" | "scheduled" | "webhook" | "onboard";
+  trigger: "manual" | "scheduled" | "onboard";
   force: boolean;
   state: RefreshJobState;
   currentStep: string;

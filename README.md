@@ -171,7 +171,6 @@ sudo systemctl enable --now multi-repo-code-mcp
 | `/admin/api/scheduler` | `PUT` | 在线热更新定时刷新周期（`intervalMinutes`） |
 | `/admin/scip/upload` | `POST` | 接收 CI 上传的多分支 `.scip` 索引（`?repo=<id>&branch=<branch>&sha=<sha>`，`X-Admin-Token`） |
 | `/admin/reload` | `POST` | 从磁盘热重载 `config/repos.json` 并清空权限与内容缓存 |
-| `/webhooks/git` | `POST` | 接收 GitLab/GitHub Webhook，失效权限与元数据缓存并触发对应仓库刷新 |
 | `/healthz` | `GET` | 健康检查（仓库/分支/SCIP/任务数、Singleflight 合并数、LRU 缓存统计） |
 | `/metrics` | `GET` | Prometheus 指标暴露（含 `code_mcp_auth_singleflight_coalesced_total`、`code_mcp_lru_cache_*`） |
 | `/.well-known/oauth-protected-resource` | `GET` | RFC 9728 OAuth 2.1 受保护资源元数据 |

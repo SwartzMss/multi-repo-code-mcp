@@ -1,4 +1,3 @@
-import crypto from "node:crypto";
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import express, { type Express, type Request, type Response } from "express";
@@ -36,7 +35,7 @@ import type { RemoteScipRunner } from "../remote/remoteScipRunner.js";
 import { resolveGitLabRepoOrigin } from "../providers/gitlabProvider.js";
 import type { SearchService } from "../search/searchService.js";
 import { writeReposConfigAtomic } from "../sync/discover.js";
-import { detectRemoteBranches, syncAllRepositories, syncRepository } from "../sync/gitSync.js";
+import { detectRemoteBranches } from "../sync/gitSync.js";
 import type { RefreshManager } from "../sync/refreshManager.js";
 import type { RefreshJobProgress, RemoteScipJob, RepoConfig } from "../types.js";
 import { renderAdminUiHtml, resolvePortalPublicDir } from "./adminUi.js";
@@ -147,23 +146,6 @@ function extractBearerToken(req: Request): string | undefined {
     return privateToken.trim();
   }
   return undefined;
-}
-
-function timingSafeMatch(a: string, b: string): boolean {
-  const bufA = Buffer.from(a);
-  const bufB = Buffer.from(b);
-  if (bufA.length !== bufB.length) return false;
-  return crypto.timingSafeEqual(bufA, bufB);
-}
-
-function verifyWebhookSecret(req: Request, expected?: string): boolean {
-  if (!expected) return false;
-  const provided =
-    (req.headers["x-webhook-secret"] as string | undefined) ??
-    (req.headers["x-gitlab-token"] as string | undefined) ??
-    (req.headers["x-admin-token"] as string | undefined);
-  if (!provided) return false;
-  return timingSafeMatch(provided, expected);
 }
 
 function extractGitHost(remoteUrl: string): string {
@@ -1496,69 +1478,6 @@ export function createApp(deps: AppDependencies): Express {
       bearer_methods_supported: ["header"],
       scopes_supported: ["read_api", "code:read"],
     });
-  });
-
-  // GitLab / GitHub webhook: requires WEBHOOK_SECRET (when set) or Admin session; never open to anonymous callers
-  app.post("/webhooks/git", async (req: Request, res: Response) => {
-    const hasValidWebhookSecret = verifyWebhookSecret(req, deps.config.webhookSecret);
-    const isAdminSession = resolveWebSession(req, deps.config).role === "admin";
-    if (!hasValidWebhookSecret && !isAdminSession) {
-      if (!deps.config.webhookSecret) {
-        res.status(403).json({
-          error: "Webhook 未配置 WEBHOOK_SECRET，已拒绝匿名触发（请在 .env 配置 WEBHOOK_SECRET 或以管理员身份调用）",
-        });
-      } else {
-        res.status(401).json({ error: "Invalid webhook secret" });
-      }
-      return;
-    }
-
-    deps.authService.invalidateCache();
-    deps.registry.invalidateCache();
-
-    const body = req.body as {
-      project?: { path_with_namespace?: string };
-      repository?: { full_name?: string };
-      repoId?: string;
-      syncAll?: boolean;
-    };
-
-    const targetPath = (
-      body?.repoId ??
-      body?.project?.path_with_namespace ??
-      body?.repository?.full_name
-    )?.toLowerCase();
-
-    if (body?.syncAll) {
-      if (deps.refreshManager) {
-        void deps.refreshManager.refreshAll({ trigger: "webhook" });
-      } else {
-        void syncAllRepositories(deps.registry, deps.config);
-      }
-      res.json({ ok: true, cacheInvalidated: true, syncing: "all" });
-      return;
-    }
-
-    if (targetPath) {
-      const matched = deps.registry
-        .getAllConfigs()
-        .find(
-          (r) =>
-            r.id.toLowerCase() === targetPath ||
-            (r.providerPath ?? "").toLowerCase() === targetPath
-        );
-      if (matched) {
-        if (deps.refreshManager) {
-          void deps.refreshManager.refreshRepo(matched.id, { trigger: "webhook" });
-        } else {
-          void syncRepository(matched, deps.registry, deps.config);
-        }
-        res.json({ ok: true, cacheInvalidated: true, syncing: matched.id });
-        return;
-      }
-    }
-
-    res.json({ ok: true, cacheInvalidated: true });
   });
 
   // Stateless Streamable HTTP MCP Endpoint

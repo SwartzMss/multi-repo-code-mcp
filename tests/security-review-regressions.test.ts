@@ -432,14 +432,6 @@ describe("Code review security & edge-case regressions", () => {
       expect(jsRes.status).toBe(200);
       expect(jsRes.headers.get("content-type")).toContain("javascript");
 
-      // 1b. Webhook rejects anonymous calls when WEBHOOK_SECRET is empty (prevents DoS syncAll triggers)
-      const anonWebhookRes = await fetch(`${baseUrl}/webhooks/git`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ syncAll: true }),
-      });
-      expect(anonWebhookRes.status).toBe(403);
-
       // 2. Guest can read overview, but receives role=guest and empty audit logs (redacted)
       const guestOverviewRes = await fetch(`${baseUrl}/admin/api/overview`);
       expect(guestOverviewRes.status).toBe(200);
