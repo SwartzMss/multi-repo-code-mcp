@@ -175,11 +175,24 @@ describe("Code review security & edge-case regressions", () => {
           { status: 200, headers: { "content-type": "application/json" } }
         );
       }
-      if (url.includes("/api/v4/projects")) {
+      if (url.includes("/api/v4/projects?membership=true")) {
         return new Response(JSON.stringify([]), {
           status: 200,
           headers: { "content-type": "application/json" },
         });
+      }
+      if (url.includes("/api/v4/projects/platform%2Finternal-lib")) {
+        // Even if an upstream proxy returns internal metadata, external user is strictly blocked
+        return new Response(
+          JSON.stringify({ id: 101, path_with_namespace: "platform/internal-lib", visibility: "internal" }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      if (url.includes("/api/v4/projects/platform%2Fpublic-sdk")) {
+        return new Response(
+          JSON.stringify({ id: 102, path_with_namespace: "platform/public-sdk", visibility: "public" }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
       }
       return new Response("not found", { status: 404 });
     };

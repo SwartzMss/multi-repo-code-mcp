@@ -473,16 +473,17 @@
       <section id="view-connect" class="view-pane hidden">
         <div class="connect-hero">
           <div>
-            <div style="font-size:14px;font-weight:700;color:var(--text);">统一 MCP 接入端点（Streamable HTTP）</div>
+            <div style="font-size:14px;font-weight:700;color:var(--text);">统一 MCP 接入端点（直接复用 GitLab 个人令牌）</div>
             <div class="connect-endpoint-row">
               <span id="mcpEndpointUrl" class="endpoint-pill">http://127.0.0.1:8071/mcp</span>
               <button type="button" class="btn-xs accent" id="btnCopyEndpoint">复制地址</button>
+              <a id="gitlabPatLink" class="btn-xs subtle" href="#" target="_blank" rel="noopener noreferrer">前往 GitLab 生成 PAT</a>
             </div>
           </div>
           <div class="connect-meta-pills">
             <span class="connect-meta-pill">协议：MCP Streamable HTTP</span>
-            <span id="connectAuthProvidersPill" class="connect-meta-pill">鉴权：GitLab / GitHub PAT</span>
-            <span class="connect-meta-pill">权限隔离：按本人仓库 ACL 实时过滤</span>
+            <span id="connectAuthProvidersPill" class="connect-meta-pill">鉴权：直连 GitLab PAT（read_api）</span>
+            <span class="connect-meta-pill">单端点按人隔离：仅有权仓库可见</span>
           </div>
         </div>
 
@@ -492,13 +493,13 @@
             <div class="panel-head">
               <div>
                 <h2 class="panel-title">通用 MCP 配置</h2>
-                <div class="panel-caption">复制到任意支持 Streamable HTTP 的 IDE 或 Agent 客户端即可接入</div>
+                <div class="panel-caption">无需本平台额外发 Token，直接在 Authorization 头中填入你本人的 GitLab PAT（glpat-xxx）</div>
               </div>
               <span class="meta-chip">JSON · 通用标准</span>
             </div>
             <div class="panel-body">
               <div class="token-test-row">
-                <input id="snippetTokenInput" class="input mono" type="password" placeholder="可选：临时填入您的个人 Token 自动生成可直接粘贴的配置（仅在浏览器本地拼接，不会保存）" />
+                <input id="snippetTokenInput" class="input mono" type="password" placeholder="可选：填入你的 GitLab PAT（仅在浏览器本地拼接配置，不上传不保存）" />
                 <button type="button" class="btn-xs subtle" id="btnToggleSnippetToken">显示</button>
               </div>
               <div class="code-box-wrap">
@@ -513,22 +514,22 @@
           <div class="panel">
             <div class="panel-head">
               <div>
-                <h2 class="panel-title">在线检测我的 Token 权限</h2>
-                <div class="panel-caption">实时走服务端 ACL 校验身份与可见仓库（不落盘、不记录明文）</div>
+                <h2 class="panel-title">在线检测我的 GitLab 仓库权限</h2>
+                <div class="panel-caption">实时用你的 GitLab Token 向 GitLab 核验哪些仓库对当前 MCP 可见（不落盘、不记录明文）</div>
               </div>
             </div>
             <div class="panel-body">
               <div class="token-test-row">
-                <input id="tokenTestInput" class="input mono" type="password" placeholder="粘贴 GitLab PAT / GitHub PAT / 静态 Token..." />
+                <input id="tokenTestInput" class="input mono" type="password" placeholder="粘贴你的 GitLab PAT（glpat-xxx，勾选 read_api 权限）..." />
                 <button type="button" class="btn-xs subtle" id="btnToggleTestToken">显示</button>
                 <button type="button" class="btn btn-primary" id="btnRunTokenTest">检测权限</button>
               </div>
               <div id="tokenTestResult" class="token-result-card">
-                <div style="font-size:12.5px;font-weight:600;color:var(--text);">权限隔离机制说明</div>
+                <div style="font-size:12.5px;font-weight:600;color:var(--text);">单 MCP 多仓库按人隔离机制</div>
                 <div style="font-size:12px;color:var(--text-secondary);line-height:19px;">
-                  1. 研发在 IDE 配置中传入个人访问令牌（例如 GitLab PAT，仅需勾选 <code>read_api</code> 权限）；<br/>
-                  2. 每次调用 MCP 工具时，服务端实时核验您对目标仓库的只读权限（5 分钟缓存 + 并发合并）；<br/>
-                  3. 无权访问的私有仓库在搜索、文件读取、调用图谱和跨库 SCIP 引用中均彻底不可见。
+                  1. <b>无需平台单独建账号/发 Token</b>：直接用你在 GitLab 生成的 Personal Access Token（只需勾选只读 <code>read_api</code>），配置里的 <code>Bearer</code> 只是 HTTP 标准头格式；<br/>
+                  2. <b>与 GitLab 仓库权限 1:1 实时对齐</b>：全公司仓库都挂在同一个 <code>/mcp</code> 下，但服务端每次都会用你的 Token 向 GitLab 核验成员/组/Internal 权限（5 分钟缓存 + 并发合并）；<br/>
+                  3. <b>仅有权仓库可见</b>：若你只拥有 50 个库中的 3 个库权限，AI 只能检索和读取这 3 个库，其余 47 个库在搜索、读文件、调用链与跨库符号中彻底不可见。
                 </div>
               </div>
             </div>

@@ -88,11 +88,14 @@ describe("Zoekt permission pushdown & fs guards", () => {
 describe("GitLab and GitHub auth providers", () => {
   const repos: RepoConfig[] = [
     { id: "trade/order-service", provider: "gitlab", providerPath: "trade/order-service", visibility: "private" },
-    { id: "platform/internal-lib", provider: "gitlab", providerPath: "platform/internal-lib", visibility: "internal" },
+    // Manually onboarded repos default to visibility="private" even when GitLab is actually "internal"
+    { id: "platform/internal-lib", provider: "gitlab", providerPath: "platform/internal-lib", visibility: "private" },
+    // Stale visibility="public" in repos.json must NOT bypass real-time GitLab 404 when repo is now private
+    { id: "secret/core-algo", provider: "gitlab", providerPath: "secret/core-algo", visibility: "public" },
     { id: "org/shared-proto", provider: "github", providerPath: "org/shared-proto", visibility: "private" },
   ];
 
-  it("resolves GitLab user and filters private repos by membership", async () => {
+  it("resolves GitLab user with exact per-repo ACL (membership + direct probe; ignores stale visibility)", async () => {
     const mockFetch: typeof fetch = async (input) => {
       const url = String(input);
       if (url.endsWith("/api/v4/user")) {
@@ -101,11 +104,20 @@ describe("GitLab and GitHub auth providers", () => {
           headers: { "content-type": "application/json" },
         });
       }
-      if (url.includes("/api/v4/projects")) {
+      if (url.includes("/api/v4/projects?membership=true")) {
         return new Response(
           JSON.stringify([{ id: 1, path_with_namespace: "trade/order-service" }]),
           { status: 200, headers: { "content-type": "application/json" } }
         );
+      }
+      if (url.includes("/api/v4/projects/platform%2Finternal-lib")) {
+        return new Response(
+          JSON.stringify({ id: 2, path_with_namespace: "platform/internal-lib", visibility: "internal" }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      if (url.includes("/api/v4/projects/secret%2Fcore-algo")) {
+        return new Response(JSON.stringify({ message: "404 Project Not Found" }), { status: 404 });
       }
       return new Response("not found", { status: 404 });
     };
@@ -117,6 +129,38 @@ describe("GitLab and GitHub auth providers", () => {
       "platform/internal-lib",
       "trade/order-service",
     ]);
+  });
+
+  it("auto-authenticates against self-hosted GitLab repo origin without calling default gitlab.com", async () => {
+    const calledUrls: string[] = [];
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      calledUrls.push(url);
+      if (url === "http://localhost:8929/api/v4/user") {
+        return new Response(JSON.stringify({ id: 7, username: "dev_local", state: "active" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.startsWith("http://localhost:8929/api/v4/projects?membership=true")) {
+        return new Response(JSON.stringify([{ id: 10, path_with_namespace: "root/allowed-app" }]), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    const selfHostedRepos: RepoConfig[] = [
+      { id: "root/allowed-app", provider: "gitlab", remoteUrl: "http://localhost:8929/root/allowed-app" },
+      { id: "root/secret-app", provider: "gitlab", remoteUrl: "http://localhost:8929/root/secret-app" },
+    ];
+    // Even if GITLAB_URL was never changed from default https://gitlab.com, self-hosted repos authenticate on localhost:8929
+    const provider = new GitLabProvider({ baseUrl: "https://gitlab.com", fetchImpl: mockFetch });
+    const ctx = await provider.authenticate("glpat-local", selfHostedRepos);
+    expect(ctx?.username).toBe("dev_local");
+    expect([...(ctx?.allowedRepos ?? [])]).toEqual(["root/allowed-app"]);
+    expect(calledUrls.some((u) => u.startsWith("https://gitlab.com"))).toBe(false);
   });
 
   it("resolves GitHub user and filters private repos by pull permission", async () => {

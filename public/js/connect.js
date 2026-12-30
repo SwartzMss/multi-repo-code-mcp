@@ -8,12 +8,23 @@ function renderConnectGuide() {
   const epEl = document.getElementById('mcpEndpointUrl');
   if (epEl) epEl.textContent = endpoint;
 
-  const providers = (state.auth?.authProviders || ['gitlab', 'github']).join(' / ');
+  const providers = (state.auth?.authProviders || ['gitlab']).join(' / ');
   const pillEl = document.getElementById('connectAuthProvidersPill');
-  if (pillEl) pillEl.textContent = '鉴权源：' + providers;
+  if (pillEl) pillEl.textContent = '鉴权源：' + providers + ' PAT';
+
+  const gitlabUrl = (state.auth?.gitlabUrl || '').replace(/\/+$/, '');
+  const patLink = document.getElementById('gitlabPatLink');
+  if (patLink) {
+    if (gitlabUrl && /^https?:\/\//i.test(gitlabUrl)) {
+      patLink.href = gitlabUrl + '/-/user_settings/personal_access_tokens';
+      patLink.classList.remove('hidden');
+    } else {
+      patLink.classList.add('hidden');
+    }
+  }
 
   const rawTok = (document.getElementById('snippetTokenInput')?.value || '').trim();
-  const tok = rawTok || '<YOUR_TOKEN>';
+  const tok = rawTok || '<YOUR_GITLAB_PAT>';
 
   const code = JSON.stringify({
     mcpServers: {
@@ -23,7 +34,7 @@ function renderConnectGuide() {
       }
     }
   }, null, 2);
-  const hint = '通用标准 MCP 配置，不限 IDE 或 Agent 客户端；若个别客户端要求显式声明协议，补充 "type": "http" 即可（VS Code 原生 Copilot 顶层字段为 "servers"）。';
+  const hint = '提示：Authorization 中的 "Bearer " 只是 HTTP 标准头格式，后面直接填你的 GitLab Personal Access Token（如 glpat-xxxx，仅需勾选 read_api）；若个别客户端要求显式声明协议，补充 "type": "http" 即可。';
 
   const codeEl = document.getElementById('connectCodeBlock');
   const hintEl = document.getElementById('connectClientHint');

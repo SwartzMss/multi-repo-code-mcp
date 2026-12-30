@@ -33,6 +33,7 @@ import { assertSafeRepoId, loadRepoConfigs, type AppConfig } from "../config.js"
 import { createCodeMcpServer } from "../mcp/createMcpServer.js";
 import type { RemoteNodesStore } from "../remote/remoteNodesStore.js";
 import type { RemoteScipRunner } from "../remote/remoteScipRunner.js";
+import { resolveGitLabRepoOrigin } from "../providers/gitlabProvider.js";
 import type { SearchService } from "../search/searchService.js";
 import { writeReposConfigAtomic } from "../sync/discover.js";
 import { detectRemoteBranches, syncAllRepositories, syncRepository } from "../sync/gitSync.js";
@@ -843,6 +844,12 @@ export function createApp(deps: AppDependencies): Express {
     const totalTrackedBranches = repos.reduce((sum, r) => sum + (r.trackedBranchCount || 0), 0);
     const totalTrackedIndexedBranches = repos.reduce((sum, r) => sum + (r.trackedIndexedCount || 0), 0);
 
+    const effectiveGitlabUrl = (() => {
+      if (deps.config.gitlabUrl !== "https://gitlab.com") return deps.config.gitlabUrl;
+      const firstGitlab = configs.find((r) => r.provider === "gitlab" && r.remoteUrl && /^https?:\/\//i.test(r.remoteUrl));
+      return firstGitlab ? resolveGitLabRepoOrigin(firstGitlab, deps.config.gitlabUrl) : deps.config.gitlabUrl;
+    })();
+
     res.json({
       auth: {
         role: session.role,
@@ -850,7 +857,7 @@ export function createApp(deps: AppDependencies): Express {
         authEnabled: deps.config.adminAuthEnabled,
         usingDefaultPassword: isAdmin ? deps.config.usingDefaultAdminPassword : false,
         authProviders: deps.config.authProviders,
-        gitlabUrl: deps.config.gitlabUrl,
+        gitlabUrl: effectiveGitlabUrl,
       },
       summary: {
         totalRepos: repos.length,
