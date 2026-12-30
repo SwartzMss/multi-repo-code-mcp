@@ -250,13 +250,10 @@ function renderRemoteJobs() {
 
 /* --- Remote Node Modal --- */
 function syncNodeAuthFields() {
-  const authType = document.getElementById('rnAuthType').value;
-  document.getElementById('rnKeyPathWrap').classList.toggle('hidden', authType === 'password');
-  document.getElementById('rnPassphraseWrap').classList.toggle('hidden', authType === 'password');
-  document.getElementById('rnSecretLabel').textContent =
-    authType === 'password'
-      ? 'SSH 登录密码（AES-256 加密存储；编辑留空保留原密码）'
-      : '可选：直接粘贴私钥 PEM 内容（留空则读取左侧私钥路径）';
+  const isPassword = document.getElementById('rnAuthType').value === 'password';
+  document.getElementById('rnSecretWrap').classList.toggle('hidden', !isPassword);
+  document.getElementById('rnKeyPathWrap').classList.toggle('hidden', isPassword);
+  document.getElementById('rnPassphraseWrap').classList.toggle('hidden', isPassword);
 }
 
 function openRemoteNodeModal(nodeId = null) {
@@ -293,6 +290,8 @@ async function submitRemoteNodeForm() {
   const errEl = document.getElementById('remoteNodeFormError');
   errEl.textContent = '';
   errEl.classList.add('hidden');
+  const authType = document.getElementById('rnAuthType').value;
+  const isPassword = authType === 'password';
   const payload = {
     id: remoteState.editingNodeId || undefined,
     name: document.getElementById('rnName').value.trim(),
@@ -300,10 +299,10 @@ async function submitRemoteNodeForm() {
     host: document.getElementById('rnHost').value.trim(),
     port: Number(document.getElementById('rnPort').value) || 22,
     username: document.getElementById('rnUsername').value.trim(),
-    authType: document.getElementById('rnAuthType').value,
-    privateKeyPath: document.getElementById('rnKeyPath').value.trim() || undefined,
-    secret: document.getElementById('rnSecret').value || undefined,
-    passphrase: document.getElementById('rnPassphrase').value || undefined,
+    authType,
+    privateKeyPath: isPassword ? undefined : (document.getElementById('rnKeyPath').value.trim() || undefined),
+    secret: isPassword ? (document.getElementById('rnSecret').value || undefined) : undefined,
+    passphrase: isPassword ? undefined : (document.getElementById('rnPassphrase').value || undefined),
     scipClangPath: document.getElementById('rnScipClangPath').value.trim(),
     nodePath: document.getElementById('rnNodePath').value.trim() || 'node',
     workDir: document.getElementById('rnWorkDir').value.trim() || '/tmp/code-mcp-scip',

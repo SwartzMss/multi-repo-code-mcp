@@ -800,12 +800,12 @@
           </select>
         </div>
         <div class="field full" id="rnKeyPathWrap">
-          <label for="rnKeyPath">本机私钥文件路径（如 ~/.ssh/id_ed25519）</label>
-          <input id="rnKeyPath" class="input mono" placeholder="~/.ssh/id_rsa" />
+          <label for="rnKeyPath">本机私钥文件路径（如 ~/.ssh/id_ed25519）*</label>
+          <input id="rnKeyPath" class="input mono" placeholder="~/.ssh/id_ed25519" />
         </div>
-        <div class="field full">
-          <label id="rnSecretLabel" for="rnSecret">SSH 登录密码（AES-256 加密存储）</label>
-          <input id="rnSecret" class="input mono" type="password" autocomplete="new-password" placeholder="输入密码或粘贴私钥内容（编辑留空保留原凭据）" />
+        <div class="field full" id="rnSecretWrap">
+          <label id="rnSecretLabel" for="rnSecret">SSH 登录密码（AES-256 加密存储；编辑留空保留原密码）</label>
+          <input id="rnSecret" class="input mono" type="password" autocomplete="new-password" placeholder="请输入 SSH 登录密码" />
         </div>
         <div class="field full" id="rnPassphraseWrap">
           <label for="rnPassphrase">可选：私钥密码短语（Passphrase）</label>
