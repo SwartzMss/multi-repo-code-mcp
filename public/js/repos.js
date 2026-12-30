@@ -179,20 +179,14 @@ function setDetectStatus(text, kind = '') {
 }
 
 function renderBranchFormControls() {
-  const defInput = document.getElementById('fDefaultBranch');
-  const datalist = document.getElementById('defaultBranchOptions');
   const allBranches = [...new Set([branchForm.defaultBranch, ...branchForm.available].filter(Boolean))];
-  datalist.innerHTML = allBranches.map(b => '<option value="' + esc(b) + '"></option>').join('');
-  if (document.activeElement !== defInput) {
-    defInput.value = branchForm.defaultBranch || '';
-  }
 
-  // Render chips on trigger button (default branch is optional and freely removable!)
+  // Render chips on trigger button (every branch is freely selectable/removable)
   const selectedArr = [...branchForm.selected];
   const chipsEl = document.getElementById('trackedChips');
   if (selectedArr.length === 0) {
     chipsEl.innerHTML = '<span style="color:var(--text-muted);font-size:12px;">' +
-      (branchForm.detecting ? '正在检测远端分支列表...' : '未指定扫描分支（留空则仅扫描默认分支，可点击展开自由勾选）') +
+      (branchForm.detecting ? '正在检测远端分支列表...' : '点击展开自由勾选需要扫描的分支（留空则自动扫描远端默认分支）') +
       '</span>';
   } else {
     chipsEl.innerHTML = selectedArr.map(b => {
@@ -377,8 +371,8 @@ async function submitRepoForm() {
   }
   setFormError('');
   const existing = editingRepoId ? (state.repos || []).find(r => r.id === editingRepoId) : null;
-  const chosenDefault = document.getElementById('fDefaultBranch').value.trim() || branchForm.defaultBranch || undefined;
   const trackedArr = [...new Set([...branchForm.selected].filter(Boolean))];
+  const chosenDefault = branchForm.defaultBranch || trackedArr[0] || undefined;
   const payload = {
     id: editingRepoId || undefined,
     remoteUrl: remoteUrl || undefined,

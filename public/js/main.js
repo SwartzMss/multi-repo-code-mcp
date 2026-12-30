@@ -5,10 +5,6 @@ document.getElementById('btnCancelRepoModal').addEventListener('click', closeRep
 document.getElementById('btnSubmitRepo').addEventListener('click', submitRepoForm);
 document.getElementById('fRemoteUrl').addEventListener('input', previewRepoIdentity);
 document.getElementById('btnDetectBranches').addEventListener('click', () => detectBranches(false));
-document.getElementById('fDefaultBranch').addEventListener('input', (ev) => {
-  branchForm.defaultBranch = ev.target.value.trim();
-  renderBranchFormControls();
-});
 document.getElementById('trackedTrigger').addEventListener('click', (ev) => {
   const rem = ev.target.closest('[data-remove-branch]');
   if (rem) {

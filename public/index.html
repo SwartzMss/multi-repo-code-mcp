@@ -1060,12 +1060,7 @@
           </div>
         </div>
         <div class="field full">
-          <label for="fDefaultBranch">默认分支（自动检测远端 HEAD，可随时手动修改或下拉选择）</label>
-          <input id="fDefaultBranch" class="input mono" list="defaultBranchOptions" placeholder="粘贴 Git URL 自动检测，或直接输入分支名" />
-          <datalist id="defaultBranchOptions"></datalist>
-        </div>
-        <div class="field full">
-          <label>需要扫描的分支（可自由勾选/取消包括默认分支在内的任意分支，支持输入如 release/*）</label>
+          <label>需要扫描的分支（点击展开自由勾选，支持输入如 release/*）</label>
           <div class="multi-select" id="trackedPicker">
             <button type="button" class="multi-trigger" id="trackedTrigger">
               <div class="multi-chips" id="trackedChips"></div>
