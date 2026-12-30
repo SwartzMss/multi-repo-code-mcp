@@ -474,6 +474,15 @@ export class RefreshManager extends EventEmitter {
         }
       }
 
+      // Prune orphaned snapshots for branches that were unchecked or deleted remotely
+      const prunedBranches = this.callGraphStore.pruneUntrackedBranches(
+        repoId,
+        branches.map((b) => b.name)
+      );
+      if (prunedBranches.length > 0) {
+        this.logStep(job, `已自动清理废弃/取消追踪分支旧快照: ${prunedBranches.join(", ")}`);
+      }
+
       this.registry.invalidateCache(repoId);
       if ((job.updatedBranches ?? 0) > 0) {
         this.contentCache?.deleteByPrefix(`file:${repoId}:local:`);

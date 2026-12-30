@@ -1,7 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { openWalSqlite, runInTransaction } from "../storage/sqliteDb.js";
+import {
+  checkpointWal,
+  openWalSqlite,
+  optimizeAndCloseSqlite,
+  runInTransaction,
+} from "../storage/sqliteDb.js";
 import type {
   BranchKnowledgeSummary,
   CallGraphEdge,
@@ -402,7 +407,7 @@ export class CallGraphStore {
   }
 
   close(): void {
-    this.db.close();
+    optimizeAndCloseSqlite(this.db);
   }
 
   getSnapshotSummary(repoId: string, branch: string): BranchKnowledgeSummary | undefined {
@@ -640,6 +645,7 @@ export class CallGraphStore {
           indexedAt
         );
     });
+    checkpointWal(this.db, "TRUNCATE");
 
     return {
       branch: branchInfo.name,
@@ -1078,6 +1084,33 @@ export class CallGraphStore {
       this.db.prepare("DELETE FROM cg_nodes WHERE repo_id = ?").run(repoId);
       this.db.prepare("DELETE FROM cg_branch_snapshots WHERE repo_id = ?").run(repoId);
     });
+    checkpointWal(this.db, "TRUNCATE");
+  }
+
+  /**
+   * Removes orphaned L1 snapshots (nodes, edges, summaries) for branches that are no longer
+   * tracked or have been deleted on the remote repository.
+   */
+  pruneUntrackedBranches(repoId: string, activeBranches: string[]): string[] {
+    const keepSet = new Set(activeBranches);
+    const stored = this.db
+      .prepare("SELECT branch FROM cg_branch_snapshots WHERE repo_id = ?")
+      .all(repoId) as Array<{ branch: string }>;
+    const toRemove = stored.map((r) => r.branch).filter((b) => !keepSet.has(b));
+    if (toRemove.length === 0) return [];
+
+    runInTransaction(this.db, () => {
+      const delEdges = this.db.prepare("DELETE FROM cg_edges WHERE repo_id = ? AND branch = ?");
+      const delNodes = this.db.prepare("DELETE FROM cg_nodes WHERE repo_id = ? AND branch = ?");
+      const delSnap = this.db.prepare("DELETE FROM cg_branch_snapshots WHERE repo_id = ? AND branch = ?");
+      for (const branch of toRemove) {
+        delEdges.run(repoId, branch);
+        delNodes.run(repoId, branch);
+        delSnap.run(repoId, branch);
+      }
+    });
+    checkpointWal(this.db, "TRUNCATE");
+    return toRemove;
   }
 
   queryCallGraph(

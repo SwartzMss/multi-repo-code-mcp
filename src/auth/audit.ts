@@ -1,5 +1,5 @@
 import type { DatabaseSync, StatementSync } from "node:sqlite";
-import { openWalSqlite } from "../storage/sqliteDb.js";
+import { openWalSqlite, optimizeAndCloseSqlite } from "../storage/sqliteDb.js";
 import type { AuditEntry, AuthContext } from "../types.js";
 
 export type AuditSink = (entry: AuditEntry) => void;
@@ -149,7 +149,7 @@ export class AuditLogger {
 
   close(): void {
     try {
-      this.db?.close();
+      if (this.db) optimizeAndCloseSqlite(this.db);
     } catch {
       // ignore close errors
     }

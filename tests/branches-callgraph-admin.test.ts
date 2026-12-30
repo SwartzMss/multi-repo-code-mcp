@@ -532,5 +532,28 @@ describe("Multi-branch support, call-graph refresh pipeline, and Admin Web Conso
       "main",
       "release/2.0",
     ]);
+
+    // Unchecking release/2.0 from trackedBranches prunes its orphaned L1 snapshot on next refresh!
+    const editTrackedRes = await fetch(`${baseUrl}/admin/api/repos`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-Admin-Token": "admin-123" },
+      body: JSON.stringify({
+        id: "trade/order-service",
+        provider: "local",
+        defaultBranch: "main",
+        trackedBranches: ["main"],
+      }),
+    });
+    expect(editTrackedRes.status).toBe(200);
+
+    const pruneRefRes = await fetch(`${baseUrl}/admin/api/refresh?wait=true`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Admin-Token": "admin-123" },
+      body: JSON.stringify({ repoId: "trade/order-service", force: false }),
+    });
+    expect(pruneRefRes.status).toBe(200);
+
+    const overviewAfterPrune = (await (await fetch(`${baseUrl}/admin/api/overview`)).json()) as any;
+    expect(overviewAfterPrune.repos[0].indexedBranches.map((b: any) => b.branch)).toEqual(["main"]);
   });
 });
