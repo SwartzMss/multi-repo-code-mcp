@@ -451,6 +451,38 @@ async function submitRemoteNodeForm() {
 }
 
 /* --- SCIP Binding Modal --- */
+function getRepoTrackedBranchOptions(repo, extraBranch) {
+  const list = [];
+  const pushUnique = (name) => {
+    const clean = (name || '').trim();
+    if (clean && !clean.includes('*') && !list.includes(clean)) list.push(clean);
+  };
+  if (repo) {
+    (repo.branches || []).filter(b => b.isTracked).forEach(b => pushUnique(b.name));
+    (repo.trackedBranches || []).forEach(pushUnique);
+    (repo.indexedBranches || []).forEach(x => pushUnique(x.branch));
+    if (list.length === 0) pushUnique(repo.defaultBranch);
+  }
+  if (extraBranch) pushUnique(extraBranch);
+  if (list.length === 0) list.push('main');
+  return list;
+}
+
+function syncScipBindingBranchOptions(repoId, preferredBranch) {
+  const sel = document.getElementById('sbBranch');
+  if (!sel) return;
+  const repo = (state.repos || []).find(r => r.id === repoId);
+  const options = getRepoTrackedBranchOptions(repo, preferredBranch);
+  sel.innerHTML = options
+    .map(b => '<option value="' + esc(b) + '">' + esc(b) + '</option>')
+    .join('');
+  if (preferredBranch && options.includes(preferredBranch)) {
+    sel.value = preferredBranch;
+  } else {
+    sel.value = options[0] || '';
+  }
+}
+
 function openScipBindingModal(bindingId = null) {
   remoteState.editingBindingId = bindingId;
   const errEl = document.getElementById('scipBindingFormError');
@@ -475,7 +507,7 @@ function openScipBindingModal(bindingId = null) {
   if (binding) {
     repoSel.value = binding.repoId;
     nodeSel.value = binding.nodeId;
-    document.getElementById('sbBranch').value = binding.branch;
+    syncScipBindingBranchOptions(binding.repoId, binding.branch);
     document.getElementById('sbVariant').value = binding.variant;
     document.getElementById('sbCompdbPath').value = binding.remoteCompdbPath || '';
     document.getElementById('sbTarget').value = binding.targetTriple || '';
@@ -486,7 +518,7 @@ function openScipBindingModal(bindingId = null) {
     document.getElementById('sbBuildCmd').value = binding.remoteBuildCommand || '';
   } else {
     const firstRepo = repos[0];
-    document.getElementById('sbBranch').value = firstRepo?.defaultBranch || 'main';
+    syncScipBindingBranchOptions(firstRepo ? firstRepo.id : '', '');
     document.getElementById('sbVariant').value = 'qnx';
     document.getElementById('sbCompdbPath').value = '';
     document.getElementById('sbTarget').value = '';
@@ -610,16 +642,20 @@ function renderFullBuildModulesPicker(existingModules) {
   wrap.innerHTML = repos.map(r => {
     const saved = byRepo.get(r.id);
     const checked = Boolean(saved);
-    const branchVal = saved ? saved.branch : (r.defaultBranch || 'main');
+    const branchOptions = getRepoTrackedBranchOptions(r, saved ? saved.branch : '');
+    const branchVal = saved ? saved.branch : branchOptions[0];
     const modPathVal = saved ? (saved.modulePath || '') : '';
     const compdbVal = saved ? (saved.compdbPath || '') : '';
+    const branchOptsHtml = branchOptions
+      .map(b => '<option value="' + esc(b) + '"' + (b === branchVal ? ' selected' : '') + '>' + esc(b) + '</option>')
+      .join('');
     return '<div class="fb-mod-row' + (checked ? ' checked' : '') + '" data-fb-repo="' + esc(r.id) + '">' +
       '<label class="fb-mod-check">' +
         '<input type="checkbox" class="fb-mod-cb" data-fb-cb="' + esc(r.id) + '"' + (checked ? ' checked' : '') + ' />' +
         '<span class="mono" style="font-weight:600;font-size:12px;">' + esc(r.id) + '</span>' +
       '</label>' +
       '<div class="fb-mod-inputs">' +
-        '<input type="text" class="input mono fb-in-branch" value="' + esc(branchVal) + '" placeholder="分支" title="目标分支" />' +
+        '<select class="select mono fb-in-branch" title="目标分支（联动该仓库已扫描分支）">' + branchOptsHtml + '</select>' +
         '<input type="text" class="input mono fb-in-path" value="' + esc(modPathVal) + '" placeholder="可选：子目录（留空自动查找）" title="子模块相对目录（留空自动查找）" />' +
         '<input type="text" class="input mono fb-in-compdb" value="' + esc(compdbVal) + '" placeholder="可选：compdb 路径（留空自动查找）" title="可选覆盖 compile_commands.json 路径（留空自动查找）" />' +
       '</div>' +

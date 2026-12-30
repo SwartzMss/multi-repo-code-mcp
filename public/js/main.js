@@ -199,8 +199,7 @@ document.getElementById('btnDiagOpenBinding').addEventListener('click', () => {
   else if (gid) openFullBuildModal(gid);
 });
 document.getElementById('sbRepoId').addEventListener('change', (ev) => {
-  const repo = (state.repos || []).find(r => r.id === ev.target.value);
-  if (repo && repo.defaultBranch) document.getElementById('sbBranch').value = repo.defaultBranch;
+  syncScipBindingBranchOptions(ev.target.value, '');
 });
 
 document.getElementById('view-remote').addEventListener('click', (ev) => {
