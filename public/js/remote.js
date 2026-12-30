@@ -513,7 +513,6 @@ function openScipBindingModal(bindingId = null) {
     document.getElementById('sbTarget').value = binding.targetTriple || '';
     document.getElementById('sbSysroot').value = binding.sysroot || '';
     document.getElementById('sbJobs').value = binding.jobs ? String(binding.jobs) : '';
-    document.getElementById('sbScheduleTime').value = binding.scheduleTime || '';
     document.getElementById('sbExtraArgs').value = (binding.extraArgs || []).join(', ');
     document.getElementById('sbBuildCmd').value = binding.remoteBuildCommand || '';
   } else {
@@ -524,7 +523,6 @@ function openScipBindingModal(bindingId = null) {
     document.getElementById('sbTarget').value = '';
     document.getElementById('sbSysroot').value = '';
     document.getElementById('sbJobs').value = '';
-    document.getElementById('sbScheduleTime').value = '';
     document.getElementById('sbExtraArgs').value = '';
     document.getElementById('sbBuildCmd').value = '';
   }
@@ -555,7 +553,6 @@ async function submitScipBindingForm() {
     targetTriple: document.getElementById('sbTarget').value.trim() || undefined,
     sysroot: document.getElementById('sbSysroot').value.trim() || undefined,
     jobs: Number.isFinite(jobsRaw) && jobsRaw > 0 ? jobsRaw : undefined,
-    scheduleTime: document.getElementById('sbScheduleTime').value.trim(),
     extraArgs: extraRaw.length > 0 ? extraRaw : undefined,
     autoGitPull: true,
     remoteBuildCommand: document.getElementById('sbBuildCmd').value.trim()
@@ -681,7 +678,6 @@ function openFullBuildModal(groupId = null) {
     document.getElementById('fbName').value = group.name;
     nodeSel.value = group.nodeId;
     document.getElementById('fbVariant').value = group.variant;
-    document.getElementById('fbScheduleTime').value = group.scheduleTime || '';
     document.getElementById('fbSyncCmd').value = group.syncCommand || '';
     document.getElementById('fbBuildCmd').value = group.buildCommand;
     document.getElementById('fbJobs').value = group.jobs ? String(group.jobs) : '';
@@ -692,7 +688,6 @@ function openFullBuildModal(groupId = null) {
   } else {
     document.getElementById('fbName').value = '';
     document.getElementById('fbVariant').value = 'qnx';
-    document.getElementById('fbScheduleTime').value = '';
     document.getElementById('fbSyncCmd').value = '';
     document.getElementById('fbBuildCmd').value = '';
     document.getElementById('fbJobs').value = '';
@@ -747,7 +742,6 @@ async function submitFullBuildForm() {
     targetTriple: document.getElementById('fbTarget').value.trim() || undefined,
     sysroot: document.getElementById('fbSysroot').value.trim() || undefined,
     jobs: Number.isFinite(jobsRaw) && jobsRaw > 0 ? jobsRaw : undefined,
-    scheduleTime: document.getElementById('fbScheduleTime').value.trim(),
     extraArgs: extraRaw.length > 0 ? extraRaw : undefined,
     modules
   };

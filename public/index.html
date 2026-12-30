@@ -860,13 +860,9 @@
           <label for="sbSysroot">可选：覆盖 Sysroot</label>
           <input id="sbSysroot" class="input mono" placeholder="留空自动探测" />
         </div>
-        <div class="field">
+        <div class="field full">
           <label for="sbJobs">可选：并发线程数 (--jobs)</label>
           <input id="sbJobs" class="input mono" type="number" placeholder="默认自动" />
-        </div>
-        <div class="field">
-          <label for="sbScheduleTime">可选：每日定时自动触发（HH:MM）</label>
-          <input id="sbScheduleTime" class="input mono" placeholder="如 03:00（留空仅手动触发）" />
         </div>
         <div class="field full">
           <label for="sbExtraArgs">可选：额外 Clang 参数（逗号分隔，用于补齐缺失头文件路径或宏）</label>
@@ -902,8 +898,8 @@
           <input id="fbVariant" class="input mono" placeholder="qnx / android / tbox" />
         </div>
         <div class="field">
-          <label for="fbScheduleTime">可选：每日定时自动构建（HH:MM）</label>
-          <input id="fbScheduleTime" class="input mono" placeholder="如 02:00（留空仅手动触发）" />
+          <label for="fbJobs">可选：并发线程数 (--jobs)</label>
+          <input id="fbJobs" class="input mono" type="number" placeholder="默认自动" />
         </div>
         <div class="field full">
           <label for="fbSyncCmd">可选：全量更新代码命令（在工作区 full/&lt;构建组&gt; 中执行 1 次，如 repo sync -j8）</label>
@@ -921,11 +917,7 @@
           <label for="fbSysroot">可选：覆盖 Sysroot</label>
           <input id="fbSysroot" class="input mono" placeholder="留空自动探测" />
         </div>
-        <div class="field">
-          <label for="fbJobs">可选：并发线程数 (--jobs)</label>
-          <input id="fbJobs" class="input mono" type="number" placeholder="默认自动" />
-        </div>
-        <div class="field">
+        <div class="field full">
           <label for="fbExtraArgs">可选：全局额外 Clang 参数（逗号分隔）</label>
           <input id="fbExtraArgs" class="input mono" placeholder="如 -I/opt/sdk/include, -DDEBUG" />
         </div>

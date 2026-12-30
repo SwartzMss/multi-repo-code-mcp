@@ -322,7 +322,10 @@ export class RemoteNodesStore {
       ? existing.id
       : slugifyId(`${input.repoId}-${input.branch}-${input.variant}`, "bind");
 
-    const scheduleTime = normalizeScheduleTime(input.scheduleTime);
+    const scheduleTime =
+      input.scheduleTime !== undefined
+        ? normalizeScheduleTime(input.scheduleTime)
+        : existing?.scheduleTime;
     const keepLastDate =
       existing && existing.scheduleTime === scheduleTime ? existing.lastScheduledDate : undefined;
 
@@ -440,7 +443,10 @@ export class RemoteNodesStore {
           return base;
         })();
 
-    const scheduleTime = normalizeScheduleTime(input.scheduleTime);
+    const scheduleTime =
+      input.scheduleTime !== undefined
+        ? normalizeScheduleTime(input.scheduleTime)
+        : existing?.scheduleTime;
     const keepLastDate =
       existing && existing.scheduleTime === scheduleTime ? existing.lastScheduledDate : undefined;
 
