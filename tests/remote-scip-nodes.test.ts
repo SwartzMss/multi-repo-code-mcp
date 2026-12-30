@@ -120,6 +120,16 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
               stderr: "",
             };
           }
+          if (command.includes("SCIP_READY")) {
+            return { code: 0, stdout: "SCIP_READY\n", stderr: "" };
+          }
+          if (command.includes("tar -xzf")) {
+            return {
+              code: 0,
+              stdout: "ENTRY:/tmp/code-mcp-scip/tools/scip-clang-0.4.3-linux-x86_64-glibc2.31/run-scip-clang\n",
+              stderr: "",
+            };
+          }
           if (command.includes("rev-parse --short HEAD")) {
             return { code: 0, stdout: "af611ad\n", stderr: "" };
           }
@@ -166,6 +176,10 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
     const graphsDir = path.join(tmpDir, "graphs");
     toolsBinDir = path.join(tmpDir, "tools", "bin");
     fs.mkdirSync(toolsBinDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(toolsBinDir, "scip-clang-0.4.3-linux-x86_64-glibc2.31.tar.gz"),
+      Buffer.alloc(8192, 0x1f)
+    );
     fs.writeFileSync(path.join(toolsBinDir, "scip-clang-v0.3.3-x86_64-linux"), Buffer.alloc(4096, 0x7f));
     const initialRepos: RepoConfig[] = [
       {
@@ -461,6 +475,9 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
     });
     expect(binsRes.status).toBe(200);
     const binsJson = (await binsRes.json()) as any;
+    // Repo-bundled .tar.gz directory package is prioritized first
+    expect(binsJson.binaries[0].name).toBe("scip-clang-0.4.3-linux-x86_64-glibc2.31.tar.gz");
+    expect(binsJson.binaries[0].isBundle).toBe(true);
     expect(binsJson.binaries.map((b: any) => b.name)).toContain("scip-clang-v0.3.3-x86_64-linux");
 
     const badDeployRes = await fetch(`${baseUrl}/admin/api/remote-nodes/deploy-scip-clang`, {
@@ -469,6 +486,81 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
       body: JSON.stringify({ nodeId: createdNode.id, binaryName: "../repos.json" }),
     });
     expect(badDeployRes.status).toBe(400);
+
+    // Deploying .tar.gz extracts full directory & resolves run-scip-clang entrypoint
+    const deployTarRes = await fetch(`${baseUrl}/admin/api/remote-nodes/deploy-scip-clang`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookiePair },
+      body: JSON.stringify({
+        nodeId: createdNode.id,
+        binaryName: "scip-clang-0.4.3-linux-x86_64-glibc2.31.tar.gz",
+      }),
+    });
+    expect(deployTarRes.status).toBe(200);
+    const deployTarJson = (await deployTarRes.json()) as any;
+    expect(deployTarJson.ok).toBe(true);
+    expect(deployTarJson.isBundle).toBe(true);
+    expect(deployTarJson.executableOk).toBe(true);
+    expect(deployTarJson.remotePath).toBe(
+      "/tmp/code-mcp-scip/tools/scip-clang-0.4.3-linux-x86_64-glibc2.31/run-scip-clang"
+    );
+
+    // Adding a brand-new server WITHOUT scipClangPath auto-deploys the bundled .tar.gz on first SCIP run!
+    const freshNodeRes = await fetch(`${baseUrl}/admin/api/remote-nodes`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookiePair },
+      body: JSON.stringify({
+        name: "fresh-ubuntu-20",
+        platform: "qnx",
+        host: "10.0.0.99",
+        port: 22,
+        username: "dev",
+        authType: "password",
+        secret: "super-secret-ssh-pass",
+      }),
+    });
+    expect(freshNodeRes.status).toBe(200);
+    const freshNode = ((await freshNodeRes.json()) as any).node;
+    expect(freshNode.scipClangPath).toBe("");
+
+    const freshBindRes = await fetch(`${baseUrl}/admin/api/scip-bindings`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookiePair },
+      body: JSON.stringify({
+        repoId: "FWK/lpCanEngine",
+        nodeId: freshNode.id,
+        branch: "develop_p35",
+        variant: "tbox",
+        remoteProjectRoot: "/home/dev/work/lpCanEngine",
+        remoteCompdbPath: "/home/dev/work/lpCanEngine/build/compile_commands.json",
+      }),
+    });
+    expect(freshBindRes.status).toBe(200);
+    const freshBinding = ((await freshBindRes.json()) as any).binding;
+
+    const autoDeployRunRes = await fetch(`${baseUrl}/admin/api/scip-jobs/run?wait=true`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookiePair },
+      body: JSON.stringify({ bindingId: freshBinding.id }),
+    });
+    expect(autoDeployRunRes.status).toBe(200);
+    const autoDeployJob = ((await autoDeployRunRes.json()) as any).job;
+    expect(autoDeployJob.state).toBe("completed");
+    expect(
+      autoDeployJob.logs.some((l: string) =>
+        l.includes("自动经 SFTP 分发内置包 (scip-clang-0.4.3-linux-x86_64-glibc2.31.tar.gz)")
+      )
+    ).toBe(true);
+
+    // Node's scipClangPath is now automatically persisted to the extracted run-scip-clang entrypoint!
+    const nodesAfterRes = await fetch(`${baseUrl}/admin/api/remote-nodes`, {
+      headers: { Cookie: cookiePair },
+    });
+    const nodesAfter = ((await nodesAfterRes.json()) as any).nodes;
+    const updatedFresh = nodesAfter.find((n: any) => n.id === freshNode.id);
+    expect(updatedFresh.scipClangPath).toBe(
+      "/tmp/code-mcp-scip/tools/scip-clang-0.4.3-linux-x86_64-glibc2.31/run-scip-clang"
+    );
 
     const deployRes = await fetch(`${baseUrl}/admin/api/remote-nodes/deploy-scip-clang`, {
       method: "POST",

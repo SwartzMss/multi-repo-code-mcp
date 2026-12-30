@@ -42,6 +42,7 @@ export interface LocalScipBinaryInfo {
   name: string;
   sizeBytes: number;
   sizeMb: string;
+  isBundle: boolean;
   hint: string;
 }
 
@@ -50,6 +51,8 @@ export interface DeployScipBinaryResult {
   nodeId: string;
   binaryName: string;
   remotePath: string;
+  installDir?: string;
+  isBundle?: boolean;
   sizeBytes: number;
   executableOk: boolean;
   versionOutput?: string;
@@ -338,13 +341,28 @@ function resolveDefaultToolsBinDir(): string {
   return path.resolve(process.cwd(), "tools", "bin");
 }
 
+function isTarGzBundle(fileName: string): boolean {
+  const lower = fileName.toLowerCase();
+  return lower.endsWith(".tar.gz") || lower.endsWith(".tgz");
+}
+
+function stripTarGzExt(fileName: string): string {
+  return fileName.replace(/\.(?:tar\.gz|tgz)$/i, "");
+}
+
 function inferBinaryHint(fileName: string): string {
   const lower = fileName.toLowerCase();
+  if (isTarGzBundle(fileName)) {
+    if (lower.includes("glibc2.31") || lower.includes("glibc-2.31")) {
+      return "推荐 · 仓库内置完整目录包（glibc >= 2.31，含 Clang 内建头与 run-scip-clang）";
+    }
+    return "完整目录压缩包（远端自动解压保留目录并定位 run-scip-clang）";
+  }
   if (lower.includes("v0.3") || lower.includes("0.3.")) {
-    return "高兼容版（GLIBC <= 2.16，适合 Ubuntu 20.04 / CentOS / 老编译机）";
+    return "单文件低 GLIBC 版（GLIBC <= 2.16，适合极老编译机）";
   }
   if (lower.includes("scip-clang")) {
-    return "新版 scip-clang（需 GLIBC >= 2.38，适合 Ubuntu 24.04+）";
+    return "单文件新版 scip-clang（需 GLIBC >= 2.38，适合 Ubuntu 24.04+）";
   }
   return "本地 tools/bin 二进制";
 }
@@ -445,20 +463,199 @@ export class RemoteScipRunner extends EventEmitter {
         name: entry.name,
         sizeBytes: stat.size,
         sizeMb: (stat.size / (1024 * 1024)).toFixed(1),
+        isBundle: isTarGzBundle(entry.name),
         hint: inferBinaryHint(entry.name),
       });
     }
     return results.sort((a, b) => {
-      const aScip = a.name.startsWith("scip-clang") ? 0 : 1;
-      const bScip = b.name.startsWith("scip-clang") ? 0 : 1;
-      return aScip - bScip || a.name.localeCompare(b.name);
+      // Prioritize repo-bundled .tar.gz packages first, then scip-clang* executables
+      const aScore = a.isBundle && a.name.startsWith("scip-clang") ? 0 : a.name.startsWith("scip-clang") ? 1 : 2;
+      const bScore = b.isBundle && b.name.startsWith("scip-clang") ? 0 : b.name.startsWith("scip-clang") ? 1 : 2;
+      return aScore - bScore || a.name.localeCompare(b.name);
     });
   }
 
   /**
-   * Streams a local binary from `tools/bin/<binaryName>` to a remote Linux build node over SFTP,
-   * sets `chmod +x`, atomically swaps it into place, verifies `--version` (flagging GLIBC mismatches),
-   * and updates the node's `scipClangPath` when executable.
+   * Streams a local scip-clang `.tar.gz` directory bundle or standalone binary from `tools/bin/`
+   * over an already-open SSH/SFTP session, unpacks/installs it cleanly, verifies `--version`,
+   * and persists the resulting `scipClangPath` back to the node record when executable.
+   */
+  private async deployBinaryOverSession(
+    session: RemoteSshSession,
+    node: RemoteBuildNode,
+    binaryName: string,
+    remoteTargetPath?: string,
+    onLog?: (msg: string) => void
+  ): Promise<DeployScipBinaryResult> {
+    const cleanName = binaryName.trim();
+    if (
+      !cleanName ||
+      cleanName.includes("/") ||
+      cleanName.includes("\\") ||
+      cleanName.includes("..") ||
+      cleanName.includes("\0") ||
+      path.basename(cleanName) !== cleanName
+    ) {
+      throw new Error("非法的二进制文件名（不允许包含路径分隔符或 ..）");
+    }
+
+    const localPath = path.resolve(this.toolsBinDir, cleanName);
+    const relCheck = path.relative(this.toolsBinDir, localPath);
+    if (relCheck.startsWith("..") || path.isAbsolute(relCheck) || !fs.existsSync(localPath)) {
+      throw new Error(`本地 tools/bin 目录下未找到文件: ${cleanName}`);
+    }
+    const stat = fs.statSync(localPath);
+    if (!stat.isFile() || stat.size === 0) {
+      throw new Error(`无效的分发文件: ${cleanName}`);
+    }
+
+    const workDir = (node.workDir || "/tmp/code-mcp-scip").replace(/\/+$/, "");
+
+    // Branch A: .tar.gz / .tgz directory bundle (preserves Clang builtin headers & run-scip-clang)
+    if (isTarGzBundle(cleanName)) {
+      const bundleFolder = stripTarGzExt(cleanName);
+      let installRoot = `${workDir}/tools`;
+      const trimmedTarget = (remoteTargetPath ?? "").trim().replace(/\/+$/, "");
+      if (trimmedTarget) {
+        if (trimmedTarget.includes("\0") || /[\r\n]/.test(trimmedTarget)) {
+          throw new Error("远端目标路径格式无效");
+        }
+        // If user entered .../run-scip-clang or .../scip-clang, derive parent install root cleanly
+        if (trimmedTarget.endsWith("/run-scip-clang") || trimmedTarget.endsWith("/scip-clang")) {
+          const parent = path.posix.dirname(trimmedTarget);
+          installRoot = path.posix.basename(parent) === bundleFolder ? path.posix.dirname(parent) : parent;
+        } else if (path.posix.basename(trimmedTarget) === bundleFolder) {
+          installRoot = path.posix.dirname(trimmedTarget);
+        } else {
+          installRoot = trimmedTarget;
+        }
+      }
+      if (!installRoot || installRoot === ".") installRoot = `${workDir}/tools`;
+
+      const remoteTmpTar = `${installRoot}/.${bundleFolder}.${crypto.randomBytes(3).toString("hex")}.tar.gz`;
+      const expectedBundleDir = `${installRoot}/${bundleFolder}`;
+
+      onLog?.(`正在创建远端安装目录 ${installRoot} 并流式上传 ${cleanName} (${(stat.size / (1024 * 1024)).toFixed(1)} MB)...`);
+      const mkRes = await session.exec(`mkdir -p ${shellQuote(installRoot)}`);
+      if (mkRes.code !== 0) {
+        throw new Error(`远端创建目录失败 (${installRoot}): ${mkRes.stderr || mkRes.stdout}`);
+      }
+
+      if (session.uploadFile) {
+        await session.uploadFile(remoteTmpTar, localPath);
+      } else {
+        await session.uploadBuffer(remoteTmpTar, fs.readFileSync(localPath));
+      }
+
+      onLog?.(`上传完成，正在远端解压目录包至 ${expectedBundleDir}...`);
+      const extractCmd = [
+        `tar -xzf ${shellQuote(remoteTmpTar)} -C ${shellQuote(installRoot)}`,
+        `rm -f ${shellQuote(remoteTmpTar)}`,
+        `if [ -f ${shellQuote(`${expectedBundleDir}/run-scip-clang`)} ]; then chmod +x ${shellQuote(`${expectedBundleDir}/run-scip-clang`)}; fi`,
+        `if [ -f ${shellQuote(`${expectedBundleDir}/scip-clang`)} ]; then chmod +x ${shellQuote(`${expectedBundleDir}/scip-clang`)}; fi`,
+        `if [ -x ${shellQuote(`${expectedBundleDir}/run-scip-clang`)} ]; then echo "ENTRY:${expectedBundleDir}/run-scip-clang"; elif [ -x ${shellQuote(`${expectedBundleDir}/scip-clang`)} ]; then echo "ENTRY:${expectedBundleDir}/scip-clang"; else FOUND=$(find ${shellQuote(installRoot)} -maxdepth 3 \\( -name run-scip-clang -o -name scip-clang \\) -type f 2>/dev/null | head -n 1); if [ -n "$FOUND" ]; then chmod +x "$FOUND"; echo "ENTRY:$FOUND"; fi; fi`,
+      ].join(" && ");
+
+      const extractRes = await session.exec(extractCmd);
+      if (extractRes.code !== 0) {
+        await session.exec(`rm -f ${shellQuote(remoteTmpTar)}`).catch(() => {});
+        throw new Error(`远端解压失败: ${extractRes.stderr || extractRes.stdout}`);
+      }
+
+      const entryLine = extractRes.stdout
+        .split(/\r?\n/)
+        .find((l) => l.startsWith("ENTRY:"));
+      const resolvedEntry = entryLine
+        ? entryLine.slice("ENTRY:".length).trim()
+        : `${expectedBundleDir}/run-scip-clang`;
+
+      const verRes = await session.exec(`${shellQuote(resolvedEntry)} --version 2>&1`);
+      const versionOutput = (verRes.stdout || verRes.stderr || "").trim().slice(0, 400);
+      const glibcMatch = /GLIBC_[\d.]+[^\n]*/i.exec(versionOutput);
+      const executableOk = verRes.code === 0 && !glibcMatch;
+      const glibcWarning = glibcMatch
+        ? `远端 GLIBC 版本偏低（${glibcMatch[0].trim()}），需要 GLIBC >= 2.31（Ubuntu 20.04+）`
+        : undefined;
+
+      if (executableOk) {
+        this.store.updateNodeScipClangPath(node.id, resolvedEntry);
+      }
+
+      return {
+        ok: true,
+        nodeId: node.id,
+        binaryName: cleanName,
+        remotePath: resolvedEntry,
+        installDir: path.posix.dirname(resolvedEntry),
+        isBundle: true,
+        sizeBytes: stat.size,
+        executableOk,
+        versionOutput: versionOutput || undefined,
+        glibcWarning,
+      };
+    }
+
+    // Branch B: Standalone binary executable
+    const defaultRemotePath =
+      node.scipClangPath && node.scipClangPath.includes("/")
+        ? node.scipClangPath
+        : `${workDir}/bin/${cleanName}`;
+    const targetPath = (remoteTargetPath?.trim() || defaultRemotePath).replace(/\/+$/, "");
+    if (!targetPath || targetPath.includes("\0") || /[\r\n]/.test(targetPath)) {
+      throw new Error("远端目标路径格式无效");
+    }
+
+    const remoteDir = path.posix.dirname(targetPath);
+    const remoteTmp = `${targetPath}.part.${crypto.randomBytes(3).toString("hex")}`;
+
+    if (remoteDir && remoteDir !== ".") {
+      const mkRes = await session.exec(`mkdir -p ${shellQuote(remoteDir)}`);
+      if (mkRes.code !== 0) {
+        throw new Error(`远端创建目录失败 (${remoteDir}): ${mkRes.stderr || mkRes.stdout}`);
+      }
+    }
+
+    if (session.uploadFile) {
+      await session.uploadFile(remoteTmp, localPath);
+    } else {
+      await session.uploadBuffer(remoteTmp, fs.readFileSync(localPath));
+    }
+
+    const swapRes = await session.exec(
+      `chmod +x ${shellQuote(remoteTmp)} && mv -f ${shellQuote(remoteTmp)} ${shellQuote(targetPath)}`
+    );
+    if (swapRes.code !== 0) {
+      await session.exec(`rm -f ${shellQuote(remoteTmp)}`).catch(() => {});
+      throw new Error(`远端授权或落盘失败: ${swapRes.stderr || swapRes.stdout}`);
+    }
+
+    const verRes = await session.exec(`${shellQuote(targetPath)} --version 2>&1`);
+    const versionOutput = (verRes.stdout || verRes.stderr || "").trim().slice(0, 400);
+    const glibcMatch = /GLIBC_[\d.]+[^\n]*/i.exec(versionOutput);
+    const executableOk = verRes.code === 0 && !glibcMatch;
+    const glibcWarning = glibcMatch
+      ? `远端 GLIBC 版本偏低（${glibcMatch[0].trim()}），建议改选仓库内置 glibc 2.31 兼容包重新分发`
+      : undefined;
+
+    if (executableOk) {
+      this.store.updateNodeScipClangPath(node.id, targetPath);
+    }
+
+    return {
+      ok: true,
+      nodeId: node.id,
+      binaryName: cleanName,
+      remotePath: targetPath,
+      isBundle: false,
+      sizeBytes: stat.size,
+      executableOk,
+      versionOutput: versionOutput || undefined,
+      glibcWarning,
+    };
+  }
+
+  /**
+   * Streams a local scip-clang bundle or binary from `tools/bin/<binaryName>` to a remote Linux build node over SFTP.
    */
   async deployScipClangBinary(
     nodeId: string,
@@ -482,82 +679,18 @@ export class RemoteScipRunner extends EventEmitter {
       throw new Error("非法的二进制文件名（不允许包含路径分隔符或 ..）");
     }
 
-    const localPath = path.resolve(this.toolsBinDir, cleanName);
-    const relCheck = path.relative(this.toolsBinDir, localPath);
-    if (relCheck.startsWith("..") || path.isAbsolute(relCheck) || !fs.existsSync(localPath)) {
-      throw new Error(`本地 tools/bin 目录下未找到二进制文件: ${cleanName}`);
-    }
-    const stat = fs.statSync(localPath);
-    if (!stat.isFile() || stat.size === 0) {
-      throw new Error(`无效的二进制文件: ${cleanName}`);
-    }
-
-    const defaultRemotePath =
-      node.scipClangPath && node.scipClangPath.includes("/")
-        ? node.scipClangPath
-        : `${(node.workDir || "/tmp/code-mcp-scip").replace(/\/+$/, "")}/bin/${cleanName}`;
-    const targetPath = (remoteTargetPath?.trim() || defaultRemotePath).replace(/\/+$/, "");
-    if (!targetPath || targetPath.includes("\0") || /[\r\n]/.test(targetPath)) {
-      throw new Error("远端目标路径格式无效");
-    }
-
-    const remoteDir = path.posix.dirname(targetPath);
-    const remoteTmp = `${targetPath}.part.${crypto.randomBytes(3).toString("hex")}`;
     const creds = this.store.decryptNodeCredentials(node);
-
     let session: RemoteSshSession | undefined;
     try {
       session = await this.transport.connect(node, creds);
-      if (remoteDir && remoteDir !== ".") {
-        const mkRes = await session.exec(`mkdir -p ${shellQuote(remoteDir)}`);
-        if (mkRes.code !== 0) {
-          throw new Error(`远端创建目录失败 (${remoteDir}): ${mkRes.stderr || mkRes.stdout}`);
-        }
-      }
-
-      if (session.uploadFile) {
-        await session.uploadFile(remoteTmp, localPath);
-      } else {
-        await session.uploadBuffer(remoteTmp, fs.readFileSync(localPath));
-      }
-
-      const swapRes = await session.exec(
-        `chmod +x ${shellQuote(remoteTmp)} && mv -f ${shellQuote(remoteTmp)} ${shellQuote(targetPath)}`
-      );
-      if (swapRes.code !== 0) {
-        await session.exec(`rm -f ${shellQuote(remoteTmp)}`).catch(() => {});
-        throw new Error(`远端授权或落盘失败: ${swapRes.stderr || swapRes.stdout}`);
-      }
-
-      const verRes = await session.exec(`${shellQuote(targetPath)} --version 2>&1`);
-      const versionOutput = (verRes.stdout || verRes.stderr || "").trim().slice(0, 400);
-      const glibcMatch = /GLIBC_[\d.]+[^\n]*/i.exec(versionOutput);
-      const executableOk = verRes.code === 0 && !glibcMatch;
-      const glibcWarning = glibcMatch
-        ? `远端 GLIBC 版本偏低（${glibcMatch[0].trim()}），建议改选低 GLIBC 兼容版（如 scip-clang-v0.3.3-x86_64-linux）重新分发`
-        : undefined;
-
-      if (executableOk) {
-        this.store.updateNodeScipClangPath(node.id, targetPath);
-      }
-
-      return {
-        ok: true,
-        nodeId: node.id,
-        binaryName: cleanName,
-        remotePath: targetPath,
-        sizeBytes: stat.size,
-        executableOk,
-        versionOutput: versionOutput || undefined,
-        glibcWarning,
-      };
+      return await this.deployBinaryOverSession(session, node, cleanName, remoteTargetPath);
     } catch (err) {
       return {
         ok: false,
         nodeId: node.id,
-        binaryName: cleanName,
-        remotePath: targetPath,
-        sizeBytes: stat.size,
+        binaryName: binaryName.trim(),
+        remotePath: remoteTargetPath?.trim() || node.scipClangPath || "",
+        sizeBytes: 0,
         executableOk: false,
         error: err instanceof Error ? err.message : String(err),
       };
@@ -588,16 +721,19 @@ export class RemoteScipRunner extends EventEmitter {
     }
     const creds = this.store.decryptNodeCredentials(node);
     const nodeBin = node.nodePath || "node";
-    const scipBin = node.scipClangPath || "scip-clang";
+    const scipBin = (node.scipClangPath || "").trim();
 
     let session: RemoteSshSession | undefined;
     try {
       session = await this.transport.connect(node, creds);
+      const scipCheckCmd = scipBin
+        ? `if [ -x ${shellQuote(scipBin)} ] || command -v ${shellQuote(scipBin)} >/dev/null 2>&1; then echo "SCIP:OK"; else echo "SCIP:MISSING"; fi`
+        : `echo "SCIP:AUTO"`;
       const probeParts = [
         `echo "OS:$(uname -srm 2>/dev/null || echo unknown)"`,
         `echo "GLIBC:$(ldd --version 2>&1 | head -n 1 || echo unknown)"`,
         `echo "NODE:$(${shellQuote(nodeBin)} -v 2>&1 || echo MISSING)"`,
-        `if [ -x ${shellQuote(scipBin)} ] || command -v ${shellQuote(scipBin)} >/dev/null 2>&1; then echo "SCIP:OK"; else echo "SCIP:MISSING"; fi`,
+        scipCheckCmd,
       ];
       if (node.defaultSysroot) {
         probeParts.push(
@@ -698,6 +834,47 @@ export class RemoteScipRunner extends EventEmitter {
       session = await this.transport.connect(node, creds);
       logLine("SSH 连接成功");
 
+      // 1a. Ensure scip-clang exists on remote node; auto-deploy repo-bundled glibc 2.31 package if missing!
+      let effectiveScipBin = (node.scipClangPath || "").trim();
+      let needAutoDeploy = !effectiveScipBin || effectiveScipBin === "auto";
+      if (!needAutoDeploy) {
+        const scipCheck = await session.exec(
+          `if [ -x ${shellQuote(effectiveScipBin)} ] || command -v ${shellQuote(effectiveScipBin)} >/dev/null 2>&1; then echo SCIP_READY; else echo SCIP_MISSING; fi`
+        );
+        if (scipCheck.stdout.includes("SCIP_MISSING")) {
+          needAutoDeploy = true;
+        }
+      }
+
+      if (needAutoDeploy) {
+        const localBins = this.listLocalScipBinaries();
+        const chosen = localBins[0];
+        if (!chosen) {
+          throw new Error(
+            `远端未检测到 scip-clang (${effectiveScipBin || "未配置"})，且服务端 tools/bin/ 下暂无可自动分发的安装包`
+          );
+        }
+        job.state = "deploying_scip";
+        job.percent = 15;
+        job.currentStep = `远端未安装 scip-clang，正在自动经 SFTP 分发内置包 (${chosen.name})...`;
+        logLine(job.currentStep);
+
+        const deployRes = await this.deployBinaryOverSession(
+          session,
+          node,
+          chosen.name,
+          undefined,
+          logLine
+        );
+        if (!deployRes.ok || !deployRes.executableOk) {
+          throw new Error(
+            `自动分发 scip-clang 失败：${deployRes.glibcWarning || deployRes.error || deployRes.versionOutput || "远端不可执行"}`
+          );
+        }
+        effectiveScipBin = deployRes.remotePath;
+        logLine(`自动分发成功并已记住远端路径：${effectiveScipBin}`);
+      }
+
       // 1b. Optional Stage 1: Update remote source repository before build/SCIP
       if (binding.autoGitPull) {
         job.state = "updating_code";
@@ -782,7 +959,7 @@ export class RemoteScipRunner extends EventEmitter {
         "--project-root",
         shellQuote(binding.remoteProjectRoot),
         "--scip-clang",
-        shellQuote(node.scipClangPath || "scip-clang"),
+        shellQuote(effectiveScipBin || "scip-clang"),
         "--output",
         shellQuote(remoteScipOut),
         "--branch",

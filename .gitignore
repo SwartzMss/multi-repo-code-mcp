@@ -1,10 +1,13 @@
 node_modules/
 dist/
 data/
-tools/bin/
+tools/bin/*
+!tools/bin/*.tar.gz
+!tools/bin/*.sha256
 .env
 config/repos.json
 config/static-tokens.json
 config/remote-nodes.json
+config/system-settings.json
 *.log
 *.scip

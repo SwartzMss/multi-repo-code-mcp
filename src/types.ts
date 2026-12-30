@@ -263,6 +263,7 @@ export interface RemoteScipMissingHeader {
 export type RemoteScipJobState =
   | "queued"
   | "connecting"
+  | "deploying_scip"
   | "updating_code"
   | "building"
   | "uploading_script"

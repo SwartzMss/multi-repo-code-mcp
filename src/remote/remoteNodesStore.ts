@@ -27,7 +27,7 @@ export interface UpsertNodeInput {
   secret?: string;
   /** Optional plaintext passphrase for encrypted private keys */
   passphrase?: string;
-  scipClangPath: string;
+  scipClangPath?: string;
   nodePath?: string;
   workDir?: string;
   defaultSysroot?: string;
@@ -221,7 +221,7 @@ export class RemoteNodesStore {
       privateKeyPath: input.privateKeyPath?.trim() || undefined,
       encryptedSecret,
       encryptedPassphrase,
-      scipClangPath: input.scipClangPath.trim() || "scip-clang",
+      scipClangPath: (input.scipClangPath ?? "").trim(),
       nodePath: input.nodePath?.trim() || "node",
       workDir: input.workDir?.trim() || "/tmp/code-mcp-scip",
       defaultSysroot: input.defaultSysroot?.trim() || undefined,

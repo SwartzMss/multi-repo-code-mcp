@@ -813,8 +813,8 @@
           <input id="rnPassphrase" class="input mono" type="password" placeholder="若私钥未设口令可留空" />
         </div>
         <div class="field full">
-          <label for="rnScipClangPath">远端 scip-clang 可执行文件路径 *</label>
-          <input id="rnScipClangPath" class="input mono" placeholder="/opt/tools/scip-clang-x86_64-linux" />
+          <label for="rnScipClangPath">可选：远端 scip-clang 路径（留空则首次运行自动经 SFTP 分发仓库内置 glibc 2.31 兼容包）</label>
+          <input id="rnScipClangPath" class="input mono" placeholder="留空自动分发（默认解压到远端工作目录/tools 并定位 run-scip-clang）" />
         </div>
         <div class="field">
           <label for="rnNodePath">远端 Node 路径</label>
@@ -926,8 +926,8 @@
           <div id="deployBinaryHint" style="font-size:11.5px;color:var(--text-muted);margin-top:4px;"></div>
         </div>
         <div class="field">
-          <label for="deployTargetPath">远端编译机落盘路径（将自动 mkdir -p 并 chmod +x）*</label>
-          <input id="deployTargetPath" class="input mono" placeholder="/opt/tools/scip-clang-x86_64-linux" />
+          <label for="deployTargetPath">远端安装目录或落盘路径（.tar.gz 目录包会自动解压保留完整目录并回写 run-scip-clang）</label>
+          <input id="deployTargetPath" class="input mono" placeholder="留空默认安装到编译机工作目录/tools" />
         </div>
         <div id="deployResultBox" class="probe-strip info hidden"></div>
       </div>

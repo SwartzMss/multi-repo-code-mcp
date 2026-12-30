@@ -71,7 +71,7 @@ const RemoteNodeUpsertSchema = z.object({
   privateKeyPath: z.string().max(400).optional(),
   secret: z.string().max(16_000).optional(),
   passphrase: z.string().max(500).optional(),
-  scipClangPath: z.string().trim().min(1, "请填写远端 scip-clang 路径").max(400),
+  scipClangPath: z.string().trim().max(400).optional().default(""),
   nodePath: z.string().max(200).optional(),
   workDir: z.string().max(400).optional(),
   defaultSysroot: z.string().max(400).optional(),

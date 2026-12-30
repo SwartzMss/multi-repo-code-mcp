@@ -86,7 +86,7 @@ function renderRemoteNodesList() {
             '<div><b>SSH 连通</b> · ' + esc(probe.os || '-') + '</div>' +
             '<div class="mono" style="font-size:11px;margin-top:3px;">' +
               'Node: ' + esc(probe.nodeVersion || '未找到') +
-              ' · scip-clang: ' + (scipOk ? '就绪' : '未找到/不可执行') +
+              ' · scip-clang: ' + (scipOk ? '就绪' : '未安装（首次执行自动分发内置包）') +
               (probe.glibc ? (' · ' + esc(probe.glibc)) : '') +
               (probe.sysrootFound !== undefined ? (' · Sysroot: ' + (probe.sysrootFound ? '存在' : '缺失')) : '') +
             '</div>' +
@@ -113,7 +113,7 @@ function renderRemoteNodesList() {
       '</div>' +
       '<div class="remote-node-meta mono">' +
         '<div>SSH：<b>' + esc(n.username + '@' + n.host + ':' + n.port) + '</b> · 已绑 ' + bindCount + ' 个任务</div>' +
-        '<div>scip-clang：' + esc(n.scipClangPath) + '</div>' +
+        '<div>scip-clang：' + (n.scipClangPath ? esc(n.scipClangPath) : '<span style="color:var(--primary);">自动分发（首次执行自动安装内置 glibc 2.31 兼容包）</span>') + '</div>' +
         (n.defaultTarget ? ('<div>默认 Target：' + esc(n.defaultTarget) + '</div>') : '') +
         (n.defaultSysroot ? ('<div>默认 Sysroot：' + esc(n.defaultSysroot) + '</div>') : '') +
       '</div>' +
@@ -261,7 +261,7 @@ function openRemoteNodeModal(nodeId = null) {
   document.getElementById('rnKeyPath').value = node ? (node.privateKeyPath || '') : '~/.ssh/id_rsa';
   document.getElementById('rnSecret').value = '';
   document.getElementById('rnPassphrase').value = '';
-  document.getElementById('rnScipClangPath').value = node ? node.scipClangPath : '/opt/tools/scip-clang-x86_64-linux';
+  document.getElementById('rnScipClangPath').value = node ? (node.scipClangPath || '') : '';
   document.getElementById('rnNodePath').value = node ? (node.nodePath || 'node') : 'node';
   document.getElementById('rnWorkDir').value = node ? (node.workDir || '/tmp/code-mcp-scip') : '/tmp/code-mcp-scip';
   document.getElementById('rnDefaultTarget').value = node ? (node.defaultTarget || '') : '';
@@ -539,8 +539,20 @@ function closeDiagModal() {
 function syncDeployBinaryHint() {
   const sel = document.getElementById('deployBinarySelect');
   const hint = document.getElementById('deployBinaryHint');
+  const targetInput = document.getElementById('deployTargetPath');
   const chosen = (remoteState.localBinaries || []).find(b => b.name === sel.value);
   hint.textContent = chosen ? (chosen.sizeMb + ' MB · ' + chosen.hint) : '';
+  const node = (remoteState.nodes || []).find(n => n.id === remoteState.deployNodeId);
+  if (chosen && node && targetInput) {
+    const baseWork = (node.workDir || '/tmp/code-mcp-scip').replace(/\/+$/, '');
+    if (chosen.isBundle) {
+      targetInput.value = baseWork + '/tools';
+    } else {
+      targetInput.value = (node.scipClangPath && node.scipClangPath.includes('/') && !node.scipClangPath.endsWith('/run-scip-clang'))
+        ? node.scipClangPath
+        : (baseWork + '/bin/' + chosen.name);
+    }
+  }
 }
 
 async function openDeployScipModal(nodeId) {
@@ -555,10 +567,8 @@ async function openDeployScipModal(nodeId) {
   resBox.textContent = '';
   resBox.classList.add('hidden');
 
-  const defaultPath = (node.scipClangPath && node.scipClangPath.includes('/'))
-    ? node.scipClangPath
-    : ((node.workDir || '/tmp/code-mcp-scip').replace(/\/+$/, '') + '/bin/scip-clang');
-  document.getElementById('deployTargetPath').value = defaultPath;
+  const defaultDir = (node.workDir || '/tmp/code-mcp-scip').replace(/\/+$/, '') + '/tools';
+  document.getElementById('deployTargetPath').value = defaultDir;
 
   const sel = document.getElementById('deployBinarySelect');
   sel.innerHTML = '<option value="">正在读取服务端 tools/bin/...</option>';
@@ -568,8 +578,8 @@ async function openDeployScipModal(nodeId) {
     const data = await api('/admin/api/remote-nodes/local-binaries');
     remoteState.localBinaries = data.binaries || [];
     if (remoteState.localBinaries.length === 0) {
-      sel.innerHTML = '<option value="">tools/bin/ 目录下未找到 scip-clang 二进制</option>';
-      document.getElementById('deployBinaryHint').textContent = '请先将 Linux x86_64 的 scip-clang 二进制文件放入服务端 tools/bin/ 目录。';
+      sel.innerHTML = '<option value="">tools/bin/ 目录下未找到 scip-clang 安装包</option>';
+      document.getElementById('deployBinaryHint').textContent = '请确认服务端 tools/bin/ 目录下包含 scip-clang 安装包。';
     } else {
       sel.innerHTML = remoteState.localBinaries
         .map(b => '<option value="' + esc(b.name) + '">' + esc(b.name + ' (' + b.sizeMb + ' MB)') + '</option>')
@@ -596,28 +606,29 @@ async function submitDeployScip() {
   const nodeId = remoteState.deployNodeId;
   const binaryName = document.getElementById('deployBinarySelect').value;
   const targetPath = document.getElementById('deployTargetPath').value.trim();
-  if (!nodeId || !binaryName || !targetPath) {
-    errEl.textContent = '请选择本地二进制并填写远端落盘路径';
+  if (!nodeId || !binaryName) {
+    errEl.textContent = '请选择本地 scip-clang 安装包';
     errEl.classList.remove('hidden');
     return;
   }
 
   btn.disabled = true;
-  btn.textContent = 'SFTP 传输中...';
+  btn.textContent = 'SFTP 分发解压中...';
   resBox.className = 'probe-strip info';
-  resBox.textContent = '正在经 SFTP 流式上传 ' + binaryName + ' 至 ' + targetPath + '（大文件约需 10~40 秒，请稍候）...';
+  resBox.textContent = '正在经 SFTP 流式上传 ' + binaryName + ' 并在远端安装校验，请稍候...';
   resBox.classList.remove('hidden');
 
   try {
     const res = await api('/admin/api/remote-nodes/deploy-scip-clang', {
       method: 'POST',
-      body: JSON.stringify({ nodeId, binaryName, targetPath })
+      body: JSON.stringify({ nodeId, binaryName, targetPath: targetPath || undefined })
     });
     if (res.executableOk) {
       resBox.className = 'probe-strip ok';
       resBox.innerHTML =
-        '<div><b>分发成功且远端可执行</b>（已自动更新编译机的 scip-clang 路径）</div>' +
-        '<div class="mono" style="font-size:11px;margin-top:3px;">路径：' + esc(res.remotePath) +
+        '<div><b>分发成功且远端可执行</b>（已自动更新编译机 scipClangPath）</div>' +
+        '<div class="mono" style="font-size:11px;margin-top:3px;">入口：' + esc(res.remotePath) +
+        (res.installDir ? (' · 保留目录：' + esc(res.installDir)) : '') +
         (res.versionOutput ? (' · 输出：' + esc(res.versionOutput)) : '') + '</div>';
       showToast('已分发 scip-clang 到远端编译机', 'success');
       await loadRemoteNodes();
