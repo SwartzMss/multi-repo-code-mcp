@@ -143,6 +143,7 @@ document.addEventListener('keydown', (ev) => {
     closeLoginModal();
     closeRemoteNodeModal();
     closeScipBindingModal();
+    closeFullBuildModal();
     closeDeployScipModal();
     closeDiagModal();
     document.getElementById('logModal').classList.remove('open');
@@ -160,6 +161,35 @@ document.getElementById('btnAddScipBinding').addEventListener('click', () => ope
 document.getElementById('btnCloseScipBindingModal').addEventListener('click', closeScipBindingModal);
 document.getElementById('btnCancelScipBindingModal').addEventListener('click', closeScipBindingModal);
 document.getElementById('btnSubmitScipBinding').addEventListener('click', submitScipBindingForm);
+
+document.querySelectorAll('.seg-btn[data-remote-tab]').forEach(btn => {
+  btn.addEventListener('click', () => setRemoteBuildTab(btn.dataset.remoteTab));
+});
+document.getElementById('btnAddFullBuild').addEventListener('click', () => openFullBuildModal(null));
+document.getElementById('btnCloseFullBuildModal').addEventListener('click', closeFullBuildModal);
+document.getElementById('btnCancelFullBuildModal').addEventListener('click', closeFullBuildModal);
+document.getElementById('btnSubmitFullBuild').addEventListener('click', submitFullBuildForm);
+document.getElementById('fbNodeId').addEventListener('change', (ev) => {
+  const node = (remoteState.nodes || []).find(n => n.id === ev.target.value);
+  if (node && node.platform) document.getElementById('fbVariant').value = node.platform;
+});
+document.getElementById('fbModulesList').addEventListener('change', (ev) => {
+  const cb = ev.target.closest('.fb-mod-cb');
+  if (!cb) return;
+  cb.closest('.fb-mod-row')?.classList.toggle('checked', cb.checked);
+});
+document.getElementById('btnFbSelectAllRepos').addEventListener('click', () => {
+  document.querySelectorAll('#fbModulesList .fb-mod-cb').forEach(cb => {
+    cb.checked = true;
+    cb.closest('.fb-mod-row')?.classList.add('checked');
+  });
+});
+document.getElementById('btnFbClearRepos').addEventListener('click', () => {
+  document.querySelectorAll('#fbModulesList .fb-mod-cb').forEach(cb => {
+    cb.checked = false;
+    cb.closest('.fb-mod-row')?.classList.remove('checked');
+  });
+});
 
 document.getElementById('btnCloseDeployScipModal').addEventListener('click', closeDeployScipModal);
 document.getElementById('btnCancelDeployScipModal').addEventListener('click', closeDeployScipModal);
@@ -190,13 +220,20 @@ document.getElementById('view-remote').addEventListener('click', (ev) => {
   if (act === 'test-node') testRemoteNode(id);
   else if (act === 'open-add-node') openRemoteNodeModal(null);
   else if (act === 'open-add-binding') openScipBindingModal(null);
+  else if (act === 'open-add-full') openFullBuildModal(null);
   else if (act === 'deploy-scip') openDeployScipModal(id);
   else if (act === 'edit-node') openRemoteNodeModal(id);
   else if (act === 'del-node') deleteRemoteNode(id);
   else if (act === 'run-binding') runRemoteScipBinding(id);
+  else if (act === 'run-binding-skip') runRemoteScipBinding(id, undefined, true);
   else if (act === 'sample-binding') runRemoteScipBinding(id, 10);
   else if (act === 'edit-binding') openScipBindingModal(id);
   else if (act === 'del-binding') deleteScipBinding(id);
+  else if (act === 'run-full') runFullBuildGroup(id);
+  else if (act === 'run-full-skip') runFullBuildGroup(id, { skipBuild: true });
+  else if (act === 'run-full-one') runFullBuildGroup(id, { skipBuild: true, onlyRepoId: btn.dataset.repoId });
+  else if (act === 'edit-full') openFullBuildModal(id);
+  else if (act === 'del-full') deleteFullBuild(id);
   else if (act === 'job-logs') openScipJobLogs(id);
   else if (act === 'job-diag') openScipDiagModal(id);
   else if (act === 'job-graph') {
@@ -264,11 +301,17 @@ document.getElementById('strategyBindingsTbody').addEventListener('click', (ev) 
   const act = btn.dataset.strategyAction;
   const id = btn.dataset.id;
   if (act === 'save-sched') saveInlineBindingSchedule(id);
+  else if (act === 'save-full-sched') saveInlineFullBuildSchedule(id);
   else if (act === 'run-now') {
     runRemoteScipBinding(id);
     switchView('remote');
+  } else if (act === 'run-full-now') {
+    runFullBuildGroup(id);
+    switchView('remote');
   } else if (act === 'edit-bind') {
     openScipBindingModal(id);
+  } else if (act === 'edit-full-bind') {
+    openFullBuildModal(id);
   }
 });
 

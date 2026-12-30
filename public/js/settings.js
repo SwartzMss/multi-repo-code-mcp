@@ -70,17 +70,67 @@ function renderSystemSettingsView() {
 
   const tbody = document.getElementById('strategyBindingsTbody');
   if (tbody) {
+    const fullBuilds = data.fullBuilds || [];
     const bindings = data.bindings || [];
     const nodesById = new Map((data.nodes || []).map(n => [n.id, n]));
     const jobs = data.recentScipJobs || [];
 
-    if (bindings.length === 0) {
+    if (fullBuilds.length === 0 && bindings.length === 0) {
       tbody.innerHTML =
         '<tr><td colspan="5" class="empty-cell">' +
-          '尚未配置远端 SCIP 构建任务。请前往「远端编译机」新增编译节点并绑定仓库构建任务。' +
+          '尚未配置远端 SCIP 构建任务。请前往「远端编译机」创建全量源码构建组或绑定模块编译任务。' +
         '</td></tr>';
     } else {
-      tbody.innerHTML = bindings.map(b => {
+      const fullRows = fullBuilds.map(g => {
+        const node = nodesById.get(g.nodeId);
+        const latestJob = jobs.find(j => j.groupId === g.id);
+        let lastStatusHtml = '<span style="color:var(--text-muted);">尚未运行</span>';
+        if (latestJob) {
+          if (latestJob.state === 'completed') {
+            lastStatusHtml =
+              '<span class="status-done">成功 · ' + fmtNum(latestJob.symbolCount || 0) + ' 符号</span>' +
+              '<div class="mono" style="font-size:11px;color:var(--text-muted);">' + esc(new Date(latestJob.startedAt).toLocaleString()) + '</div>';
+          } else if (latestJob.state === 'failed') {
+            lastStatusHtml =
+              '<span class="status-err">失败</span>' +
+              '<div class="mono" style="font-size:11px;color:var(--text-muted);">' + esc(new Date(latestJob.startedAt).toLocaleString()) + '</div>';
+          } else {
+            lastStatusHtml = '<span class="status-active">执行中 · ' + (latestJob.percent || 0) + '%</span>';
+          }
+        }
+        const stepPills = [];
+        if (g.syncCommand) stepPills.push('<span class="pill-default">全量同步</span>');
+        stepPills.push('<span class="schedule-pill">全量构建</span>');
+        stepPills.push('<span class="scip-chip-xs">批量 SCIP (' + (g.modules || []).length + '库)</span>');
+        if (cfg.scipAutoRefreshLocalRepo !== false) stepPills.push('<span class="meta-chip">联动本机</span>');
+
+        return '<tr>' +
+          '<td>' +
+            '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+              '<span class="schedule-pill">全量</span>' +
+              '<span class="mono" style="font-weight:600;">' + esc(g.name) + '</span>' +
+              '<span class="scip-chip-xs">' + esc(g.variant) + '</span>' +
+            '</div>' +
+            '<div class="mono" style="font-size:11px;color:var(--text-muted);margin-top:3px;">编译机: ' + esc(node ? node.name : g.nodeId) + ' · ' + (g.modules || []).length + ' 个仓库</div>' +
+          '</td>' +
+          '<td>' +
+            '<div style="display:flex;align-items:center;gap:6px;">' +
+              '<input type="text" class="input mono strategy-time-input" data-full-sched-input="' + esc(g.id) + '" value="' + esc(g.scheduleTime || '') + '" placeholder="如 02:00" />' +
+              '<button type="button" class="btn-xs subtle" data-strategy-action="save-full-sched" data-id="' + esc(g.id) + '">保存</button>' +
+            '</div>' +
+          '</td>' +
+          '<td><div style="display:flex;gap:5px;flex-wrap:wrap;">' + stepPills.join('') + '</div></td>' +
+          '<td style="font-size:12px;">' + lastStatusHtml + '</td>' +
+          '<td class="actions-cell">' +
+            '<div class="actions-group">' +
+              '<button type="button" class="btn-xs accent" data-strategy-action="run-full-now" data-id="' + esc(g.id) + '">立即运行</button>' +
+              '<button type="button" class="btn-xs subtle" data-strategy-action="edit-full-bind" data-id="' + esc(g.id) + '">编辑</button>' +
+            '</div>' +
+          '</td>' +
+        '</tr>';
+      });
+
+      const modRows = bindings.map(b => {
         const node = nodesById.get(b.nodeId);
         const latestJob = jobs.find(j => j.bindingId === b.id);
         let lastStatusHtml = '<span style="color:var(--text-muted);">尚未运行</span>';
@@ -102,15 +152,16 @@ function renderSystemSettingsView() {
 
         const stepPills = [];
         if (b.autoGitPull) stepPills.push('<span class="pill-default">拉最新代码</span>');
-        if (b.remoteBuildCommand) stepPills.push('<span class="schedule-pill" title="' + esc(b.remoteBuildCommand) + '">前置构建</span>');
+        if (b.remoteBuildCommand) stepPills.push('<span class="schedule-pill" title="' + esc(b.remoteBuildCommand) + '">模块构建</span>');
         stepPills.push('<span class="scip-chip-xs">SCIP L2</span>');
         if (cfg.scipAutoRefreshLocalRepo !== false) {
-          stepPills.push('<span class="meta-chip">联动本机刷新</span>');
+          stepPills.push('<span class="meta-chip">联动本机</span>');
         }
 
         return '<tr>' +
           '<td>' +
             '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+              '<span class="meta-chip">模块</span>' +
               '<span class="mono" style="font-weight:600;">' + esc(b.repoId) + '</span>' +
               '<span class="meta-chip">' + esc(b.branch) + '</span>' +
               '<span class="scip-chip-xs">' + esc(b.variant) + '</span>' +
@@ -122,18 +173,19 @@ function renderSystemSettingsView() {
               '<input type="text" class="input mono strategy-time-input" data-sched-input="' + esc(b.id) + '" value="' + esc(b.scheduleTime || '') + '" placeholder="如 03:00" />' +
               '<button type="button" class="btn-xs subtle" data-strategy-action="save-sched" data-id="' + esc(b.id) + '">保存</button>' +
             '</div>' +
-            '<div style="font-size:11px;color:var(--text-muted);margin-top:3px;">留空仅手动触发</div>' +
           '</td>' +
           '<td><div style="display:flex;gap:5px;flex-wrap:wrap;">' + stepPills.join('') + '</div></td>' +
           '<td style="font-size:12px;">' + lastStatusHtml + '</td>' +
           '<td class="actions-cell">' +
             '<div class="actions-group">' +
               '<button type="button" class="btn-xs accent" data-strategy-action="run-now" data-id="' + esc(b.id) + '">立即运行</button>' +
-              '<button type="button" class="btn-xs subtle" data-strategy-action="edit-bind" data-id="' + esc(b.id) + '">编辑流水线</button>' +
+              '<button type="button" class="btn-xs subtle" data-strategy-action="edit-bind" data-id="' + esc(b.id) + '">编辑</button>' +
             '</div>' +
           '</td>' +
         '</tr>';
-      }).join('');
+      });
+
+      tbody.innerHTML = fullRows.concat(modRows).join('');
     }
   }
 
@@ -222,6 +274,22 @@ async function saveInlineBindingSchedule(bindingId) {
       body: JSON.stringify({ bindingId, scheduleTime })
     });
     showToast(scheduleTime ? ('已更新每日定时为 ' + scheduleTime) : '已清空定时（改为仅手动触发）', 'success');
+    await loadSystemSettings();
+    if (typeof loadRemoteNodes === 'function') loadRemoteNodes();
+  } catch (err) {
+    showToast('保存排程失败：' + err.message, 'error');
+  }
+}
+
+async function saveInlineFullBuildSchedule(groupId) {
+  const inp = document.querySelector('[data-full-sched-input="' + CSS.escape(groupId) + '"]');
+  const scheduleTime = inp ? inp.value.trim() : '';
+  try {
+    await api('/admin/api/full-builds/schedule', {
+      method: 'PATCH',
+      body: JSON.stringify({ groupId, scheduleTime })
+    });
+    showToast(scheduleTime ? ('已更新全量构建定时为 ' + scheduleTime) : '已清空定时（改为仅手动触发）', 'success');
     await loadSystemSettings();
     if (typeof loadRemoteNodes === 'function') loadRemoteNodes();
   } catch (err) {

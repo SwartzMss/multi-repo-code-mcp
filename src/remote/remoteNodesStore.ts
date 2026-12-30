@@ -4,6 +4,8 @@ import path from "node:path";
 import type {
   RemoteBuildNode,
   RemoteBuildNodePublic,
+  RemoteFullBuildGroup,
+  RemoteFullBuildModule,
   RemoteScipBinding,
 } from "../types.js";
 
@@ -12,6 +14,7 @@ const ENC_PREFIX = "enc:v1:";
 interface PersistedRemoteData {
   nodes: RemoteBuildNode[];
   bindings: RemoteScipBinding[];
+  fullBuilds?: RemoteFullBuildGroup[];
 }
 
 export interface UpsertNodeInput {
@@ -32,7 +35,25 @@ export interface UpsertNodeInput {
   workDir?: string;
   defaultSysroot?: string;
   defaultTarget?: string;
+  envSetupCmd?: string;
   description?: string;
+}
+
+export interface UpsertFullBuildGroupInput {
+  id?: string;
+  name: string;
+  nodeId: string;
+  variant: string;
+  workspaceRoot: string;
+  syncCommand?: string;
+  buildCommand: string;
+  sharedCompdbPath?: string;
+  targetTriple?: string;
+  sysroot?: string;
+  extraArgs?: string[];
+  jobs?: number;
+  scheduleTime?: string;
+  modules: RemoteFullBuildModule[];
 }
 
 export interface UpsertBindingInput {
@@ -122,6 +143,7 @@ export function toPublicRemoteNode(node: RemoteBuildNode): RemoteBuildNodePublic
     workDir: node.workDir || "/tmp/code-mcp-scip",
     defaultSysroot: node.defaultSysroot,
     defaultTarget: node.defaultTarget,
+    envSetupCmd: node.envSetupCmd,
     description: node.description,
     createdAt: node.createdAt,
     updatedAt: node.updatedAt,
@@ -135,7 +157,7 @@ export function toPublicRemoteNode(node: RemoteBuildNode): RemoteBuildNodePublic
 export class RemoteNodesStore {
   private readonly filePath: string;
   private readonly secretSeed: string;
-  private data: PersistedRemoteData = { nodes: [], bindings: [] };
+  private data: PersistedRemoteData = { nodes: [], bindings: [], fullBuilds: [] };
 
   constructor(filePath: string, secretSeed: string) {
     this.filePath = path.resolve(filePath);
@@ -145,7 +167,7 @@ export class RemoteNodesStore {
 
   private loadFromDisk(): void {
     if (!fs.existsSync(this.filePath)) {
-      this.data = { nodes: [], bindings: [] };
+      this.data = { nodes: [], bindings: [], fullBuilds: [] };
       return;
     }
     try {
@@ -153,9 +175,10 @@ export class RemoteNodesStore {
       this.data = {
         nodes: Array.isArray(parsed.nodes) ? parsed.nodes : [],
         bindings: Array.isArray(parsed.bindings) ? parsed.bindings : [],
+        fullBuilds: Array.isArray(parsed.fullBuilds) ? parsed.fullBuilds : [],
       };
     } catch {
-      this.data = { nodes: [], bindings: [] };
+      this.data = { nodes: [], bindings: [], fullBuilds: [] };
     }
   }
 
@@ -226,6 +249,7 @@ export class RemoteNodesStore {
       workDir: input.workDir?.trim() || "/tmp/code-mcp-scip",
       defaultSysroot: input.defaultSysroot?.trim() || undefined,
       defaultTarget: input.defaultTarget?.trim() || undefined,
+      envSetupCmd: input.envSetupCmd?.trim() || undefined,
       description: input.description?.trim() || undefined,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
@@ -245,6 +269,7 @@ export class RemoteNodesStore {
     this.data.nodes = this.data.nodes.filter((n) => n.id !== id);
     if (this.data.nodes.length === before) return false;
     this.data.bindings = this.data.bindings.filter((b) => b.nodeId !== id);
+    this.data.fullBuilds = (this.data.fullBuilds ?? []).filter((g) => g.nodeId !== id);
     this.saveAtomic();
     return true;
   }
@@ -377,8 +402,127 @@ export class RemoteNodesStore {
   removeRepoBindings(repoId: string): void {
     const before = this.data.bindings.length;
     this.data.bindings = this.data.bindings.filter((b) => b.repoId !== repoId);
-    if (this.data.bindings.length !== before) {
+    let changed = this.data.bindings.length !== before;
+    const groups = this.data.fullBuilds ?? [];
+    for (const g of groups) {
+      const mBefore = g.modules.length;
+      g.modules = g.modules.filter((m) => m.repoId !== repoId);
+      if (g.modules.length !== mBefore) changed = true;
+    }
+    if (changed) {
       this.saveAtomic();
     }
+  }
+
+  /* --- Full-Source Build Groups (1 full build -> N module repositories) --- */
+  listFullBuilds(): RemoteFullBuildGroup[] {
+    return [...(this.data.fullBuilds ?? [])].sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  getFullBuild(id: string): RemoteFullBuildGroup | undefined {
+    return (this.data.fullBuilds ?? []).find((g) => g.id === id);
+  }
+
+  upsertFullBuild(input: UpsertFullBuildGroupInput): RemoteFullBuildGroup {
+    if (!this.getNodeInternal(input.nodeId)) {
+      throw new Error(`远端编译机不存在: ${input.nodeId}`);
+    }
+    const groups = this.data.fullBuilds ?? [];
+    const now = new Date().toISOString();
+    const existing = input.id ? groups.find((g) => g.id === input.id) : undefined;
+    const id = existing
+      ? existing.id
+      : (() => {
+          let base = slugifyId(input.id || `${input.name}-${input.variant}`, "full");
+          if (groups.some((g) => g.id === base)) {
+            base = `${base}-${crypto.randomBytes(2).toString("hex")}`;
+          }
+          return base;
+        })();
+
+    const scheduleTime = normalizeScheduleTime(input.scheduleTime);
+    const keepLastDate =
+      existing && existing.scheduleTime === scheduleTime ? existing.lastScheduledDate : undefined;
+
+    const cleanedModules: RemoteFullBuildModule[] = (input.modules ?? [])
+      .map((m) => ({
+        repoId: m.repoId.trim(),
+        branch: m.branch.trim() || "main",
+        modulePath: m.modulePath.trim(),
+        compdbPath: m.compdbPath.trim(),
+        extraArgs: (m.extraArgs ?? []).map((s) => s.trim()).filter(Boolean),
+      }))
+      .filter((m) => m.repoId && m.modulePath);
+
+    if (cleanedModules.length === 0) {
+      throw new Error("全量源码构建组至少需要勾选 1 个模块仓库");
+    }
+
+    const record: RemoteFullBuildGroup = {
+      id,
+      name: input.name.trim(),
+      nodeId: input.nodeId.trim(),
+      variant: input.variant.trim().toLowerCase() || "qnx",
+      workspaceRoot: input.workspaceRoot.trim().replace(/\/+$/, "") || "/",
+      syncCommand: input.syncCommand?.trim() || undefined,
+      buildCommand: input.buildCommand.trim(),
+      sharedCompdbPath: input.sharedCompdbPath?.trim() || undefined,
+      targetTriple: input.targetTriple?.trim() || undefined,
+      sysroot: input.sysroot?.trim() || undefined,
+      extraArgs: (input.extraArgs ?? []).map((s) => s.trim()).filter(Boolean),
+      jobs: typeof input.jobs === "number" && input.jobs > 0 ? Math.floor(input.jobs) : undefined,
+      scheduleTime,
+      lastScheduledDate: keepLastDate,
+      modules: cleanedModules,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
+
+    if (existing) {
+      this.data.fullBuilds = groups.map((g) => (g.id === id ? record : g));
+    } else {
+      this.data.fullBuilds = [...groups, record];
+    }
+    this.saveAtomic();
+    return record;
+  }
+
+  updateFullBuildSchedule(
+    groupId: string,
+    patch: { scheduleTime?: string }
+  ): RemoteFullBuildGroup | undefined {
+    const groups = this.data.fullBuilds ?? [];
+    const existing = groups.find((g) => g.id === groupId);
+    if (!existing) return undefined;
+    const nextSchedule =
+      patch.scheduleTime !== undefined
+        ? normalizeScheduleTime(patch.scheduleTime)
+        : existing.scheduleTime;
+    const updated: RemoteFullBuildGroup = {
+      ...existing,
+      scheduleTime: nextSchedule,
+      lastScheduledDate:
+        nextSchedule === existing.scheduleTime ? existing.lastScheduledDate : undefined,
+      updatedAt: new Date().toISOString(),
+    };
+    this.data.fullBuilds = groups.map((g) => (g.id === groupId ? updated : g));
+    this.saveAtomic();
+    return updated;
+  }
+
+  markFullBuildScheduledRun(groupId: string, ymd: string): void {
+    const existing = (this.data.fullBuilds ?? []).find((g) => g.id === groupId);
+    if (!existing) return;
+    existing.lastScheduledDate = ymd;
+    this.saveAtomic();
+  }
+
+  deleteFullBuild(id: string): boolean {
+    const groups = this.data.fullBuilds ?? [];
+    const next = groups.filter((g) => g.id !== id);
+    if (next.length === groups.length) return false;
+    this.data.fullBuilds = next;
+    this.saveAtomic();
+    return true;
   }
 }

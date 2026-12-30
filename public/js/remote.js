@@ -3,13 +3,16 @@ const remoteState = {
   loaded: false,
   nodes: [],
   bindings: [],
+  fullBuilds: [],
   jobs: [],
+  activeTab: 'full', // 'full' | 'module'
   probeResults: {}, // nodeId -> NodeProbeResult
   localBinaries: [],
   deployNodeId: null,
   diagBindingId: null,
   editingNodeId: null,
   editingBindingId: null,
+  editingFullBuildId: null,
   activeLogJobId: null
 };
 
@@ -20,13 +23,38 @@ async function loadRemoteNodes() {
     remoteState.loaded = true;
     remoteState.nodes = data.nodes || [];
     remoteState.bindings = data.bindings || [];
+    remoteState.fullBuilds = data.fullBuilds || [];
     remoteState.jobs = data.jobs || [];
+    // If user only has module bindings and no full builds yet, default tab cleanly to whichever has data
+    if (remoteState.fullBuilds.length === 0 && remoteState.bindings.length > 0 && !remoteState._tabTouched) {
+      remoteState.activeTab = 'module';
+    }
     const navCnt = document.getElementById('navRemoteCount');
     if (navCnt) navCnt.textContent = fmtNum(remoteState.nodes.length);
     renderRemoteView();
   } catch (err) {
     showToast('加载远端编译机失败：' + err.message, 'error');
   }
+}
+
+function setRemoteBuildTab(tab) {
+  remoteState.activeTab = tab === 'module' ? 'module' : 'full';
+  remoteState._tabTouched = true;
+  syncRemoteBuildTabUi();
+}
+
+function syncRemoteBuildTabUi() {
+  const isFull = remoteState.activeTab === 'full';
+  const fullCnt = document.getElementById('remoteFullCount');
+  const modCnt = document.getElementById('remoteModuleCount');
+  if (fullCnt) fullCnt.textContent = fmtNum((remoteState.fullBuilds || []).length);
+  if (modCnt) modCnt.textContent = fmtNum((remoteState.bindings || []).length);
+  document.getElementById('tabRemoteFull')?.classList.toggle('active', isFull);
+  document.getElementById('tabRemoteModule')?.classList.toggle('active', !isFull);
+  document.getElementById('remoteFullBuildsPane')?.classList.toggle('hidden', !isFull);
+  document.getElementById('remoteModuleBindingsPane')?.classList.toggle('hidden', isFull);
+  document.getElementById('btnAddFullBuild')?.classList.toggle('hidden', !isFull);
+  document.getElementById('btnAddScipBinding')?.classList.toggle('hidden', isFull);
 }
 
 function handleScipJobEvent(job, finished) {
@@ -56,7 +84,9 @@ function handleScipJobEvent(job, finished) {
 }
 
 function renderRemoteView() {
+  syncRemoteBuildTabUi();
   renderRemoteNodesList();
+  renderFullBuildsList();
   renderRemoteBindingsList();
   renderRemoteJobs();
 }
@@ -114,11 +144,79 @@ function renderRemoteNodesList() {
       '<div class="remote-node-meta mono">' +
         '<div>SSH：<b>' + esc(n.username + '@' + n.host + ':' + n.port) + '</b> · 已绑 ' + bindCount + ' 个任务</div>' +
         '<div>scip-clang：' + (n.scipClangPath ? esc(n.scipClangPath) : '<span style="color:var(--primary);">自动分发（首次执行自动安装内置 glibc 2.31 兼容包）</span>') + '</div>' +
+        (n.envSetupCmd ? ('<div>环境初始化：' + esc(n.envSetupCmd) + '</div>') : '') +
         (n.defaultTarget ? ('<div>默认 Target：' + esc(n.defaultTarget) + '</div>') : '') +
         (n.defaultSysroot ? ('<div>默认 Sysroot：' + esc(n.defaultSysroot) + '</div>') : '') +
       '</div>' +
       probeHtml +
     '</div>';
+  }).join('');
+}
+
+function renderFullBuildsList() {
+  const tbody = document.getElementById('fullBuildsTbody');
+  if (!tbody) return;
+  const groups = remoteState.fullBuilds || [];
+  const nodeById = new Map((remoteState.nodes || []).map(n => [n.id, n]));
+
+  if (groups.length === 0) {
+    const hasNodes = (remoteState.nodes || []).length > 0;
+    tbody.innerHTML = '<tr><td colspan="4" class="empty-cell">' +
+      '<div style="display:flex;flex-direction:column;align-items:center;gap:10px;padding:8px 0;">' +
+        '<div>' +
+          (hasNodes
+            ? '暂无全量源码构建组：一次全量构建可批量为勾选的多个子仓库分别生成并导入 SCIP L2。'
+            : '请先在上方新增一台远端编译机，再创建全量源码构建组或模块独立编译任务。') +
+        '</div>' +
+        (hasNodes
+          ? '<button type="button" class="btn btn-primary" data-remote-action="open-add-full">新建全量源码构建组</button>'
+          : '<button type="button" class="btn btn-primary" data-remote-action="open-add-node">先新增一台远端编译机</button>') +
+      '</div>' +
+    '</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = groups.map(g => {
+    const node = nodeById.get(g.nodeId);
+    const activeJob = (remoteState.jobs || []).find(
+      j => j.groupId === g.id && j.state !== 'completed' && j.state !== 'failed'
+    );
+    const mods = g.modules || [];
+    const modChips = mods.map(m =>
+      '<button type="button" class="fb-mod-chip" title="点击仅重跑该模块 SCIP（跳过全量构建）" ' +
+        'data-remote-action="run-full-one" data-id="' + esc(g.id) + '" data-repo-id="' + esc(m.repoId) + '"' + (activeJob ? ' disabled' : '') + '>' +
+        esc(m.repoId) + ' <span style="opacity:0.7;">@' + esc(m.branch) + '</span>' +
+      '</button>'
+    ).join('');
+    return '<tr>' +
+      '<td>' +
+        '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+          '<span class="mono" style="font-weight:700;">' + esc(g.name) + '</span>' +
+          '<span class="scip-chip">' + esc(g.variant) + '</span>' +
+          '<span class="meta-chip">' + mods.length + ' 个仓库</span>' +
+          (g.scheduleTime ? '<span class="schedule-pill">每日 ' + esc(g.scheduleTime) + ' 自动</span>' : '') +
+        '</div>' +
+        '<div class="fb-mod-chips">' + modChips + '</div>' +
+      '</td>' +
+      '<td>' +
+        '<div class="mono" style="font-size:12px;font-weight:500;">' + esc(node ? node.name : g.nodeId) + '</div>' +
+        '<div class="mono" style="font-size:11px;color:var(--text-muted);">' + esc(node ? (node.username + '@' + node.host) : '节点已删除') + '</div>' +
+      '</td>' +
+      '<td style="max-width:340px;">' +
+        '<div class="mono" style="font-size:11.5px;color:var(--text);word-break:break-all;">Root: ' + esc(g.workspaceRoot) + '</div>' +
+        '<div class="mono" style="font-size:11px;color:var(--text-muted);word-break:break-all;">Cmd: ' + esc(g.buildCommand) + '</div>' +
+      '</td>' +
+      '<td class="actions-cell">' +
+        '<div class="actions-group">' +
+          '<button type="button" class="btn-xs primary-solid" data-remote-action="run-full" data-id="' + esc(g.id) + '"' + (activeJob ? ' disabled' : '') + '>' +
+            (activeJob ? ('执行中 ' + activeJob.percent + '%') : '全量构建并生成 SCIP') +
+          '</button>' +
+          '<button type="button" class="btn-xs subtle" data-remote-action="run-full-skip" data-id="' + esc(g.id) + '"' + (activeJob ? ' disabled' : '') + '>仅重跑 SCIP</button>' +
+          '<button type="button" class="btn-xs subtle" data-remote-action="edit-full" data-id="' + esc(g.id) + '">编辑</button>' +
+          '<button type="button" class="btn-xs danger" data-remote-action="del-full" data-id="' + esc(g.id) + '">删除</button>' +
+        '</div>' +
+      '</td>' +
+    '</tr>';
   }).join('');
 }
 
@@ -172,8 +270,11 @@ function renderRemoteBindingsList() {
       '<td class="actions-cell">' +
         '<div class="actions-group">' +
           '<button type="button" class="btn-xs primary-solid" data-remote-action="run-binding" data-id="' + esc(b.id) + '"' + (activeJob ? ' disabled' : '') + '>' +
-            (activeJob ? ('执行中 ' + activeJob.percent + '%') : '一键生成 SCIP') +
+            (activeJob ? ('执行中 ' + activeJob.percent + '%') : (b.remoteBuildCommand ? '构建并生成 SCIP' : '一键生成 SCIP')) +
           '</button>' +
+          (b.remoteBuildCommand
+            ? ('<button type="button" class="btn-xs subtle" data-remote-action="run-binding-skip" data-id="' + esc(b.id) + '"' + (activeJob ? ' disabled' : '') + '>仅重跑 SCIP</button>')
+            : '') +
           '<button type="button" class="btn-xs subtle" data-remote-action="sample-binding" data-id="' + esc(b.id) + '"' + (activeJob ? ' disabled' : '') + '>抽样试跑(10)</button>' +
           '<button type="button" class="btn-xs subtle" data-remote-action="edit-binding" data-id="' + esc(b.id) + '">编辑</button>' +
           '<button type="button" class="btn-xs danger" data-remote-action="del-binding" data-id="' + esc(b.id) + '">删除</button>' +
@@ -189,12 +290,12 @@ function renderRemoteJobs() {
   const jobs = remoteState.jobs || [];
   if (jobs.length === 0) {
     const hasNodes = (remoteState.nodes || []).length > 0;
-    const hasBindings = (remoteState.bindings || []).length > 0;
+    const hasTasks = (remoteState.bindings || []).length > 0 || (remoteState.fullBuilds || []).length > 0;
     const emptyMsg = !hasNodes
-      ? '暂无远程 SCIP 任务：请先在上方第 1 块新增远端编译机，再绑定仓库构建任务。'
-      : (!hasBindings
-          ? '暂无远程 SCIP 任务：请先在上方第 2 块点击「绑定仓库构建任务」，保存后即可点击该行的「一键生成 SCIP」。'
-          : '暂无执行记录：点击上方绑定列表中的蓝色「一键生成 SCIP」按钮即可开始远程索引并在此查看实时进度。');
+      ? '暂无远程 SCIP 任务：请先在上方第 1 块新增远端编译机，再创建全量构建组或模块编译任务。'
+      : (!hasTasks
+          ? '暂无远程 SCIP 任务：请在上方新建「全量源码构建组」或绑定「模块独立编译任务」，保存后即可一键触发。'
+          : '暂无执行记录：点击上方任务行中的蓝色触发按钮即可开始远程构建并在此查看实时进度。');
     tbody.innerHTML = '<tr><td colspan="4" class="empty-cell">' + emptyMsg + '</td></tr>';
     return;
   }
@@ -278,6 +379,7 @@ function openRemoteNodeModal(nodeId = null) {
   document.getElementById('rnWorkDir').value = node ? (node.workDir || '/tmp/code-mcp-scip') : '/tmp/code-mcp-scip';
   document.getElementById('rnDefaultTarget').value = node ? (node.defaultTarget || '') : '';
   document.getElementById('rnDefaultSysroot').value = node ? (node.defaultSysroot || '') : '';
+  document.getElementById('rnEnvSetupCmd').value = node ? (node.envSetupCmd || '') : '';
   syncNodeAuthFields();
   document.getElementById('remoteNodeModal').classList.add('open');
 }
@@ -307,7 +409,8 @@ async function submitRemoteNodeForm() {
     nodePath: document.getElementById('rnNodePath').value.trim() || 'node',
     workDir: document.getElementById('rnWorkDir').value.trim() || '/tmp/code-mcp-scip',
     defaultTarget: document.getElementById('rnDefaultTarget').value.trim() || undefined,
-    defaultSysroot: document.getElementById('rnDefaultSysroot').value.trim() || undefined
+    defaultSysroot: document.getElementById('rnDefaultSysroot').value.trim() || undefined,
+    envSetupCmd: document.getElementById('rnEnvSetupCmd').value.trim() || undefined
   };
   try {
     await api('/admin/api/remote-nodes', { method: 'POST', body: JSON.stringify(payload) });
@@ -453,16 +556,195 @@ async function deleteScipBinding(bindingId) {
   }
 }
 
-async function runRemoteScipBinding(bindingId, sample) {
+async function runRemoteScipBinding(bindingId, sample, skipBuild) {
   try {
     await api('/admin/api/scip-jobs/run', {
       method: 'POST',
-      body: JSON.stringify({ bindingId, sample: sample || undefined })
+      body: JSON.stringify({
+        bindingId,
+        sample: sample || undefined,
+        skipBuild: Boolean(skipBuild)
+      })
     });
-    showToast(sample ? ('已启动抽样试跑（前 ' + sample + ' 个文件）') : '已触发远程 SCIP L2 索引任务，实时日志同步中', 'info');
+    const msg = sample
+      ? ('已启动抽样试跑（前 ' + sample + ' 个文件）')
+      : (skipBuild ? '已跳过构建，直接复用现有 compile_commands.json 重跑 SCIP' : '已触发远程构建与 SCIP 索引任务，实时日志同步中');
+    showToast(msg, 'info');
     await loadRemoteNodes();
   } catch (err) {
     showToast('触发远程索引失败：' + err.message, 'error');
+  }
+}
+
+/* --- Full-Source Build Group Modal & Actions --- */
+function renderFullBuildModulesPicker(existingModules) {
+  const wrap = document.getElementById('fbModulesList');
+  if (!wrap) return;
+  const repos = state.repos || [];
+  if (repos.length === 0) {
+    wrap.innerHTML = '<div class="empty-inset">请先在「仓库与分支」录入仓库后再创建全量构建组。</div>';
+    return;
+  }
+  const byRepo = new Map((existingModules || []).map(m => [m.repoId, m]));
+  wrap.innerHTML = repos.map(r => {
+    const saved = byRepo.get(r.id);
+    const checked = Boolean(saved);
+    const shortName = r.id.split('/').pop() || r.id;
+    const branchVal = saved ? saved.branch : (r.defaultBranch || 'main');
+    const modPathVal = saved ? saved.modulePath : shortName;
+    const compdbVal = saved ? saved.compdbPath : (shortName + '/build/compile_commands.json');
+    return '<div class="fb-mod-row' + (checked ? ' checked' : '') + '" data-fb-repo="' + esc(r.id) + '">' +
+      '<label class="fb-mod-check">' +
+        '<input type="checkbox" class="fb-mod-cb" data-fb-cb="' + esc(r.id) + '"' + (checked ? ' checked' : '') + ' />' +
+        '<span class="mono" style="font-weight:600;font-size:12px;">' + esc(r.id) + '</span>' +
+      '</label>' +
+      '<div class="fb-mod-inputs">' +
+        '<input type="text" class="input mono fb-in-branch" value="' + esc(branchVal) + '" placeholder="分支" title="目标分支" />' +
+        '<input type="text" class="input mono fb-in-path" value="' + esc(modPathVal) + '" placeholder="子模块路径（相对顶层或绝对）" title="子模块源码目录" />' +
+        '<input type="text" class="input mono fb-in-compdb" value="' + esc(compdbVal) + '" placeholder="该模块 compile_commands.json 路径" title="该模块 compile_commands.json 路径" />' +
+      '</div>' +
+    '</div>';
+  }).join('');
+}
+
+function openFullBuildModal(groupId = null) {
+  remoteState.editingFullBuildId = groupId;
+  const errEl = document.getElementById('fullBuildFormError');
+  errEl.textContent = '';
+  errEl.classList.add('hidden');
+
+  const group = groupId ? (remoteState.fullBuilds || []).find(g => g.id === groupId) : null;
+  const nodes = remoteState.nodes || [];
+  const nodeSel = document.getElementById('fbNodeId');
+  nodeSel.innerHTML = nodes.length
+    ? nodes.map(n => '<option value="' + esc(n.id) + '">' + esc(n.name + ' (' + n.platform + ' · ' + n.host + ')') + '</option>').join('')
+    : '<option value="">请先新增远端编译机</option>';
+
+  document.getElementById('fullBuildModalTitle').textContent = group ? ('编辑全量源码构建组 · ' + group.name) : '新建全量源码构建组';
+  if (group) {
+    document.getElementById('fbName').value = group.name;
+    nodeSel.value = group.nodeId;
+    document.getElementById('fbVariant').value = group.variant;
+    document.getElementById('fbScheduleTime').value = group.scheduleTime || '';
+    document.getElementById('fbWorkspaceRoot').value = group.workspaceRoot;
+    document.getElementById('fbSyncCmd').value = group.syncCommand || '';
+    document.getElementById('fbBuildCmd').value = group.buildCommand;
+    document.getElementById('fbSharedCompdb').value = group.sharedCompdbPath || '';
+    document.getElementById('fbJobs').value = group.jobs ? String(group.jobs) : '';
+    document.getElementById('fbTarget').value = group.targetTriple || '';
+    document.getElementById('fbSysroot').value = group.sysroot || '';
+    document.getElementById('fbExtraArgs').value = (group.extraArgs || []).join(', ');
+    renderFullBuildModulesPicker(group.modules);
+  } else {
+    const firstNode = nodes[0];
+    document.getElementById('fbName').value = '';
+    document.getElementById('fbVariant').value = firstNode?.platform || 'qnx';
+    document.getElementById('fbScheduleTime').value = '';
+    document.getElementById('fbWorkspaceRoot').value = '';
+    document.getElementById('fbSyncCmd').value = '';
+    document.getElementById('fbBuildCmd').value = '';
+    document.getElementById('fbSharedCompdb').value = '';
+    document.getElementById('fbJobs').value = '';
+    document.getElementById('fbTarget').value = '';
+    document.getElementById('fbSysroot').value = '';
+    document.getElementById('fbExtraArgs').value = '';
+    renderFullBuildModulesPicker([]);
+  }
+  document.getElementById('fullBuildModal').classList.add('open');
+}
+
+function closeFullBuildModal() {
+  document.getElementById('fullBuildModal').classList.remove('open');
+}
+
+async function submitFullBuildForm() {
+  const errEl = document.getElementById('fullBuildFormError');
+  errEl.textContent = '';
+  errEl.classList.add('hidden');
+
+  const modules = [];
+  document.querySelectorAll('#fbModulesList .fb-mod-row').forEach(row => {
+    const cb = row.querySelector('.fb-mod-cb');
+    if (!cb || !cb.checked) return;
+    modules.push({
+      repoId: row.dataset.fbRepo,
+      branch: (row.querySelector('.fb-in-branch')?.value || '').trim() || 'main',
+      modulePath: (row.querySelector('.fb-in-path')?.value || '').trim(),
+      compdbPath: (row.querySelector('.fb-in-compdb')?.value || '').trim()
+    });
+  });
+
+  if (modules.length === 0) {
+    errEl.textContent = '请至少勾选 1 个模块仓库';
+    errEl.classList.remove('hidden');
+    return;
+  }
+
+  const jobsRaw = Number(document.getElementById('fbJobs').value);
+  const extraRaw = document.getElementById('fbExtraArgs').value
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean);
+
+  const payload = {
+    id: remoteState.editingFullBuildId || undefined,
+    name: document.getElementById('fbName').value.trim(),
+    nodeId: document.getElementById('fbNodeId').value,
+    variant: document.getElementById('fbVariant').value.trim() || 'qnx',
+    workspaceRoot: document.getElementById('fbWorkspaceRoot').value.trim(),
+    syncCommand: document.getElementById('fbSyncCmd').value.trim() || undefined,
+    buildCommand: document.getElementById('fbBuildCmd').value.trim(),
+    sharedCompdbPath: document.getElementById('fbSharedCompdb').value.trim() || undefined,
+    targetTriple: document.getElementById('fbTarget').value.trim() || undefined,
+    sysroot: document.getElementById('fbSysroot').value.trim() || undefined,
+    jobs: Number.isFinite(jobsRaw) && jobsRaw > 0 ? jobsRaw : undefined,
+    scheduleTime: document.getElementById('fbScheduleTime').value.trim(),
+    extraArgs: extraRaw.length > 0 ? extraRaw : undefined,
+    modules
+  };
+
+  try {
+    await api('/admin/api/full-builds', { method: 'POST', body: JSON.stringify(payload) });
+    closeFullBuildModal();
+    showToast('已保存全量源码构建组：' + payload.name + '（' + modules.length + ' 个仓库）', 'success');
+    await loadRemoteNodes();
+    if (typeof loadSystemSettings === 'function' && activeView === 'settings') loadSystemSettings();
+  } catch (err) {
+    errEl.textContent = err.message;
+    errEl.classList.remove('hidden');
+  }
+}
+
+async function deleteFullBuild(groupId) {
+  try {
+    await api('/admin/api/full-builds?id=' + encodeURIComponent(groupId), { method: 'DELETE' });
+    showToast('已删除全量源码构建组', 'info');
+    await loadRemoteNodes();
+    if (typeof loadSystemSettings === 'function' && activeView === 'settings') loadSystemSettings();
+  } catch (err) {
+    showToast('删除失败：' + err.message, 'error');
+  }
+}
+
+async function runFullBuildGroup(groupId, options = {}) {
+  try {
+    await api('/admin/api/full-builds/run', {
+      method: 'POST',
+      body: JSON.stringify({
+        groupId,
+        skipBuild: Boolean(options.skipBuild),
+        onlyRepoId: options.onlyRepoId || undefined
+      })
+    });
+    const msg = options.onlyRepoId
+      ? ('已跳过全量构建，仅重跑模块 ' + options.onlyRepoId + ' 的 SCIP 索引')
+      : (options.skipBuild
+          ? '已跳过全量构建，开始批量重跑全部勾选模块的 SCIP 索引'
+          : '已启动全量源码构建并批量生成 SCIP 任务，可在下方查看实时日志');
+    showToast(msg, 'info');
+    await loadRemoteNodes();
+  } catch (err) {
+    showToast('触发全量构建失败：' + err.message, 'error');
   }
 }
 

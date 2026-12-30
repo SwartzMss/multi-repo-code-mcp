@@ -181,6 +181,8 @@ export interface RemoteBuildNode {
   defaultSysroot?: string;
   /** Optional default target triple (e.g. "aarch64-unknown-nto-8.0.0") */
   defaultTarget?: string;
+  /** Optional shared shell environment setup command run before build commands (e.g. "source /opt/qnx800/qnxsdp-env.sh") */
+  envSetupCmd?: string;
   description?: string;
   createdAt: string;
   updatedAt: string;
@@ -202,6 +204,7 @@ export interface RemoteBuildNodePublic {
   workDir: string;
   defaultSysroot?: string;
   defaultTarget?: string;
+  envSetupCmd?: string;
   description?: string;
   createdAt: string;
   updatedAt: string;
@@ -247,6 +250,52 @@ export interface RemoteScipBinding {
   updatedAt: string;
 }
 
+export interface RemoteFullBuildModule {
+  repoId: string;
+  branch: string;
+  /** Module source root (relative to workspaceRoot or absolute POSIX path) */
+  modulePath: string;
+  /** Module-specific compile_commands.json path (relative to workspaceRoot or absolute POSIX path) */
+  compdbPath: string;
+  extraArgs?: string[];
+}
+
+export interface RemoteFullBuildGroup {
+  id: string;
+  name: string;
+  nodeId: string;
+  variant: string; // e.g. "qnx", "android", "tbox"
+  /** Top-level full-source workspace root on the remote build machine */
+  workspaceRoot: string;
+  /** Optional Stage 1 command run ONCE in workspaceRoot to sync full source tree (e.g. repo sync) */
+  syncCommand?: string;
+  /** Stage 2 command run ONCE in workspaceRoot to build all modules and generate each module's compile_commands.json */
+  buildCommand: string;
+  /** Optional shared compile_commands.json fallback if a module omits its own compdbPath */
+  sharedCompdbPath?: string;
+  targetTriple?: string;
+  sysroot?: string;
+  extraArgs?: string[];
+  jobs?: number;
+  scheduleTime?: string;
+  lastScheduledDate?: string;
+  modules: RemoteFullBuildModule[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RemoteFullBuildModuleResult {
+  repoId: string;
+  branch: string;
+  state: "completed" | "failed";
+  commitSha?: string;
+  symbolCount?: number;
+  occurrenceCount?: number;
+  failedFileCount?: number;
+  missingHeaderCount?: number;
+  error?: string;
+}
+
 export interface RemoteScipFailedFile {
   file: string;
   line?: number;
@@ -275,8 +324,12 @@ export type RemoteScipJobState =
 
 export interface RemoteScipJob {
   jobId: string;
+  kind?: "module" | "full_build";
   bindingId?: string;
+  groupId?: string;
+  groupName?: string;
   trigger?: "manual" | "scheduled";
+  skipBuild?: boolean;
   repoId: string;
   branch: string;
   variant: string;
@@ -293,6 +346,7 @@ export interface RemoteScipJob {
   totalCompileEntries?: number;
   failedFiles?: RemoteScipFailedFile[];
   missingHeaders?: RemoteScipMissingHeader[];
+  moduleResults?: RemoteFullBuildModuleResult[];
   error?: string;
   logs: string[];
 }

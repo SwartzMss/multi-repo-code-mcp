@@ -8,6 +8,7 @@ import { Client as Ssh2Client, type ConnectConfig, type SFTPWrapper } from "ssh2
 import type { ScipIndexStore } from "../code/scipStore.js";
 import type {
   RemoteBuildNode,
+  RemoteFullBuildModuleResult,
   RemoteScipFailedFile,
   RemoteScipJob,
   RemoteScipMissingHeader,
@@ -350,6 +351,26 @@ function stripTarGzExt(fileName: string): string {
   return fileName.replace(/\.(?:tar\.gz|tgz)$/i, "");
 }
 
+function resolveRemotePosixPath(baseDir: string, relOrAbs: string): string {
+  const clean = relOrAbs.trim();
+  if (!clean) return baseDir.replace(/\/+$/, "") || "/";
+  if (clean.startsWith("/")) return path.posix.normalize(clean);
+  return path.posix.normalize(path.posix.join(baseDir, clean));
+}
+
+function buildShellCmdInDir(
+  workDir: string,
+  command: string,
+  envSetupCmd?: string
+): string {
+  const parts = [`cd ${shellQuote(workDir)}`];
+  if (envSetupCmd && envSetupCmd.trim()) {
+    parts.push(envSetupCmd.trim());
+  }
+  parts.push(command.trim());
+  return parts.join(" && ");
+}
+
 function inferBinaryHint(fileName: string): string {
   const lower = fileName.toLowerCase();
   if (isTarGzBundle(fileName)) {
@@ -431,8 +452,8 @@ export class RemoteScipRunner extends EventEmitter {
   }
 
   /**
-   * Checks all bindings with `scheduleTime` matching `now`'s local HH:MM that haven't run today,
-   * marks today's date, and kicks off their remote SCIP jobs. Returns triggered binding IDs.
+   * Checks all single-module bindings AND full-source build groups with `scheduleTime` matching `now`'s
+   * local HH:MM that haven't run today, marks today's date, and kicks off their remote jobs.
    */
   runDueScheduledJobs(now: Date = new Date()): string[] {
     const { ymd, hm } = formatLocalDateTime(now);
@@ -443,6 +464,15 @@ export class RemoteScipRunner extends EventEmitter {
       this.store.markBindingScheduledRun(binding.id, ymd);
       triggered.push(binding.id);
       void this.triggerBindingJob(binding.id, { trigger: "scheduled" }).catch(() => {
+        // job state & error are recorded in recentJobs
+      });
+    }
+    for (const group of this.store.listFullBuilds()) {
+      if (!group.scheduleTime || group.scheduleTime !== hm) continue;
+      if (group.lastScheduledDate === ymd) continue;
+      this.store.markFullBuildScheduledRun(group.id, ymd);
+      triggered.push(`full:${group.id}`);
+      void this.triggerFullBuildGroup(group.id, { trigger: "scheduled" }).catch(() => {
         // job state & error are recorded in recentJobs
       });
     }
@@ -771,9 +801,57 @@ export class RemoteScipRunner extends EventEmitter {
     }
   }
 
+  private async ensureRemoteScipBinary(
+    session: RemoteSshSession,
+    node: RemoteBuildNode,
+    job: RemoteScipJob,
+    logLine: (msg: string) => void
+  ): Promise<string> {
+    let effectiveScipBin = (node.scipClangPath || "").trim();
+    let needAutoDeploy = !effectiveScipBin || effectiveScipBin === "auto";
+    if (!needAutoDeploy) {
+      const scipCheck = await session.exec(
+        `if [ -x ${shellQuote(effectiveScipBin)} ] || command -v ${shellQuote(effectiveScipBin)} >/dev/null 2>&1; then echo SCIP_READY; else echo SCIP_MISSING; fi`
+      );
+      if (scipCheck.stdout.includes("SCIP_MISSING")) {
+        needAutoDeploy = true;
+      }
+    }
+
+    if (needAutoDeploy) {
+      const localBins = this.listLocalScipBinaries();
+      const chosen = localBins[0];
+      if (!chosen) {
+        throw new Error(
+          `远端未检测到 scip-clang (${effectiveScipBin || "未配置"})，且服务端 tools/bin/ 下暂无可自动分发的安装包`
+        );
+      }
+      job.state = "deploying_scip";
+      job.percent = Math.max(job.percent, 15);
+      job.currentStep = `远端未安装 scip-clang，正在自动经 SFTP 分发内置包 (${chosen.name})...`;
+      logLine(job.currentStep);
+
+      const deployRes = await this.deployBinaryOverSession(
+        session,
+        node,
+        chosen.name,
+        undefined,
+        logLine
+      );
+      if (!deployRes.ok || !deployRes.executableOk) {
+        throw new Error(
+          `自动分发 scip-clang 失败：${deployRes.glibcWarning || deployRes.error || deployRes.versionOutput || "远端不可执行"}`
+        );
+      }
+      effectiveScipBin = deployRes.remotePath;
+      logLine(`自动分发成功并已记住远端路径：${effectiveScipBin}`);
+    }
+    return effectiveScipBin || "scip-clang";
+  }
+
   async triggerBindingJob(
     bindingId: string,
-    overrides: { sample?: number; trigger?: "manual" | "scheduled" } = {}
+    overrides: { sample?: number; skipBuild?: boolean; trigger?: "manual" | "scheduled" } = {}
   ): Promise<RemoteScipJob> {
     const binding = this.store.getBinding(bindingId);
     if (!binding) {
@@ -792,8 +870,10 @@ export class RemoteScipRunner extends EventEmitter {
 
     const job: RemoteScipJob = {
       jobId: `scip-${crypto.randomBytes(4).toString("hex")}`,
+      kind: "module",
       bindingId: binding.id,
       trigger: overrides.trigger ?? "manual",
+      skipBuild: Boolean(overrides.skipBuild),
       repoId: binding.repoId,
       branch: binding.branch,
       variant: binding.variant,
@@ -835,50 +915,12 @@ export class RemoteScipRunner extends EventEmitter {
       logLine("SSH 连接成功");
 
       // 1a. Ensure scip-clang exists on remote node; auto-deploy repo-bundled glibc 2.31 package if missing!
-      let effectiveScipBin = (node.scipClangPath || "").trim();
-      let needAutoDeploy = !effectiveScipBin || effectiveScipBin === "auto";
-      if (!needAutoDeploy) {
-        const scipCheck = await session.exec(
-          `if [ -x ${shellQuote(effectiveScipBin)} ] || command -v ${shellQuote(effectiveScipBin)} >/dev/null 2>&1; then echo SCIP_READY; else echo SCIP_MISSING; fi`
-        );
-        if (scipCheck.stdout.includes("SCIP_MISSING")) {
-          needAutoDeploy = true;
-        }
-      }
+      const effectiveScipBin = await this.ensureRemoteScipBinary(session, node, job, logLine);
 
-      if (needAutoDeploy) {
-        const localBins = this.listLocalScipBinaries();
-        const chosen = localBins[0];
-        if (!chosen) {
-          throw new Error(
-            `远端未检测到 scip-clang (${effectiveScipBin || "未配置"})，且服务端 tools/bin/ 下暂无可自动分发的安装包`
-          );
-        }
-        job.state = "deploying_scip";
-        job.percent = 15;
-        job.currentStep = `远端未安装 scip-clang，正在自动经 SFTP 分发内置包 (${chosen.name})...`;
-        logLine(job.currentStep);
-
-        const deployRes = await this.deployBinaryOverSession(
-          session,
-          node,
-          chosen.name,
-          undefined,
-          logLine
-        );
-        if (!deployRes.ok || !deployRes.executableOk) {
-          throw new Error(
-            `自动分发 scip-clang 失败：${deployRes.glibcWarning || deployRes.error || deployRes.versionOutput || "远端不可执行"}`
-          );
-        }
-        effectiveScipBin = deployRes.remotePath;
-        logLine(`自动分发成功并已记住远端路径：${effectiveScipBin}`);
-      }
-
-      // 1b. Optional Stage 1: Update remote source repository before build/SCIP
-      if (binding.autoGitPull) {
+      // 1b. Optional Stage 1: Update remote source repository before build/SCIP (skipped when skipBuild=true)
+      if (!overrides.skipBuild && binding.autoGitPull) {
         job.state = "updating_code";
-        job.percent = 16;
+        job.percent = 18;
         job.currentStep = `正在远端拉取最新分支代码 (${binding.branch})...`;
         logLine(job.currentStep);
         const pullCmd = [
@@ -886,8 +928,8 @@ export class RemoteScipRunner extends EventEmitter {
           `git -C ${shellQuote(binding.remoteProjectRoot)} checkout ${shellQuote(binding.branch)}`,
           `git -C ${shellQuote(binding.remoteProjectRoot)} pull --ff-only origin ${shellQuote(binding.branch)}`,
         ].join(" && ");
-        const pullRes = await session.exec(pullCmd, (line, stream) => {
-          logLine(stream === "stderr" ? `[git] ${line}` : `[git] ${line}`);
+        const pullRes = await session.exec(pullCmd, (line) => {
+          logLine(`[git] ${line}`);
         });
         if (pullRes.code !== 0) {
           throw new Error(
@@ -897,22 +939,28 @@ export class RemoteScipRunner extends EventEmitter {
         logLine("远端代码已更新至最新提交");
       }
 
-      // 1c. Optional Stage 2: Execute remote build command to refresh compile_commands.json
-      if (binding.remoteBuildCommand && binding.remoteBuildCommand.trim()) {
+      // 1c. Optional Stage 2: Execute remote build command to refresh compile_commands.json (skipped when skipBuild=true)
+      if (!overrides.skipBuild && binding.remoteBuildCommand && binding.remoteBuildCommand.trim()) {
         job.state = "building";
-        job.percent = 22;
-        job.currentStep = "正在远端执行前置构建命令（刷新 compile_commands.json）...";
+        job.percent = 24;
+        job.currentStep = "正在远端执行模块构建命令（生成 compile_commands.json）...";
         logLine(`${job.currentStep} -> ${binding.remoteBuildCommand}`);
-        const buildCmd = `cd ${shellQuote(binding.remoteProjectRoot)} && ${binding.remoteBuildCommand}`;
-        const buildRes = await session.exec(buildCmd, (line, stream) => {
-          logLine(stream === "stderr" ? `[build] ${line}` : `[build] ${line}`);
+        const buildCmd = buildShellCmdInDir(
+          binding.remoteProjectRoot,
+          binding.remoteBuildCommand,
+          node.envSetupCmd
+        );
+        const buildRes = await session.exec(buildCmd, (line) => {
+          logLine(`[build] ${line}`);
         });
         if (buildRes.code !== 0) {
           throw new Error(
             `远端构建命令失败 (exit=${buildRes.code})：${(buildRes.stderr || buildRes.stdout).slice(-400)}`
           );
         }
-        logLine("远端前置构建完成");
+        logLine("远端模块构建完成");
+      } else if (overrides.skipBuild) {
+        logLine("已勾选跳过构建：直接复用远端现有 compile_commands.json 重跑 SCIP");
       }
 
       // 2. Upload latest qnx-scip-index.mjs via SFTP
@@ -1077,6 +1125,356 @@ export class RemoteScipRunner extends EventEmitter {
       job.error = err instanceof Error ? err.message : String(err);
       job.finishedAt = new Date().toISOString();
       job.currentStep = `远程索引失败: ${job.error}`;
+      logLine(`错误: ${job.error}`);
+    } finally {
+      session?.close();
+      this.activeByTarget.delete(targetKey);
+      this.recentJobs.unshift({ ...job, logs: [...job.logs] });
+      if (this.recentJobs.length > 40) this.recentJobs.pop();
+      this.emit("scip_job_finished", { ...job, logs: [...job.logs] });
+    }
+
+    return { ...job, logs: [...job.logs] };
+  }
+
+  /**
+   * Executes a Full-Source Build Group:
+   * - Connects SSH once, auto-deploys scip-clang if missing, uploads qnx-scip-index.mjs once
+   * - Runs optional full-source syncCommand & buildCommand ONCE (unless skipBuild/onlyRepoId is set)
+   * - Iterates over each checked module repository with fault isolation: reads that module's
+   *   compile_commands.json (or slices sharedCompdbPath via --only-in-project-root), runs scip-clang,
+   *   pulls .scip over SFTP, imports into SQLite WAL, and triggers onScipImported linkage.
+   */
+  async triggerFullBuildGroup(
+    groupId: string,
+    overrides: {
+      skipBuild?: boolean;
+      onlyRepoId?: string;
+      sample?: number;
+      trigger?: "manual" | "scheduled";
+    } = {}
+  ): Promise<RemoteScipJob> {
+    const group = this.store.getFullBuild(groupId);
+    if (!group) {
+      throw new Error(`全量源码构建组不存在: ${groupId}`);
+    }
+    const node = this.store.getNodeInternal(group.nodeId);
+    if (!node) {
+      throw new Error(`关联的远端编译机不存在: ${group.nodeId}`);
+    }
+
+    const targetModules = overrides.onlyRepoId
+      ? group.modules.filter((m) => m.repoId === overrides.onlyRepoId)
+      : group.modules;
+    if (targetModules.length === 0) {
+      throw new Error(
+        overrides.onlyRepoId
+          ? `构建组中未找到仓库 ${overrides.onlyRepoId}`
+          : "全量源码构建组未勾选任何模块仓库"
+      );
+    }
+
+    const targetKey = `full:${group.id}`;
+    const existing = this.activeByTarget.get(targetKey);
+    if (existing) {
+      return { ...existing, logs: [...existing.logs] };
+    }
+
+    const skipBuild = Boolean(overrides.skipBuild || overrides.onlyRepoId);
+    const job: RemoteScipJob = {
+      jobId: `full-${crypto.randomBytes(4).toString("hex")}`,
+      kind: "full_build",
+      groupId: group.id,
+      groupName: group.name,
+      trigger: overrides.trigger ?? "manual",
+      skipBuild,
+      repoId:
+        targetModules.length === 1
+          ? targetModules[0].repoId
+          : `${group.name} (${targetModules.length} 个模块)`,
+      branch:
+        targetModules.length === 1 ? targetModules[0].branch : `${targetModules.length} 仓批量`,
+      variant: group.variant,
+      nodeId: node.id,
+      nodeName: node.name,
+      state: "queued",
+      percent: 4,
+      currentStep: `准备连接远端编译机 ${node.name} 执行全量构建组「${group.name}」...`,
+      startedAt: new Date().toISOString(),
+      moduleResults: [],
+      logs: [],
+    };
+
+    this.activeByTarget.set(targetKey, job);
+    this.emitProgress(job);
+
+    const allDiagLines: string[] = [];
+    const logLine = (line: string) => {
+      const ts = new Date().toTimeString().slice(0, 8);
+      job.logs.push(`[${ts}] ${line}`);
+      if (job.logs.length > 300) job.logs.shift();
+      this.emitProgress(job);
+    };
+
+    let session: RemoteSshSession | undefined;
+    const workDir = (node.workDir || "/tmp/code-mcp-scip").replace(/\/+$/, "");
+    const remoteScript = `${workDir}/qnx-scip-index.mjs`;
+
+    try {
+      // 1. Connect SSH once
+      job.state = "connecting";
+      job.percent = 8;
+      job.currentStep = `正在建立 SSH 连接: ${node.username}@${node.host}:${node.port}`;
+      logLine(job.currentStep);
+
+      const creds = this.store.decryptNodeCredentials(node);
+      session = await this.transport.connect(node, creds);
+      logLine("SSH 连接成功");
+
+      // 2. Ensure scip-clang exists (auto-deploy once if missing)
+      const effectiveScipBin = await this.ensureRemoteScipBinary(session, node, job, logLine);
+
+      // 3. Run full-source sync + full-source build ONCE unless skipped
+      if (!skipBuild) {
+        if (group.syncCommand && group.syncCommand.trim()) {
+          job.state = "updating_code";
+          job.percent = 18;
+          job.currentStep = `正在全量源码目录同步代码 (${group.workspaceRoot})...`;
+          logLine(`${job.currentStep} -> ${group.syncCommand}`);
+          const syncCmd = buildShellCmdInDir(
+            group.workspaceRoot,
+            group.syncCommand,
+            node.envSetupCmd
+          );
+          const syncRes = await session.exec(syncCmd, (line) => logLine(`[sync] ${line}`));
+          if (syncRes.code !== 0) {
+            throw new Error(
+              `全量代码同步失败 (exit=${syncRes.code})：${(syncRes.stderr || syncRes.stdout).slice(-400)}`
+            );
+          }
+          logLine("全量代码同步完成");
+        }
+
+        if (group.buildCommand && group.buildCommand.trim()) {
+          job.state = "building";
+          job.percent = 28;
+          job.currentStep = `正在执行全量源码构建（1 次构建服务 ${targetModules.length} 个模块）...`;
+          logLine(`${job.currentStep} -> ${group.buildCommand}`);
+          const buildCmd = buildShellCmdInDir(
+            group.workspaceRoot,
+            group.buildCommand,
+            node.envSetupCmd
+          );
+          const buildRes = await session.exec(buildCmd, (line) => logLine(`[build] ${line}`));
+          if (buildRes.code !== 0) {
+            throw new Error(
+              `全量源码构建失败 (exit=${buildRes.code})：${(buildRes.stderr || buildRes.stdout).slice(-400)}`
+            );
+          }
+          logLine("全量源码构建完成，开始逐模块生成 SCIP L2 索引");
+        }
+      } else {
+        logLine("已跳过全量构建：直接复用各子模块现有 compile_commands.json 跑 SCIP");
+      }
+
+      // 4. Upload qnx-scip-index.mjs once
+      job.state = "uploading_script";
+      job.percent = 36;
+      job.currentStep = `正在推送索引脚本至 ${remoteScript}`;
+      await session.exec(`mkdir -p ${shellQuote(workDir)}`);
+      const scriptBuffer = fs.readFileSync(resolveLocalQnxIndexerScript());
+      await session.uploadBuffer(remoteScript, scriptBuffer);
+      logLine(`已同步索引脚本 (${(scriptBuffer.length / 1024).toFixed(1)} KB)`);
+
+      // 5. Iterate each checked module with per-module fault isolation
+      const nodeBin = node.nodePath || "node";
+      const totalMods = targetModules.length;
+      let totalSymbols = 0;
+      let totalOccurrences = 0;
+      let okCount = 0;
+      const results: RemoteFullBuildModuleResult[] = [];
+
+      for (let idx = 0; idx < totalMods; idx++) {
+        const mod = targetModules[idx];
+        const basePct = 40 + Math.floor((idx / totalMods) * 56);
+        job.state = "indexing";
+        job.percent = basePct;
+        job.currentStep = `模块 [${idx + 1}/${totalMods}] ${mod.repoId}@${mod.branch}：正在生成 SCIP L2...`;
+        logLine(`--- 开始索引模块 [${idx + 1}/${totalMods}] ${mod.repoId}@${mod.branch} ---`);
+
+        const moduleRoot = resolveRemotePosixPath(group.workspaceRoot, mod.modulePath);
+        const usingSharedCompdb = !mod.compdbPath.trim() && Boolean(group.sharedCompdbPath?.trim());
+        const compdbPath = mod.compdbPath.trim()
+          ? resolveRemotePosixPath(group.workspaceRoot, mod.compdbPath)
+          : group.sharedCompdbPath?.trim()
+            ? resolveRemotePosixPath(group.workspaceRoot, group.sharedCompdbPath)
+            : "";
+
+        if (!compdbPath) {
+          const errMsg = "未配置该模块的 compile_commands.json 路径（且构建组未设共享 compdb）";
+          logLine(`[${mod.repoId}] 跳过：${errMsg}`);
+          results.push({ repoId: mod.repoId, branch: mod.branch, state: "failed", error: errMsg });
+          job.moduleResults = [...results];
+          this.emitProgress(job);
+          continue;
+        }
+
+        const modTag = `${job.jobId}-${idx}`;
+        const remoteCompdbOut = `${workDir}/${modTag}.clang.json`;
+        const remoteScipOut = `${workDir}/${modTag}.scip`;
+        const modDiagLines: string[] = [];
+
+        try {
+          let commitSha = "unknown";
+          try {
+            const shaRes = await session.exec(
+              `git -C ${shellQuote(moduleRoot)} rev-parse --short HEAD 2>/dev/null || true`
+            );
+            const parsedSha = shaRes.stdout.trim().split(/\r?\n/)[0]?.trim();
+            if (parsedSha && /^[0-9a-f]{6,40}$/i.test(parsedSha)) commitSha = parsedSha;
+          } catch {
+            // non-fatal
+          }
+
+          const cmdArgs = [
+            shellQuote(nodeBin),
+            shellQuote(remoteScript),
+            "--compdb",
+            shellQuote(compdbPath),
+            "--out-compdb",
+            shellQuote(remoteCompdbOut),
+            "--project-root",
+            shellQuote(moduleRoot),
+            "--scip-clang",
+            shellQuote(effectiveScipBin),
+            "--output",
+            shellQuote(remoteScipOut),
+            "--branch",
+            shellQuote(mod.branch),
+            "--variant",
+            shellQuote(group.variant),
+          ];
+          if (usingSharedCompdb) {
+            cmdArgs.push("--only-in-project-root");
+          }
+          const targetTriple = group.targetTriple || node.defaultTarget;
+          if (targetTriple) cmdArgs.push("--target", shellQuote(targetTriple));
+          const sysroot = group.sysroot || node.defaultSysroot;
+          if (sysroot) cmdArgs.push("--sysroot", shellQuote(sysroot));
+          if (group.jobs && group.jobs > 0) cmdArgs.push("--jobs", String(group.jobs));
+          if (overrides.sample && overrides.sample > 0) cmdArgs.push("--sample", String(overrides.sample));
+          for (const extra of [...(group.extraArgs ?? []), ...(mod.extraArgs ?? [])]) {
+            cmdArgs.push("--extra-arg", shellQuote(extra));
+          }
+
+          const execRes = await session.exec(cmdArgs.join(" "), (line, stream) => {
+            if (modDiagLines.length < 2000) modDiagLines.push(line);
+            if (allDiagLines.length < 4000) allDiagLines.push(line);
+            logLine(`[${mod.repoId}]${stream === "stderr" ? " [stderr]" : ""} ${line}`);
+          });
+          if (modDiagLines.length === 0) {
+            for (const l of `${execRes.stdout}\n${execRes.stderr}`.split(/\r?\n/)) {
+              if (l.trim()) {
+                modDiagLines.push(l);
+                allDiagLines.push(l);
+              }
+            }
+          }
+          const modDiag = parseScipDiagnostics(modDiagLines);
+
+          const checkFile = await session.exec(
+            `if [ -s ${shellQuote(remoteScipOut)} ]; then echo EXISTS; else echo MISSING; fi`
+          );
+          if (!checkFile.stdout.includes("EXISTS")) {
+            throw new Error(
+              `未产出有效 .scip 文件 (exit=${execRes.code})：${(execRes.stderr || execRes.stdout).slice(-300)}`
+            );
+          }
+
+          const scipBuf = await session.downloadBuffer(remoteScipOut);
+          await session
+            .exec(`rm -f ${shellQuote(remoteScipOut)} ${shellQuote(remoteCompdbOut)}`)
+            .catch(() => {});
+          if (!scipBuf || scipBuf.length === 0) {
+            throw new Error("拉取到的 .scip 文件为空");
+          }
+
+          const imported = this.scipStore.importScipBuffer(
+            mod.repoId,
+            scipBuf,
+            commitSha,
+            mod.branch,
+            group.variant
+          );
+          okCount += 1;
+          totalSymbols += imported.symbolCount;
+          totalOccurrences += imported.occurrenceCount;
+
+          results.push({
+            repoId: mod.repoId,
+            branch: mod.branch,
+            state: "completed",
+            commitSha,
+            symbolCount: imported.symbolCount,
+            occurrenceCount: imported.occurrenceCount,
+            failedFileCount: modDiag.failedFiles.length,
+            missingHeaderCount: modDiag.missingHeaders.length,
+          });
+          logLine(
+            `[${mod.repoId}] 入库成功：${imported.symbolCount} 符号 / ${imported.occurrenceCount} 引用`
+          );
+
+          this.onScipImported?.({
+            repoId: mod.repoId,
+            branch: mod.branch,
+            variant: group.variant,
+            commitSha,
+          });
+        } catch (modErr) {
+          const errMsg = modErr instanceof Error ? modErr.message : String(modErr);
+          await session
+            .exec(`rm -f ${shellQuote(remoteScipOut)} ${shellQuote(remoteCompdbOut)}`)
+            .catch(() => {});
+          logLine(`[${mod.repoId}] 失败（已跳过继续下一模块）：${errMsg}`);
+          results.push({
+            repoId: mod.repoId,
+            branch: mod.branch,
+            state: "failed",
+            error: errMsg,
+          });
+        }
+
+        job.moduleResults = [...results];
+        job.symbolCount = totalSymbols;
+        job.occurrenceCount = totalOccurrences;
+        this.emitProgress(job);
+      }
+
+      const aggDiag = parseScipDiagnostics(allDiagLines);
+      if (aggDiag.totalCompileEntries !== undefined) job.totalCompileEntries = aggDiag.totalCompileEntries;
+      if (aggDiag.failedFiles.length > 0) job.failedFiles = aggDiag.failedFiles;
+      if (aggDiag.missingHeaders.length > 0) job.missingHeaders = aggDiag.missingHeaders;
+
+      const failCount = results.length - okCount;
+      job.finishedAt = new Date().toISOString();
+      if (okCount === 0) {
+        job.state = "failed";
+        job.error = `全部 ${results.length} 个模块均未产出有效 SCIP 索引`;
+        job.currentStep = job.error;
+      } else {
+        job.state = "completed";
+        job.percent = 100;
+        job.currentStep =
+          failCount > 0
+            ? `全量构建组部分完成：${okCount}/${results.length} 模块成功（${failCount} 个失败）· 累计 ${totalSymbols} 符号`
+            : `全量构建组完成：${okCount}/${results.length} 模块全部入库 · 累计 ${totalSymbols} 符号`;
+      }
+      logLine(job.currentStep);
+    } catch (err) {
+      job.state = "failed";
+      job.error = err instanceof Error ? err.message : String(err);
+      job.finishedAt = new Date().toISOString();
+      job.currentStep = `全量构建组失败: ${job.error}`;
       logLine(`错误: ${job.error}`);
     } finally {
       session?.close();

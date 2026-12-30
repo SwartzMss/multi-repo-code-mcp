@@ -76,7 +76,40 @@ const RemoteNodeUpsertSchema = z.object({
   workDir: z.string().max(400).optional(),
   defaultSysroot: z.string().max(400).optional(),
   defaultTarget: z.string().max(120).optional(),
+  envSetupCmd: z.string().max(1000).optional(),
   description: z.string().max(400).optional(),
+});
+
+const FullBuildModuleSchema = z.object({
+  repoId: z.string().trim().min(1, "请选择仓库"),
+  branch: z.string().trim().min(1, "请填写分支").max(120),
+  modulePath: z.string().trim().min(1, "请填写模块源码路径").max(500),
+  compdbPath: z.string().trim().max(500).optional().default(""),
+  extraArgs: z.array(z.string().max(200)).max(30).optional(),
+});
+
+const FullBuildGroupUpsertSchema = z.object({
+  id: z.string().max(120).optional(),
+  name: z.string().trim().min(1, "请填写全量构建组名称").max(100),
+  nodeId: z.string().trim().min(1, "请选择远端编译机"),
+  variant: z.string().trim().min(1, "请填写平台变体（如 qnx / android / tbox）").max(40),
+  workspaceRoot: z.string().trim().min(1, "请填写全量源码顶层目录").max(500),
+  syncCommand: z.string().max(1000).optional(),
+  buildCommand: z.string().trim().min(1, "请填写全量构建命令").max(2000),
+  sharedCompdbPath: z.string().max(500).optional(),
+  targetTriple: z.string().max(120).optional(),
+  sysroot: z.string().max(500).optional(),
+  extraArgs: z.array(z.string().max(200)).max(30).optional(),
+  jobs: z.coerce.number().int().min(1).max(128).optional(),
+  scheduleTime: z
+    .string()
+    .trim()
+    .refine(
+      (s) => s === "" || /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(s),
+      "定时触发时间需为 24 小时制 HH:MM（如 02:00）"
+    )
+    .optional(),
+  modules: z.array(FullBuildModuleSchema).min(1, "请至少勾选 1 个模块仓库").max(100),
 });
 
 const ScipBindingUpsertSchema = z.object({
@@ -1035,6 +1068,7 @@ export function createApp(deps: AppDependencies): Express {
       enabled: Boolean(deps.remoteNodesStore && deps.remoteScipRunner),
       nodes: deps.remoteNodesStore?.listNodesPublic() ?? [],
       bindings: deps.remoteNodesStore?.listBindings() ?? [],
+      fullBuilds: deps.remoteNodesStore?.listFullBuilds() ?? [],
       jobs: deps.remoteScipRunner?.getJobs(30) ?? [],
     });
   });
@@ -1172,7 +1206,7 @@ export function createApp(deps: AppDependencies): Express {
       res.status(501).json({ error: "Remote SCIP runner not enabled" });
       return;
     }
-    const body = req.body as { bindingId?: string; sample?: number };
+    const body = req.body as { bindingId?: string; sample?: number; skipBuild?: boolean };
     const bindingId = typeof body?.bindingId === "string" ? body.bindingId.trim() : "";
     if (!bindingId) {
       res.status(400).json({ error: "缺少 bindingId" });
@@ -1182,16 +1216,127 @@ export function createApp(deps: AppDependencies): Express {
       typeof body?.sample === "number" && Number.isFinite(body.sample) && body.sample > 0
         ? Math.floor(body.sample)
         : undefined;
+    const skipBuild = Boolean(body?.skipBuild);
     const wait = req.query.wait === "true";
 
     try {
-      const promise = deps.remoteScipRunner.triggerBindingJob(bindingId, { sample });
+      const promise = deps.remoteScipRunner.triggerBindingJob(bindingId, { sample, skipBuild });
       if (wait) {
         const job = await promise;
         res.json({ ok: job.state === "completed", job });
       } else {
         void promise;
         res.status(202).json({ ok: true, started: bindingId });
+      }
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  // --- Full-Source Build Groups (1 full build -> N checked module repos) ---
+  app.post("/admin/api/full-builds", (req: Request, res: Response) => {
+    if (!requireAdmin(req, res)) return;
+    if (!deps.remoteNodesStore) {
+      res.status(501).json({ error: "Remote build nodes store not enabled" });
+      return;
+    }
+    const parsed = FullBuildGroupUpsertSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues.map((i) => i.message).join("; ") });
+      return;
+    }
+    for (const m of parsed.data.modules) {
+      if (!deps.registry.getConfig(m.repoId)) {
+        res.status(400).json({ error: `仓库不存在: ${m.repoId}` });
+        return;
+      }
+    }
+    try {
+      const group = deps.remoteNodesStore.upsertFullBuild(parsed.data);
+      res.json({ ok: true, group });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.delete("/admin/api/full-builds", (req: Request, res: Response) => {
+    if (!requireAdmin(req, res)) return;
+    if (!deps.remoteNodesStore) {
+      res.status(501).json({ error: "Remote build nodes store not enabled" });
+      return;
+    }
+    const id = typeof req.query.id === "string" ? req.query.id.trim() : "";
+    if (!id || !deps.remoteNodesStore.deleteFullBuild(id)) {
+      res.status(404).json({ error: "全量源码构建组不存在" });
+      return;
+    }
+    res.json({ ok: true, removed: id });
+  });
+
+  app.patch("/admin/api/full-builds/schedule", (req: Request, res: Response) => {
+    if (!requireAdmin(req, res)) return;
+    if (!deps.remoteNodesStore) {
+      res.status(501).json({ error: "Remote build nodes store not enabled" });
+      return;
+    }
+    const body = req.body as { groupId?: string; scheduleTime?: string };
+    const groupId = typeof body?.groupId === "string" ? body.groupId.trim() : "";
+    const scheduleTime = typeof body?.scheduleTime === "string" ? body.scheduleTime.trim() : "";
+    if (!groupId) {
+      res.status(400).json({ error: "缺少 groupId" });
+      return;
+    }
+    try {
+      const updated = deps.remoteNodesStore.updateFullBuildSchedule(groupId, { scheduleTime });
+      if (!updated) {
+        res.status(404).json({ error: "全量源码构建组不存在" });
+        return;
+      }
+      res.json({ ok: true, group: updated });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post("/admin/api/full-builds/run", async (req: Request, res: Response) => {
+    if (!requireAdmin(req, res)) return;
+    if (!deps.remoteScipRunner) {
+      res.status(501).json({ error: "Remote SCIP runner not enabled" });
+      return;
+    }
+    const body = req.body as {
+      groupId?: string;
+      skipBuild?: boolean;
+      onlyRepoId?: string;
+      sample?: number;
+    };
+    const groupId = typeof body?.groupId === "string" ? body.groupId.trim() : "";
+    if (!groupId) {
+      res.status(400).json({ error: "缺少 groupId" });
+      return;
+    }
+    const sample =
+      typeof body?.sample === "number" && Number.isFinite(body.sample) && body.sample > 0
+        ? Math.floor(body.sample)
+        : undefined;
+    const onlyRepoId = typeof body?.onlyRepoId === "string" && body.onlyRepoId.trim()
+      ? body.onlyRepoId.trim()
+      : undefined;
+    const skipBuild = Boolean(body?.skipBuild);
+    const wait = req.query.wait === "true";
+
+    try {
+      const promise = deps.remoteScipRunner.triggerFullBuildGroup(groupId, {
+        skipBuild,
+        onlyRepoId,
+        sample,
+      });
+      if (wait) {
+        const job = await promise;
+        res.json({ ok: job.state === "completed", job });
+      } else {
+        void promise;
+        res.status(202).json({ ok: true, started: groupId });
       }
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
@@ -1494,6 +1639,7 @@ export function createApp(deps: AppDependencies): Express {
       },
       nodes: deps.remoteNodesStore?.listNodesPublic() ?? [],
       bindings: deps.remoteNodesStore?.listBindings() ?? [],
+      fullBuilds: deps.remoteNodesStore?.listFullBuilds() ?? [],
       recentScipJobs: deps.remoteScipRunner?.getJobs(30) ?? [],
     });
   });

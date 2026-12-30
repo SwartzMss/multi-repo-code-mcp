@@ -188,6 +188,12 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
         defaultBranch: "develop_p35",
         trackedBranches: ["develop_p35"],
       },
+      {
+        id: "FWK/lpPHM",
+        provider: "gitlab",
+        defaultBranch: "develop_p35",
+        trackedBranches: ["develop_p35"],
+      },
     ];
     fs.writeFileSync(reposConfigPath, JSON.stringify({ repos: initialRepos }), "utf8");
 
@@ -590,5 +596,87 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
     expect(graphJson.variant).toBe("qnx");
     expect(graphJson.nodes.map((n: any) => n.label).sort()).toEqual(["onFrame", "tx"]);
     expect(graphJson.edges).toHaveLength(1);
+
+    // 8. Full-Source Build Group: runs full build cmd ONCE, then indexes 2 checked modules with per-module compdb!
+    const guestFull = await fetch(`${baseUrl}/admin/api/full-builds`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "unauth" }),
+    });
+    expect(guestFull.status).toBe(401);
+
+    const createFullRes = await fetch(`${baseUrl}/admin/api/full-builds`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookiePair },
+      body: JSON.stringify({
+        name: "p35-qnx-full",
+        nodeId: createdNode.id,
+        variant: "qnx",
+        workspaceRoot: "/home/dangfan/qnx_p35",
+        syncCommand: "repo sync -j4",
+        buildCommand: "./build_all_qnx.sh",
+        scheduleTime: "02:00",
+        modules: [
+          {
+            repoId: "FWK/lpCanEngine",
+            branch: "develop_p35",
+            modulePath: "fwk/lpCanEngine",
+            compdbPath: "fwk/lpCanEngine/build/compile_commands.json",
+          },
+          {
+            repoId: "FWK/lpPHM",
+            branch: "develop_p35",
+            modulePath: "fwk/lpPHM",
+            compdbPath: "fwk/lpPHM/build/compile_commands.json",
+          },
+        ],
+      }),
+    });
+    expect(createFullRes.status).toBe(200);
+    const fullGroup = ((await createFullRes.json()) as any).group;
+    expect(fullGroup.modules).toHaveLength(2);
+
+    const cmdCountBeforeFull = executedCommands.length;
+    const runFullRes = await fetch(`${baseUrl}/admin/api/full-builds/run?wait=true`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookiePair },
+      body: JSON.stringify({ groupId: fullGroup.id }),
+    });
+    expect(runFullRes.status).toBe(200);
+    const fullJob = ((await runFullRes.json()) as any).job;
+    expect(fullJob.kind).toBe("full_build");
+    expect(fullJob.state).toBe("completed");
+    expect(fullJob.moduleResults).toHaveLength(2);
+    expect(fullJob.moduleResults.every((r: any) => r.state === "completed")).toBe(true);
+    expect(scipStore.hasIndex("FWK/lpPHM", "develop_p35", "qnx")).toBe(true);
+
+    const newFullCmds = executedCommands.slice(cmdCountBeforeFull);
+    // Sync and full build commands executed EXACTLY ONCE for both modules!
+    expect(newFullCmds.filter((c) => c.includes("repo sync -j4"))).toHaveLength(1);
+    expect(newFullCmds.filter((c) => c.includes("./build_all_qnx.sh"))).toHaveLength(1);
+    // Each module ran qnx-scip-index.mjs against its own compdb path
+    expect(newFullCmds.some((c) => c.includes("fwk/lpCanEngine/build/compile_commands.json"))).toBe(true);
+    expect(newFullCmds.some((c) => c.includes("fwk/lpPHM/build/compile_commands.json"))).toBe(true);
+
+    // 8b. skipBuild / onlyRepoId skips full build cmd and re-runs SCIP for just FWK/lpPHM
+    const cmdCountBeforeSkip = executedCommands.length;
+    const runOneRes = await fetch(`${baseUrl}/admin/api/full-builds/run?wait=true`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookiePair },
+      body: JSON.stringify({ groupId: fullGroup.id, onlyRepoId: "FWK/lpPHM" }),
+    });
+    expect(runOneRes.status).toBe(200);
+    const oneJob = ((await runOneRes.json()) as any).job;
+    expect(oneJob.state).toBe("completed");
+    expect(oneJob.moduleResults).toHaveLength(1);
+    expect(oneJob.moduleResults[0].repoId).toBe("FWK/lpPHM");
+    const skipCmds = executedCommands.slice(cmdCountBeforeSkip);
+    expect(skipCmds.some((c) => c.includes("./build_all_qnx.sh"))).toBe(false);
+
+    // 8c. Daily scheduler also triggers full-source build groups once per day
+    expect(remoteScipRunner.runDueScheduledJobs(new Date(2026, 11, 30, 2, 0))).toEqual([
+      `full:${fullGroup.id}`,
+    ]);
+    expect(remoteScipRunner.runDueScheduledJobs(new Date(2026, 11, 30, 2, 0))).toEqual([]);
   });
 });

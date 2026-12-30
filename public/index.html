@@ -597,10 +597,36 @@
 
         <div class="panel">
           <div class="panel-head">
-            <h2 class="panel-title">仓库 SCIP L2 远程构建绑定</h2>
-            <button type="button" class="btn" id="btnAddScipBinding">绑定仓库构建任务</button>
+            <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+              <h2 class="panel-title">SCIP 构建任务</h2>
+              <div class="seg-group" role="group" aria-label="构建模式切换">
+                <button type="button" class="seg-btn active" data-remote-tab="full" id="tabRemoteFull">全量源码构建 (<span id="remoteFullCount">0</span>)</button>
+                <button type="button" class="seg-btn" data-remote-tab="module" id="tabRemoteModule">模块独立编译 (<span id="remoteModuleCount">0</span>)</button>
+              </div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-primary" id="btnAddFullBuild">新建全量构建组</button>
+              <button type="button" class="btn hidden" id="btnAddScipBinding">绑定模块编译任务</button>
+            </div>
           </div>
-          <div class="table-wrap">
+
+          <div id="remoteFullBuildsPane" class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">构建组 / 平台 / 包含仓库</th>
+                  <th scope="col">远端编译机</th>
+                  <th scope="col">顶层源码目录与构建命令</th>
+                  <th scope="col" style="text-align:right;">操作</th>
+                </tr>
+              </thead>
+              <tbody id="fullBuildsTbody">
+                <tr><td colspan="4" class="empty-cell">加载中...</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div id="remoteModuleBindingsPane" class="table-wrap hidden">
             <table>
               <thead>
                 <tr>
@@ -795,6 +821,10 @@
           <label for="rnDefaultSysroot">可选：默认 QNX_TARGET / Sysroot</label>
           <input id="rnDefaultSysroot" class="input mono" placeholder="如 /opt/qnx800/target/qnx" />
         </div>
+        <div class="field full">
+          <label for="rnEnvSetupCmd">可选：公共环境初始化命令（该机器执行构建命令前自动前置执行）</label>
+          <input id="rnEnvSetupCmd" class="input mono" placeholder="如 source /opt/qnx800/qnxsdp-env.sh" />
+        </div>
       </div>
       <div class="modal-foot">
         <button type="button" class="btn" id="btnCancelRemoteNodeModal">取消</button>
@@ -870,6 +900,81 @@
       <div class="modal-foot">
         <button type="button" class="btn" id="btnCancelScipBindingModal">取消</button>
         <button type="button" class="btn btn-primary" id="btnSubmitScipBinding">保存任务绑定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Full-Source Build Group Modal (1 full build -> N checked repos) -->
+  <div class="modal-backdrop" id="fullBuildModal">
+    <div class="modal modal-xl" role="dialog" aria-modal="true" aria-labelledby="fullBuildModalTitle">
+      <div class="modal-head">
+        <h2 id="fullBuildModalTitle" class="modal-title">新建全量源码构建组</h2>
+        <button type="button" class="btn-xs subtle" id="btnCloseFullBuildModal">关闭</button>
+      </div>
+      <div id="fullBuildFormError" class="form-error hidden"></div>
+      <div class="form-grid">
+        <div class="field">
+          <label for="fbName">构建组名称 *</label>
+          <input id="fbName" class="input mono" placeholder="如 p35-qnx-full" />
+        </div>
+        <div class="field">
+          <label for="fbNodeId">远端编译机 *</label>
+          <select id="fbNodeId" class="select mono"></select>
+        </div>
+        <div class="field">
+          <label for="fbVariant">平台变体（variant）*</label>
+          <input id="fbVariant" class="input mono" placeholder="qnx / android / tbox" />
+        </div>
+        <div class="field">
+          <label for="fbScheduleTime">可选：每日定时自动构建（HH:MM）</label>
+          <input id="fbScheduleTime" class="input mono" placeholder="如 02:00（留空仅手动触发）" />
+        </div>
+        <div class="field full">
+          <label for="fbWorkspaceRoot">全量源码顶层目录 *</label>
+          <input id="fbWorkspaceRoot" class="input mono" placeholder="如 /home/dev/qnx_p35" />
+        </div>
+        <div class="field full">
+          <label for="fbSyncCmd">可选：全量更新代码命令（构建前只执行 1 次，如 repo sync -j8）</label>
+          <input id="fbSyncCmd" class="input mono" placeholder="留空跳过，例如 repo sync -j8" />
+        </div>
+        <div class="field full">
+          <label for="fbBuildCmd">全量源码构建命令 *（在顶层目录只执行 1 次，生成各子模块 compile_commands.json）</label>
+          <input id="fbBuildCmd" class="input mono" placeholder="例如 ./build_all.sh --export-compdb" />
+        </div>
+        <div class="field">
+          <label for="fbJobs">可选：并发线程数 (--jobs)</label>
+          <input id="fbJobs" class="input mono" type="number" placeholder="默认自动" />
+        </div>
+        <div class="field">
+          <label for="fbSharedCompdb">可选：共享总 compdb（各子模块留空时自动切片）</label>
+          <input id="fbSharedCompdb" class="input mono" placeholder="各模块自带 json 时留空" />
+        </div>
+        <div class="field">
+          <label for="fbTarget">可选：覆盖 Target Triple</label>
+          <input id="fbTarget" class="input mono" placeholder="留空自动推断或用编译机默认" />
+        </div>
+        <div class="field">
+          <label for="fbSysroot">可选：覆盖 Sysroot</label>
+          <input id="fbSysroot" class="input mono" placeholder="留空自动探测或用编译机默认" />
+        </div>
+        <div class="field full">
+          <label for="fbExtraArgs">可选：全局额外 Clang 参数（逗号分隔）</label>
+          <input id="fbExtraArgs" class="input mono" placeholder="如 -I/opt/sdk/include, -DDEBUG" />
+        </div>
+        <div class="field full">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
+            <label style="margin:0;">勾选本全量构建包含的模块仓库（全量编完后自动逐个读取各子模块 compile_commands.json）*</label>
+            <div style="display:flex;gap:6px;">
+              <button type="button" class="btn-xs subtle" id="btnFbSelectAllRepos">全选</button>
+              <button type="button" class="btn-xs subtle" id="btnFbClearRepos">清空</button>
+            </div>
+          </div>
+          <div id="fbModulesList" class="fb-modules-list"></div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn" id="btnCancelFullBuildModal">取消</button>
+        <button type="button" class="btn btn-primary" id="btnSubmitFullBuild">保存全量构建组</button>
       </div>
     </div>
   </div>

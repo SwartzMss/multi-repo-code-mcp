@@ -375,20 +375,22 @@ export function convertCompileCommands(rawEntries, options = {}) {
     explicitSysroot,
     projectRoot,
     normalizePaths = true,
+    onlyInProjectRoot = false,
     extraArgs = [],
     enableProbe = true,
     sampleLimit,
   } = options;
 
-  const entries = sampleLimit && sampleLimit > 0 ? rawEntries.slice(0, sampleLimit) : rawEntries;
   const probeCache = new Map();
   const converted = [];
   let crossEntriesDetected = 0;
   let probedDrivers = 0;
   let normalizedPathCount = 0;
+  let filteredOutCount = 0;
   const detectedPlatforms = new Set();
 
-  for (const entry of entries) {
+  for (const entry of rawEntries) {
+    if (sampleLimit && sampleLimit > 0 && converted.length >= sampleLimit) break;
     const args = parseEntryArgs(entry);
     if (args.length === 0) continue;
 
@@ -398,17 +400,21 @@ export function convertCompileCommands(rawEntries, options = {}) {
     const isCpp = isCppEntry(origCompiler, origFile, args);
     const platform = detectCrossPlatform(origCompiler, args);
     const isCross = isCrossCompiler(origCompiler, args);
+
+    const norm = normalizePaths || onlyInProjectRoot
+      ? normalizePathToProjectRoot(origFile, origDirectory, projectRoot)
+      : { directory: origDirectory, file: origFile, absFile: undefined, rebased: false };
+    if (onlyInProjectRoot && projectRoot && !norm.absFile) {
+      filteredOutCount += 1;
+      continue;
+    }
     if (isCross) {
       crossEntriesDetected += 1;
       detectedPlatforms.add(platform);
     }
-
-    const norm = normalizePaths
-      ? normalizePathToProjectRoot(origFile, origDirectory, projectRoot)
-      : { directory: origDirectory, file: origFile, absFile: undefined, rebased: false };
-    const directory = norm.directory;
-    const filePath = norm.file;
-    if (norm.rebased || filePath !== origFile) {
+    const directory = normalizePaths ? norm.directory : origDirectory;
+    const filePath = normalizePaths ? norm.file : origFile;
+    if (normalizePaths && (norm.rebased || filePath !== origFile)) {
       normalizedPathCount += 1;
     }
 
@@ -579,6 +585,7 @@ export function convertCompileCommands(rawEntries, options = {}) {
       detectedPlatform: [...detectedPlatforms][0] || "default",
       probedDrivers,
       normalizedPathCount,
+      filteredOutCount,
     },
   };
 }
@@ -615,6 +622,7 @@ function parseCliArgs(argv) {
     else if (a === "--sample") opts.sample = Number(next());
     else if (a === "--no-probe") opts.noProbe = true;
     else if (a === "--no-normalize-paths") opts.noNormalizePaths = true;
+    else if (a === "--only-in-project-root") opts.onlyInProjectRoot = true;
     else if (a === "--convert-only") opts.convertOnly = true;
     else if (a === "--mcp-url") opts.mcpUrl = next();
     else if (a === "--repo") opts.repo = next();
@@ -704,6 +712,7 @@ async function main() {
     explicitSysroot: opts.sysroot,
     projectRoot,
     normalizePaths: !opts.noNormalizePaths,
+    onlyInProjectRoot: Boolean(opts.onlyInProjectRoot),
     extraArgs: opts.extraArgs,
     enableProbe: !opts.noProbe,
     sampleLimit: opts.sample,
