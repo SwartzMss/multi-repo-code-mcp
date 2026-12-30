@@ -115,17 +115,37 @@ function renderRemoteNodesList() {
       if (probe.loading) {
         probeHtml = '<div class="probe-strip info">正在 SSH 探测编译机环境（OS / glibc / Node / scip-clang）...</div>';
       } else if (probe.ok) {
-        const scipOk = probe.scipClangFound;
-        probeHtml =
-          '<div class="probe-strip ' + (scipOk ? 'ok' : 'warn') + '">' +
-            '<div><b>SSH 连通</b> · ' + esc(probe.os || '-') + '</div>' +
-            '<div class="mono" style="font-size:11px;margin-top:3px;">' +
-              'Node: ' + esc(probe.nodeVersion || '未找到') +
-              ' · scip-clang: ' + (scipOk ? '就绪' : '未安装（首次执行自动分发内置包）') +
-              (probe.glibc ? (' · ' + esc(probe.glibc)) : '') +
-              (probe.sysrootFound !== undefined ? (' · Sysroot: ' + (probe.sysrootFound ? '存在' : '缺失')) : '') +
-            '</div>' +
-          '</div>';
+        const issues = [];
+        if (!probe.nodeVersion) {
+          issues.push('未找到 Node（请确认远端 Node 路径或安装 Node.js）');
+        }
+        if (probe.scipClangPath && !probe.scipClangFound) {
+          issues.push('指定的 scip-clang 路径不可用：' + probe.scipClangPath);
+        }
+        if (probe.glibc) {
+          const m = /(\d+)\.(\d+)\s*$/.exec(probe.glibc.trim()) || /GLIBC[^\d]*(\d+)\.(\d+)/i.exec(probe.glibc);
+          if (m) {
+            const major = Number(m[1]);
+            const minor = Number(m[2]);
+            if (major < 2 || (major === 2 && minor < 31)) {
+              issues.push('GLIBC 版本偏低（' + major + '.' + minor + '，需 >= 2.31）');
+            }
+          }
+        }
+        if (probe.sysrootFound === false) {
+          issues.push('配置的 Sysroot 目录不存在');
+        }
+        if (issues.length === 0) {
+          probeHtml = '<div class="probe-strip ok"><b>SSH 连通，环境正常</b></div>';
+        } else {
+          probeHtml =
+            '<div class="probe-strip warn">' +
+              '<div><b>SSH 连通，检测到异常：</b></div>' +
+              '<div style="font-size:11.5px;margin-top:3px;">' +
+                issues.map(i => '<div>· ' + esc(i) + '</div>').join('') +
+              '</div>' +
+            '</div>';
+        }
       } else {
         probeHtml = '<div class="probe-strip err"><b>连接失败：</b>' + esc(probe.error || 'SSH 无法到达') + '</div>';
       }

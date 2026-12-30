@@ -164,10 +164,31 @@ export interface NodeProbeResult {
   os?: string;
   glibc?: string;
   nodeVersion?: string;
+  nodeResolvedPath?: string;
   scipClangFound: boolean;
   scipClangPath: string;
   sysrootFound?: boolean;
   error?: string;
+}
+
+/**
+ * Builds a POSIX-safe shell snippet that locates `node` even in non-interactive SSH sessions
+ * where nvm/fnm/volta or custom ~/.bashrc PATH exports are not loaded by default.
+ * Prints `NODE_PATH:<path>` + `NODE:<version>` on success, or `NODE:MISSING` on failure.
+ */
+function buildNodeDiscoverySnippet(configuredNodeBin: string): string {
+  const bin = configuredNodeBin.trim() || "node";
+  const qBin = shellQuote(bin);
+  return [
+    `NBIN=${qBin}`,
+    `R_NODE=""`,
+    `case "$NBIN" in */*) [ -x "$NBIN" ] && R_NODE="$NBIN" ;; esac`,
+    `if [ -z "$R_NODE" ]; then R_NODE=$(command -v "$NBIN" 2>/dev/null || true); fi`,
+    `if [ -z "$R_NODE" ]; then R_NODE=$(bash -lc 'command -v "$1" 2>/dev/null' _ "$NBIN" </dev/null 2>/dev/null | tail -n 1 || true); fi`,
+    `if [ -z "$R_NODE" ]; then R_NODE=$(bash -ic 'echo "__NODE__$(command -v "$1" 2>/dev/null)"' _ "$NBIN" </dev/null 2>/dev/null | sed -n 's/^__NODE__//p' | tail -n 1 || true); fi`,
+    `if [ -z "$R_NODE" ]; then for cand in /usr/local/bin/node /usr/bin/node "$HOME/.local/bin/node" "$HOME/.volta/bin/node" "$HOME/.fnm/current/bin/node" "$HOME/.asdf/shims/node" $(ls -1d "$HOME/.nvm/versions/node"/*/bin/node "$HOME/.fnm/node-versions"/*/installation/bin/node /opt/node*/bin/node "$HOME"/node*/bin/node 2>/dev/null | sort -V -r || true); do if [ -x "$cand" ]; then R_NODE="$cand"; break; fi; done; fi`,
+    `if [ -n "$R_NODE" ] && NVER=$("$R_NODE" -v 2>/dev/null); then echo "NODE_PATH:$R_NODE"; echo "NODE:$NVER"; else echo "NODE:MISSING"; fi`,
+  ].join(" ; ");
 }
 
 function expandHomeDir(p: string): string {
@@ -762,7 +783,7 @@ export class RemoteScipRunner extends EventEmitter {
       const probeParts = [
         `echo "OS:$(uname -srm 2>/dev/null || echo unknown)"`,
         `echo "GLIBC:$(ldd --version 2>&1 | head -n 1 || echo unknown)"`,
-        `echo "NODE:$(${shellQuote(nodeBin)} -v 2>&1 || echo MISSING)"`,
+        buildNodeDiscoverySnippet(nodeBin),
         scipCheckCmd,
       ];
       if (node.defaultSysroot) {
@@ -777,14 +798,17 @@ export class RemoteScipRunner extends EventEmitter {
         const line = out.split(/\r?\n/).find((l) => l.startsWith(prefix));
         return line ? line.slice(prefix.length).trim() : undefined;
       };
-      const nodeVer = pick("NODE:");
+      const rawNodeVer = pick("NODE:");
+      const nodeVer = rawNodeVer && /^v?\d+\.\d+/i.test(rawNodeVer) ? rawNodeVer : undefined;
+      const nodeResolvedPath = pick("NODE_PATH:");
       const scipStatus = pick("SCIP:");
       const sysStatus = pick("SYSROOT:");
       return {
         ok: true,
         os: pick("OS:"),
         glibc: pick("GLIBC:"),
-        nodeVersion: nodeVer && !nodeVer.includes("MISSING") ? nodeVer : undefined,
+        nodeVersion: nodeVer,
+        nodeResolvedPath: nodeVer ? nodeResolvedPath : undefined,
         scipClangFound: scipStatus === "OK",
         scipClangPath: scipBin,
         sysrootFound: node.defaultSysroot ? sysStatus === "OK" : undefined,
@@ -799,6 +823,27 @@ export class RemoteScipRunner extends EventEmitter {
     } finally {
       session?.close();
     }
+  }
+
+  private async resolveRemoteNodeBin(
+    session: RemoteSshSession,
+    node: RemoteBuildNode
+  ): Promise<string> {
+    const configured = (node.nodePath || "node").trim() || "node";
+    const res = await session.exec(buildNodeDiscoverySnippet(configured));
+    const lines = res.stdout.split(/\r?\n/);
+    const pathLine = lines.find((l) => l.startsWith("NODE_PATH:"));
+    if (pathLine) {
+      const resolved = pathLine.slice("NODE_PATH:".length).trim();
+      if (resolved) return resolved;
+    }
+    const verLine = lines.find((l) => l.startsWith("NODE:"));
+    if (verLine && verLine.includes("MISSING")) {
+      throw new Error(
+        `远端编译机未找到可用的 Node.js（当前配置：${configured}），请在编译机设置中填写远端 Node 绝对路径`
+      );
+    }
+    return configured;
   }
 
   private async ensureRemoteScipBinary(
@@ -996,7 +1041,7 @@ export class RemoteScipRunner extends EventEmitter {
       job.currentStep = `远端编译机正在转换 compile_commands.json 并执行 scip-clang (${binding.variant})...`;
       logLine(`目标仓库 ${binding.repoId}@${binding.branch} [${binding.variant}] HEAD=${commitSha}`);
 
-      const nodeBin = node.nodePath || "node";
+      const nodeBin = await this.resolveRemoteNodeBin(session, node);
       const cmdArgs = [
         shellQuote(nodeBin),
         shellQuote(remoteScript),
@@ -1287,7 +1332,7 @@ export class RemoteScipRunner extends EventEmitter {
       logLine(`已同步索引脚本 (${(scriptBuffer.length / 1024).toFixed(1)} KB)`);
 
       // 5. Iterate each checked module with per-module fault isolation
-      const nodeBin = node.nodePath || "node";
+      const nodeBin = await this.resolveRemoteNodeBin(session, node);
       const totalMods = targetModules.length;
       let totalSymbols = 0;
       let totalOccurrences = 0;
