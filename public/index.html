@@ -516,12 +516,7 @@
                 <button type="button" class="btn btn-primary" id="btnRunTokenTest">检测权限</button>
               </div>
               <div id="tokenTestResult" class="token-result-card">
-                <div style="font-size:12.5px;font-weight:600;color:var(--text);">单 MCP 多仓库按人隔离机制</div>
-                <div style="font-size:12px;color:var(--text-secondary);line-height:19px;">
-                  1. <b>无需平台单独建账号/发 Token</b>：直接用你在 GitLab 生成的 Personal Access Token（只需勾选只读 <code>read_api</code>），配置里的 <code>Bearer</code> 只是 HTTP 标准头格式；<br/>
-                  2. <b>与 GitLab 仓库权限 1:1 实时对齐</b>：全公司仓库都挂在同一个 <code>/mcp</code> 下，但服务端每次都会用你的 Token 向 GitLab 核验成员/组/Internal 权限（5 分钟缓存 + 并发合并）；<br/>
-                  3. <b>仅有权仓库可见</b>：若你只拥有 50 个库中的 3 个库权限，AI 只能检索和读取这 3 个库，其余 47 个库在搜索、读文件、调用链与跨库符号中彻底不可见。
-                </div>
+                <div style="font-size:12px;color:var(--text-muted);">输入 GitLab PAT（需 <code>read_api</code> 权限）并点击「检测权限」，实时查看当前账号可访问的仓库范围。</div>
               </div>
             </div>
           </div>
