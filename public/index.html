@@ -678,15 +678,14 @@
           </div>
           <div class="panel-body" style="gap:14px;">
             <div class="strategy-row">
-              <div class="field" style="flex:1;min-width:260px;">
+              <div class="field" style="flex:1;min-width:220px;">
                 <label>自动同步触发模式</label>
                 <div class="seg-group" role="group" aria-label="L1 同步模式">
-                  <button type="button" class="seg-btn" data-l1-mode="daily">每日定点</button>
+                  <button type="button" class="seg-btn active" data-l1-mode="daily">每日定点</button>
                   <button type="button" class="seg-btn" data-l1-mode="interval">按间隔轮询</button>
-                  <button type="button" class="seg-btn active" data-l1-mode="manual">仅手动 / 跟随 SCIP 联动</button>
                 </div>
               </div>
-              <div class="field hidden" id="cfgL1DailyWrap" style="width:180px;">
+              <div class="field" id="cfgL1DailyWrap" style="width:180px;">
                 <label for="cfgL1DailyTime">每日执行时间（24h）</label>
                 <input id="cfgL1DailyTime" class="input mono" placeholder="02:30" />
               </div>
@@ -698,9 +697,6 @@
                 <label for="cfgGitFetchDepth">Git 历史深度（1~500）</label>
                 <input id="cfgGitFetchDepth" class="input mono" type="number" min="1" max="500" value="1" />
               </div>
-            </div>
-            <div id="cfgL1ManualHint" style="font-size:12px;color:var(--text-muted);">
-              推荐配合每日 SCIP 构建使用：平时不做周期空跑，仅在手动点击刷新或远端 SCIP L2 入库完成后自动联动同步本机代码与 L1 图谱。
             </div>
             <div id="l1PolicyStatusBar" class="probe-strip info">正在加载当前调度状态...</div>
           </div>

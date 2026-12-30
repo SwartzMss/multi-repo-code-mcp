@@ -2,7 +2,7 @@
 const settingsState = {
   loaded: false,
   data: null,
-  selectedMode: 'manual'
+  selectedMode: 'daily'
 };
 
 async function loadSystemSettings() {
@@ -11,7 +11,7 @@ async function loadSystemSettings() {
     const data = await api('/admin/api/system-settings');
     settingsState.loaded = true;
     settingsState.data = data;
-    settingsState.selectedMode = data.settings?.l1SyncMode || 'manual';
+    settingsState.selectedMode = data.settings?.l1SyncMode === 'interval' ? 'interval' : 'daily';
     if (typeof remoteState !== 'undefined') {
       remoteState.nodes = data.nodes || remoteState.nodes;
       remoteState.bindings = data.bindings || remoteState.bindings;
@@ -24,16 +24,14 @@ async function loadSystemSettings() {
 }
 
 function syncL1ModeInputs() {
-  const mode = settingsState.selectedMode;
+  const mode = settingsState.selectedMode === 'interval' ? 'interval' : 'daily';
   document.querySelectorAll('.seg-btn[data-l1-mode]').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.l1Mode === mode);
   });
   const dailyWrap = document.getElementById('cfgL1DailyWrap');
   const intervalWrap = document.getElementById('cfgL1IntervalWrap');
-  const manualHint = document.getElementById('cfgL1ManualHint');
   if (dailyWrap) dailyWrap.classList.toggle('hidden', mode !== 'daily');
   if (intervalWrap) intervalWrap.classList.toggle('hidden', mode !== 'interval');
-  if (manualHint) manualHint.classList.toggle('hidden', mode !== 'manual');
 }
 
 function renderSystemSettingsView() {
@@ -44,7 +42,7 @@ function renderSystemSettingsView() {
   const rt = data.runtime || {};
 
   // 1. L1 Sync & Refresh Policy
-  settingsState.selectedMode = cfg.l1SyncMode || 'manual';
+  settingsState.selectedMode = cfg.l1SyncMode === 'interval' ? 'interval' : 'daily';
   const dailyInput = document.getElementById('cfgL1DailyTime');
   const intervalInput = document.getElementById('cfgL1IntervalMinutes');
   const depthInput = document.getElementById('cfgGitFetchDepth');
