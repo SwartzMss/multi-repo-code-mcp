@@ -241,6 +241,35 @@ document.getElementById('reposTbody').addEventListener('click', (ev) => {
 document.getElementById('auditSearchInput').addEventListener('input', renderAudit);
 document.getElementById('auditResultFilter').addEventListener('change', renderAudit);
 
+// System Scheduling & Build Strategy controls
+document.querySelectorAll('.seg-btn[data-l1-mode]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    settingsState.selectedMode = btn.dataset.l1Mode;
+    syncL1ModeInputs();
+  });
+});
+document.getElementById('btnSaveL1Policy').addEventListener('click', saveL1Policy);
+document.getElementById('btnSettingsSyncAllNow').addEventListener('click', triggerRefreshAll);
+document.getElementById('btnGoRemoteFromSettings').addEventListener('click', () => switchView('remote'));
+document.getElementById('cfgScipAutoRefreshLocal').addEventListener('change', (ev) => {
+  toggleScipAutoLinkage(ev.target.checked);
+});
+document.getElementById('btnClearAuthCache').addEventListener('click', () => clearSystemCache('auth'));
+document.getElementById('btnClearContentCache').addEventListener('click', () => clearSystemCache('content'));
+document.getElementById('strategyBindingsTbody').addEventListener('click', (ev) => {
+  const btn = ev.target.closest('button[data-strategy-action]');
+  if (!btn) return;
+  const act = btn.dataset.strategyAction;
+  const id = btn.dataset.id;
+  if (act === 'save-sched') saveInlineBindingSchedule(id);
+  else if (act === 'run-now') {
+    runRemoteScipBinding(id);
+    switchView('remote');
+  } else if (act === 'edit-bind') {
+    openScipBindingModal(id);
+  }
+});
+
 // Portal Code & Symbol Search controls
 document.getElementById('btnRunPortalSearch').addEventListener('click', runPortalSearch);
 document.getElementById('portalSearchInput').addEventListener('keydown', (ev) => {

@@ -27,6 +27,8 @@ import {
 import { LocalSearchBackend } from "../src/search/localBackend.js";
 import { SearchService } from "../src/search/searchService.js";
 import { ZoektSearchBackend } from "../src/search/zoektBackend.js";
+import { SystemSettingsStore } from "../src/storage/systemSettingsStore.js";
+import { RefreshManager } from "../src/sync/refreshManager.js";
 import type { RepoConfig } from "../src/types.js";
 
 describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
@@ -36,10 +38,13 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
   let scipStore: ScipIndexStore;
   let callGraphStore: CallGraphStore;
   let remoteScipRunner: RemoteScipRunner;
+  let refreshManager: RefreshManager;
+  let systemSettingsPath: string;
   let remoteNodesPath: string;
   let toolsBinDir: string;
   const executedCommands: string[] = [];
   const uploadedPaths: string[] = [];
+  const importedEvents: Array<{ repoId: string; branch: string; variant: string; commitSha: string }> = [];
 
   const sampleScipPayload = Buffer.from(
     encodeScipBinary({
@@ -156,6 +161,7 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mcp-remote-scip-"));
     const reposConfigPath = path.join(tmpDir, "repos.json");
     remoteNodesPath = path.join(tmpDir, "remote-nodes.json");
+    systemSettingsPath = path.join(tmpDir, "system-settings.json");
     const scipDir = path.join(tmpDir, "scip");
     const graphsDir = path.join(tmpDir, "graphs");
     toolsBinDir = path.join(tmpDir, "tools", "bin");
@@ -186,10 +192,14 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
     const registry = new RepoRegistry(config.reposDir, initialRepos);
     scipStore = new ScipIndexStore(scipDir);
     callGraphStore = new CallGraphStore(graphsDir);
+    const systemSettingsStore = new SystemSettingsStore(systemSettingsPath, config);
+    refreshManager = new RefreshManager(registry, callGraphStore, config);
+    refreshManager.applySchedule(systemSettingsStore.get());
     const remoteNodesStore = new RemoteNodesStore(remoteNodesPath, config.adminSessionSecret);
     remoteScipRunner = new RemoteScipRunner(remoteNodesStore, scipStore, {
       transport: mockTransport,
       toolsBinDir,
+      onScipImported: (ev) => importedEvents.push(ev),
     });
     const authService = new AuthService(
       [new StaticAuthProvider([{ token: "dev-tok", userId: "dev", repos: ["*"] }])],
@@ -209,8 +219,10 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
       audit: new AuditLogger(() => {}),
       scipStore,
       callGraphStore,
+      refreshManager,
       remoteNodesStore,
       remoteScipRunner,
+      systemSettingsStore,
     });
 
     await new Promise<void>((resolve) => {
@@ -223,6 +235,7 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
 
   afterAll(async () => {
     remoteScipRunner.stop();
+    refreshManager.stop();
     await new Promise<void>((resolve) => serverHandle.close(() => resolve()));
     scipStore.close();
     callGraphStore.close();
@@ -342,13 +355,17 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
         remoteCompdbPath: "/home/dangfan/work/lpCanEngine/build/compile_commands.json",
         jobs: 8,
         scheduleTime: "03:00",
+        autoGitPull: true,
+        remoteBuildCommand: "./build_qnx.sh",
       }),
     });
     expect(bindRes.status).toBe(200);
     const binding = ((await bindRes.json()) as any).binding;
     expect(binding.scheduleTime).toBe("03:00");
+    expect(binding.autoGitPull).toBe(true);
+    expect(binding.remoteBuildCommand).toBe("./build_qnx.sh");
 
-    // 6. Trigger one-click remote SCIP L2 job -> SFTP pushes script, runs scip-clang, parses failures, pulls .scip, imports SQLite!
+    // 6. Trigger one-click remote SCIP L2 job -> runs autoGitPull -> remoteBuildCommand -> scip-clang -> SFTP pull -> import!
     const runRes = await fetch(`${baseUrl}/admin/api/scip-jobs/run?wait=true`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Cookie: cookiePair },
@@ -365,16 +382,74 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
     expect(runJson.job.failedFiles).toHaveLength(2);
     expect(runJson.job.missingHeaders).toHaveLength(1);
     expect(runJson.job.missingHeaders[0].header).toBe("calBase.h");
+    expect(executedCommands.some((c) => c.includes("git -C") && c.includes("pull --ff-only"))).toBe(true);
+    expect(executedCommands.some((c) => c.includes("./build_qnx.sh"))).toBe(true);
+    expect(importedEvents.some((e) => e.repoId === "FWK/lpCanEngine" && e.variant === "qnx")).toBe(true);
     expect(uploadedPaths.some((p) => p.endsWith("/qnx-scip-index.mjs"))).toBe(true);
     expect(executedCommands.some((c) => c.includes("qnx-scip-index.mjs") && c.includes("--jobs 8"))).toBe(true);
     expect(executedCommands.some((c) => c.startsWith("rm -f "))).toBe(true);
 
-    // 6b. Daily scheduler triggers at exact local HH:MM once per calendar day (no duplicate runs)
-    const notDue = remoteScipRunner.runDueScheduledJobs(new Date(2026, 11, 30, 2, 59));
+    // 6d. System Scheduling & Build Strategy API + persistence + inline schedule patch + cache clear
+    const guestSettings = await fetch(`${baseUrl}/admin/api/system-settings`);
+    expect(guestSettings.status).toBe(401);
+    const guestCacheClear = await fetch(`${baseUrl}/admin/api/cache/clear`, { method: "POST" });
+    expect(guestCacheClear.status).toBe(401);
+
+    const putSettingsRes = await fetch(`${baseUrl}/admin/api/system-settings`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Cookie: cookiePair },
+      body: JSON.stringify({
+        l1SyncMode: "daily",
+        l1DailyTime: "02:30",
+        gitFetchDepth: 20,
+        scipAutoRefreshLocalRepo: true,
+      }),
+    });
+    expect(putSettingsRes.status).toBe(200);
+    const putSettingsJson = (await putSettingsRes.json()) as any;
+    expect(putSettingsJson.settings.l1SyncMode).toBe("daily");
+    expect(putSettingsJson.settings.l1DailyTime).toBe("02:30");
+    expect(putSettingsJson.settings.gitFetchDepth).toBe(20);
+    expect(putSettingsJson.schedule.mode).toBe("daily");
+
+    // Verify daily L1 sync triggers exactly once at 02:30
+    expect(refreshManager.runDueDailySync(new Date(2026, 11, 30, 2, 29))).toBe(false);
+    expect(refreshManager.runDueDailySync(new Date(2026, 11, 30, 2, 30))).toBe(true);
+    expect(refreshManager.runDueDailySync(new Date(2026, 11, 30, 2, 30))).toBe(false);
+
+    // Reopen SystemSettingsStore from disk to verify persistence across restarts
+    const reloadedSettings = new SystemSettingsStore(systemSettingsPath, {
+      refreshIntervalMinutes: 0,
+      gitFetchDepth: 1,
+    }).get();
+    expect(reloadedSettings.l1SyncMode).toBe("daily");
+    expect(reloadedSettings.l1DailyTime).toBe("02:30");
+    expect(reloadedSettings.gitFetchDepth).toBe(20);
+
+    // Inline schedule patch updates binding cleanly
+    const patchSchedRes = await fetch(`${baseUrl}/admin/api/scip-bindings/schedule`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", Cookie: cookiePair },
+      body: JSON.stringify({ bindingId: binding.id, scheduleTime: "04:15" }),
+    });
+    expect(patchSchedRes.status).toBe(200);
+    expect(((await patchSchedRes.json()) as any).binding.scheduleTime).toBe("04:15");
+
+    // Admin cache clear succeeds cleanly
+    const clearCacheRes = await fetch(`${baseUrl}/admin/api/cache/clear`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookiePair },
+      body: JSON.stringify({ target: "auth" }),
+    });
+    expect(clearCacheRes.status).toBe(200);
+    expect(((await clearCacheRes.json()) as any).cleared).toBe("auth");
+
+    // 6b. Daily scheduler triggers at the patched local HH:MM (04:15) once per calendar day (no duplicate runs)
+    const notDue = remoteScipRunner.runDueScheduledJobs(new Date(2026, 11, 30, 4, 14));
     expect(notDue).toEqual([]);
-    const dueFirst = remoteScipRunner.runDueScheduledJobs(new Date(2026, 11, 30, 3, 0));
+    const dueFirst = remoteScipRunner.runDueScheduledJobs(new Date(2026, 11, 30, 4, 15));
     expect(dueFirst).toEqual([binding.id]);
-    const dueSecondSameDay = remoteScipRunner.runDueScheduledJobs(new Date(2026, 11, 30, 3, 0));
+    const dueSecondSameDay = remoteScipRunner.runDueScheduledJobs(new Date(2026, 11, 30, 4, 15));
     expect(dueSecondSameDay).toEqual([]);
 
     // 6c. One-click SFTP binary deploy lists local tools/bin, deploys atomically, and blocks Guest & path traversal

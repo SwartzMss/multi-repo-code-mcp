@@ -8,7 +8,7 @@ import type { CallGraphStore } from "../code/callGraph.js";
 import { resolveTrackedBranchesAsync } from "../code/gitObjects.js";
 import type { RepoRegistry } from "../code/repoRegistry.js";
 import type { AppConfig } from "../config.js";
-import type { GitBranchInfo, RefreshJobProgress } from "../types.js";
+import type { GitBranchInfo, L1SyncMode, RefreshJobProgress, SystemSettings } from "../types.js";
 import { writeReposConfigAtomic } from "./discover.js";
 import { fetchRemoteRepoVisibility, syncRepository } from "./gitSync.js";
 import type { RefreshWorkerInput, RefreshWorkerMessage } from "./refreshWorker.js";
@@ -39,7 +39,11 @@ export class RefreshManager extends EventEmitter {
   private readonly activeWorkers = new Set<Worker>();
   private readonly lastJobByRepo = new Map<string, RefreshJobProgress>();
   private readonly recentJobs: RefreshJobProgress[] = [];
+  private scheduleMode: L1SyncMode = "manual";
   private scheduleMinutes = 0;
+  private dailyTime = "02:30";
+  private lastDailyRunDate: string | undefined;
+  private gitFetchDepth = 1;
   private scheduleTimer: NodeJS.Timeout | undefined;
   private nextScheduledAt: string | undefined;
 
@@ -55,21 +59,107 @@ export class RefreshManager extends EventEmitter {
     this.config = config;
     this.contentCache = options.contentCache;
     this.workerScriptPath = options.workerScriptPath;
+    this.gitFetchDepth = Math.max(1, Math.min(config.gitFetchDepth || 1, 500));
     if (config.refreshIntervalMinutes > 0) {
       this.setScheduleMinutes(config.refreshIntervalMinutes);
     }
   }
 
-  getScheduleInfo(): { intervalMinutes: number; nextRunAt?: string } {
+  getScheduleInfo(): {
+    mode: L1SyncMode;
+    intervalMinutes: number;
+    dailyTime: string;
+    gitFetchDepth: number;
+    nextRunAt?: string;
+  } {
     return {
+      mode: this.scheduleMode,
       intervalMinutes: this.scheduleMinutes,
-      nextRunAt: this.nextScheduledAt,
+      dailyTime: this.dailyTime,
+      gitFetchDepth: this.gitFetchDepth,
+      nextRunAt:
+        this.scheduleMode === "daily"
+          ? this.computeNextDailyRunIso(new Date())
+          : this.nextScheduledAt,
     };
+  }
+
+  private computeNextDailyRunIso(now: Date): string {
+    const [hh, mm] = this.dailyTime.split(":").map(Number);
+    const next = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate(),
+      hh || 0,
+      mm || 0,
+      0,
+      0
+    );
+    if (next.getTime() <= now.getTime()) {
+      next.setDate(next.getDate() + 1);
+    }
+    return next.toISOString();
+  }
+
+  applySchedule(settings: Pick<SystemSettings, "l1SyncMode" | "l1IntervalMinutes" | "l1DailyTime" | "gitFetchDepth">): void {
+    this.gitFetchDepth = Math.max(1, Math.min(Math.floor(settings.gitFetchDepth || 1), 500));
+    if (this.scheduleTimer) {
+      clearInterval(this.scheduleTimer);
+      this.scheduleTimer = undefined;
+    }
+    this.nextScheduledAt = undefined;
+
+    if (settings.l1SyncMode === "interval") {
+      this.setScheduleMinutes(settings.l1IntervalMinutes);
+      return;
+    }
+
+    if (settings.l1SyncMode === "daily") {
+      this.scheduleMode = "daily";
+      this.scheduleMinutes = 0;
+      const nextTime = settings.l1DailyTime?.trim() || "02:30";
+      if (nextTime !== this.dailyTime) {
+        this.lastDailyRunDate = undefined;
+      }
+      this.dailyTime = nextTime;
+      this.nextScheduledAt = this.computeNextDailyRunIso(new Date());
+      this.scheduleTimer = setInterval(() => {
+        try {
+          this.runDueDailySync(new Date());
+        } catch {
+          // ignore timer error
+        }
+      }, 30_000);
+      this.scheduleTimer.unref();
+      return;
+    }
+
+    // "manual" mode (or driven by SCIP import linkage)
+    this.scheduleMode = "manual";
+    this.scheduleMinutes = 0;
+  }
+
+  /**
+   * Checks if daily L1 sync is due for `now`'s local HH:MM and triggers `refreshAll` once per calendar day.
+   */
+  runDueDailySync(now: Date = new Date()): boolean {
+    if (this.scheduleMode !== "daily" || !this.dailyTime) return false;
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const ymd = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    const hm = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+    if (hm !== this.dailyTime || this.lastDailyRunDate === ymd) {
+      return false;
+    }
+    this.lastDailyRunDate = ymd;
+    this.nextScheduledAt = this.computeNextDailyRunIso(new Date(now.getTime() + 60_000));
+    void this.refreshAll({ trigger: "scheduled", force: false }).catch(() => {});
+    return true;
   }
 
   setScheduleMinutes(minutes: number): void {
     const clean = Math.max(0, Math.min(Math.floor(minutes), 24 * 60));
     this.scheduleMinutes = clean;
+    this.scheduleMode = clean > 0 ? "interval" : "manual";
     if (this.scheduleTimer) {
       clearInterval(this.scheduleTimer);
       this.scheduleTimer = undefined;
@@ -280,7 +370,11 @@ export class RefreshManager extends EventEmitter {
       this.emitProgress(job);
 
       if (repo.provider !== "local" && repo.remoteUrl) {
-        const syncRes = await syncRepository(repo, this.registry, this.config);
+        const effectiveConfig: AppConfig = {
+          ...this.config,
+          gitFetchDepth: this.gitFetchDepth,
+        };
+        const syncRes = await syncRepository(repo, this.registry, effectiveConfig);
         if (syncRes.status === "error") {
           throw new Error(`Git sync failed: ${syncRes.message ?? "unknown error"}`);
         }

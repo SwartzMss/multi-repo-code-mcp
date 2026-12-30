@@ -355,11 +355,18 @@ function inferBinaryHint(fileName: string): string {
  * supports daily scheduled auto-triggers, failure diagnostics parsing, one-click SFTP binary deploy,
  * pulls the resulting `.scip` artifact back over SFTP, and imports directly into SQLite WAL `ScipIndexStore`.
  */
+export interface ScipImportedEvent {
+  repoId: string;
+  branch: string;
+  variant: string;
+  commitSha: string;
+}
+
 export class RemoteScipRunner extends EventEmitter {
   private readonly store: RemoteNodesStore;
   private readonly scipStore: ScipIndexStore;
   private readonly transport: RemoteSshTransport;
-  private readonly onScipImported?: () => void;
+  private readonly onScipImported?: (event: ScipImportedEvent) => void;
   private readonly toolsBinDir: string;
   private readonly activeByTarget = new Map<string, RemoteScipJob>();
   private readonly recentJobs: RemoteScipJob[] = [];
@@ -370,7 +377,7 @@ export class RemoteScipRunner extends EventEmitter {
     scipStore: ScipIndexStore,
     options: {
       transport?: RemoteSshTransport;
-      onScipImported?: () => void;
+      onScipImported?: (event: ScipImportedEvent) => void;
       toolsBinDir?: string;
     } = {}
   ) {
@@ -691,9 +698,49 @@ export class RemoteScipRunner extends EventEmitter {
       session = await this.transport.connect(node, creds);
       logLine("SSH 连接成功");
 
+      // 1b. Optional Stage 1: Update remote source repository before build/SCIP
+      if (binding.autoGitPull) {
+        job.state = "updating_code";
+        job.percent = 16;
+        job.currentStep = `正在远端拉取最新分支代码 (${binding.branch})...`;
+        logLine(job.currentStep);
+        const pullCmd = [
+          `git -C ${shellQuote(binding.remoteProjectRoot)} fetch --prune origin ${shellQuote(binding.branch)}`,
+          `git -C ${shellQuote(binding.remoteProjectRoot)} checkout ${shellQuote(binding.branch)}`,
+          `git -C ${shellQuote(binding.remoteProjectRoot)} pull --ff-only origin ${shellQuote(binding.branch)}`,
+        ].join(" && ");
+        const pullRes = await session.exec(pullCmd, (line, stream) => {
+          logLine(stream === "stderr" ? `[git] ${line}` : `[git] ${line}`);
+        });
+        if (pullRes.code !== 0) {
+          throw new Error(
+            `远端代码拉取失败 (exit=${pullRes.code})：${(pullRes.stderr || pullRes.stdout).slice(-400)}`
+          );
+        }
+        logLine("远端代码已更新至最新提交");
+      }
+
+      // 1c. Optional Stage 2: Execute remote build command to refresh compile_commands.json
+      if (binding.remoteBuildCommand && binding.remoteBuildCommand.trim()) {
+        job.state = "building";
+        job.percent = 22;
+        job.currentStep = "正在远端执行前置构建命令（刷新 compile_commands.json）...";
+        logLine(`${job.currentStep} -> ${binding.remoteBuildCommand}`);
+        const buildCmd = `cd ${shellQuote(binding.remoteProjectRoot)} && ${binding.remoteBuildCommand}`;
+        const buildRes = await session.exec(buildCmd, (line, stream) => {
+          logLine(stream === "stderr" ? `[build] ${line}` : `[build] ${line}`);
+        });
+        if (buildRes.code !== 0) {
+          throw new Error(
+            `远端构建命令失败 (exit=${buildRes.code})：${(buildRes.stderr || buildRes.stdout).slice(-400)}`
+          );
+        }
+        logLine("远端前置构建完成");
+      }
+
       // 2. Upload latest qnx-scip-index.mjs via SFTP
       job.state = "uploading_script";
-      job.percent = 22;
+      job.percent = 30;
       job.currentStep = `正在推送最新索引脚本至 ${remoteScript}`;
       logLine(job.currentStep);
 
@@ -842,7 +889,12 @@ export class RemoteScipRunner extends EventEmitter {
       job.currentStep = `远程 SCIP L2 入库完成：${imported.symbolCount} 符号 · ${imported.occurrenceCount} 引用 (${binding.variant})`;
       logLine(job.currentStep);
 
-      this.onScipImported?.();
+      this.onScipImported?.({
+        repoId: binding.repoId,
+        branch: binding.branch,
+        variant: binding.variant,
+        commitSha,
+      });
     } catch (err) {
       job.state = "failed";
       job.error = err instanceof Error ? err.message : String(err);

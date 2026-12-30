@@ -49,6 +49,8 @@ export interface UpsertBindingInput {
   jobs?: number;
   sample?: number;
   scheduleTime?: string;
+  autoGitPull?: boolean;
+  remoteBuildCommand?: string;
 }
 
 export function normalizeScheduleTime(raw?: string): string | undefined {
@@ -314,6 +316,8 @@ export class RemoteNodesStore {
       sample: typeof input.sample === "number" && input.sample > 0 ? Math.floor(input.sample) : undefined,
       scheduleTime,
       lastScheduledDate: keepLastDate,
+      autoGitPull: Boolean(input.autoGitPull),
+      remoteBuildCommand: input.remoteBuildCommand?.trim() || undefined,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
     };
@@ -325,6 +329,34 @@ export class RemoteNodesStore {
     }
     this.saveAtomic();
     return record;
+  }
+
+  updateBindingSchedule(
+    bindingId: string,
+    patch: { scheduleTime?: string; autoGitPull?: boolean; remoteBuildCommand?: string }
+  ): RemoteScipBinding | undefined {
+    const existing = this.data.bindings.find((b) => b.id === bindingId);
+    if (!existing) return undefined;
+    const nextSchedule =
+      patch.scheduleTime !== undefined
+        ? normalizeScheduleTime(patch.scheduleTime)
+        : existing.scheduleTime;
+    const updated: RemoteScipBinding = {
+      ...existing,
+      scheduleTime: nextSchedule,
+      lastScheduledDate:
+        nextSchedule === existing.scheduleTime ? existing.lastScheduledDate : undefined,
+      autoGitPull:
+        patch.autoGitPull !== undefined ? Boolean(patch.autoGitPull) : existing.autoGitPull,
+      remoteBuildCommand:
+        patch.remoteBuildCommand !== undefined
+          ? patch.remoteBuildCommand.trim() || undefined
+          : existing.remoteBuildCommand,
+      updatedAt: new Date().toISOString(),
+    };
+    this.data.bindings = this.data.bindings.map((b) => (b.id === bindingId ? updated : b));
+    this.saveAtomic();
+    return updated;
   }
 
   markBindingScheduledRun(bindingId: string, ymd: string): void {

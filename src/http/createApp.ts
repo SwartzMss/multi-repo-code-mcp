@@ -34,6 +34,7 @@ import type { RemoteNodesStore } from "../remote/remoteNodesStore.js";
 import type { RemoteScipRunner } from "../remote/remoteScipRunner.js";
 import { resolveGitLabRepoOrigin } from "../providers/gitlabProvider.js";
 import type { SearchService } from "../search/searchService.js";
+import type { SystemSettingsStore } from "../storage/systemSettingsStore.js";
 import { writeReposConfigAtomic } from "../sync/discover.js";
 import { detectRemoteBranches } from "../sync/gitSync.js";
 import type { RefreshManager } from "../sync/refreshManager.js";
@@ -53,6 +54,7 @@ export interface AppDependencies {
   refreshManager?: RefreshManager;
   remoteNodesStore?: RemoteNodesStore;
   remoteScipRunner?: RemoteScipRunner;
+  systemSettingsStore?: SystemSettingsStore;
   metrics?: MetricsRegistry;
   rateLimiter?: UserRateLimiter;
   contentCache?: LruCache<unknown>;
@@ -98,6 +100,34 @@ const ScipBindingUpsertSchema = z.object({
       "定时触发时间需为 24 小时制 HH:MM（如 03:00）"
     )
     .optional(),
+  autoGitPull: z.boolean().optional(),
+  remoteBuildCommand: z.string().max(1000).optional(),
+});
+
+const SystemSettingsPatchSchema = z.object({
+  l1SyncMode: z.enum(["manual", "daily", "interval"]).optional(),
+  l1IntervalMinutes: z.coerce.number().int().min(1).max(1440).optional(),
+  l1DailyTime: z
+    .string()
+    .trim()
+    .refine((s) => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(s), "每日定时需为 24 小时制 HH:MM（如 02:30）")
+    .optional(),
+  gitFetchDepth: z.coerce.number().int().min(1).max(500).optional(),
+  scipAutoRefreshLocalRepo: z.boolean().optional(),
+});
+
+const BindingSchedulePatchSchema = z.object({
+  bindingId: z.string().trim().min(1, "缺少 bindingId"),
+  scheduleTime: z
+    .string()
+    .trim()
+    .refine(
+      (s) => s === "" || /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(s),
+      "定时触发时间需为 24 小时制 HH:MM（如 03:00）"
+    )
+    .optional(),
+  autoGitPull: z.boolean().optional(),
+  remoteBuildCommand: z.string().max(1000).optional(),
 });
 
 type AuthenticatedRequest = Request & { auth?: AuthInfo };
@@ -1414,7 +1444,137 @@ export function createApp(deps: AppDependencies): Express {
       return;
     }
     deps.refreshManager.setScheduleMinutes(minutes);
+    if (deps.systemSettingsStore) {
+      deps.systemSettingsStore.update({
+        l1SyncMode: minutes > 0 ? "interval" : "manual",
+        l1IntervalMinutes: minutes > 0 ? minutes : deps.systemSettingsStore.get().l1IntervalMinutes,
+      });
+    }
     res.json({ ok: true, schedule: deps.refreshManager.getScheduleInfo() });
+  });
+
+  // --- Admin-Only System Scheduling, Build Pipeline Strategy & Cache Maintenance ---
+  app.get("/admin/api/system-settings", (req: Request, res: Response) => {
+    if (!requireAdmin(req, res)) return;
+    const schedule = deps.refreshManager?.getScheduleInfo() ?? {
+      mode: deps.config.refreshIntervalMinutes > 0 ? "interval" : "manual",
+      intervalMinutes: deps.config.refreshIntervalMinutes,
+      dailyTime: "02:30",
+      gitFetchDepth: deps.config.gitFetchDepth,
+    };
+    const settings = deps.systemSettingsStore?.get() ?? {
+      l1SyncMode: schedule.mode,
+      l1IntervalMinutes: schedule.intervalMinutes || 30,
+      l1DailyTime: schedule.dailyTime || "02:30",
+      gitFetchDepth: schedule.gitFetchDepth || deps.config.gitFetchDepth,
+      scipAutoRefreshLocalRepo: true,
+      updatedAt: new Date().toISOString(),
+    };
+    const configs = deps.registry.getAllConfigs();
+    const effectiveGitlabUrl = (() => {
+      if (deps.config.gitlabUrl !== "https://gitlab.com") return deps.config.gitlabUrl;
+      const firstGitlab = configs.find(
+        (r) => r.provider === "gitlab" && r.remoteUrl && /^https?:\/\//i.test(r.remoteUrl)
+      );
+      return firstGitlab
+        ? resolveGitLabRepoOrigin(firstGitlab, deps.config.gitlabUrl)
+        : deps.config.gitlabUrl;
+    })();
+
+    res.json({
+      settings,
+      schedule,
+      runtime: {
+        gitlabUrl: effectiveGitlabUrl,
+        authProviders: deps.config.authProviders,
+        permissionCacheTtlMs: deps.config.permissionCacheTtlMs,
+        rateLimitRpm: deps.config.rateLimitRpm,
+        authSingleflightCoalesced: deps.authService.getCoalescedCount(),
+        lruCache: deps.contentCache?.getStats() ?? { entries: 0, bytes: 0, hits: 0, misses: 0 },
+      },
+      nodes: deps.remoteNodesStore?.listNodesPublic() ?? [],
+      bindings: deps.remoteNodesStore?.listBindings() ?? [],
+      recentScipJobs: deps.remoteScipRunner?.getJobs(30) ?? [],
+    });
+  });
+
+  app.put("/admin/api/system-settings", (req: Request, res: Response) => {
+    if (!requireAdmin(req, res)) return;
+    const parsed = SystemSettingsPatchSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues.map((i) => i.message).join("; ") });
+      return;
+    }
+    try {
+      const updated = deps.systemSettingsStore
+        ? deps.systemSettingsStore.update(parsed.data)
+        : {
+            l1SyncMode: parsed.data.l1SyncMode ?? "manual",
+            l1IntervalMinutes: parsed.data.l1IntervalMinutes ?? 30,
+            l1DailyTime: parsed.data.l1DailyTime ?? "02:30",
+            gitFetchDepth: parsed.data.gitFetchDepth ?? deps.config.gitFetchDepth,
+            scipAutoRefreshLocalRepo: parsed.data.scipAutoRefreshLocalRepo ?? true,
+            updatedAt: new Date().toISOString(),
+          };
+      deps.refreshManager?.applySchedule(updated);
+      res.json({
+        ok: true,
+        settings: updated,
+        schedule: deps.refreshManager?.getScheduleInfo() ?? {
+          mode: updated.l1SyncMode,
+          intervalMinutes: updated.l1IntervalMinutes,
+          dailyTime: updated.l1DailyTime,
+          gitFetchDepth: updated.gitFetchDepth,
+        },
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.patch("/admin/api/scip-bindings/schedule", (req: Request, res: Response) => {
+    if (!requireAdmin(req, res)) return;
+    if (!deps.remoteNodesStore) {
+      res.status(501).json({ error: "Remote build nodes store not enabled" });
+      return;
+    }
+    const parsed = BindingSchedulePatchSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues.map((i) => i.message).join("; ") });
+      return;
+    }
+    try {
+      const updated = deps.remoteNodesStore.updateBindingSchedule(parsed.data.bindingId, {
+        scheduleTime: parsed.data.scheduleTime,
+        autoGitPull: parsed.data.autoGitPull,
+        remoteBuildCommand: parsed.data.remoteBuildCommand,
+      });
+      if (!updated) {
+        res.status(404).json({ error: "SCIP 远程任务绑定不存在" });
+        return;
+      }
+      res.json({ ok: true, binding: updated });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post("/admin/api/cache/clear", (req: Request, res: Response) => {
+    if (!requireAdmin(req, res)) return;
+    const rawTarget = (req.body as { target?: string })?.target ?? "all";
+    const target = rawTarget === "auth" || rawTarget === "content" ? rawTarget : "all";
+    if (target === "auth" || target === "all") {
+      deps.authService.invalidateCache();
+    }
+    if (target === "content" || target === "all") {
+      deps.contentCache?.clear();
+      deps.registry.invalidateCache();
+    }
+    res.json({
+      ok: true,
+      cleared: target,
+      lruCache: deps.contentCache?.getStats() ?? { entries: 0, bytes: 0, hits: 0, misses: 0 },
+    });
   });
 
   // Health probe

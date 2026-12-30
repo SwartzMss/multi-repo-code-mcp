@@ -149,6 +149,8 @@ function renderRemoteBindingsList() {
           '<span class="pill-default">' + esc(b.branch) + '</span>' +
           '<span class="scip-chip">' + esc(b.variant) + '</span>' +
           (b.scheduleTime ? '<span class="schedule-pill">每日 ' + esc(b.scheduleTime) + ' 自动</span>' : '') +
+          (b.autoGitPull ? '<span class="meta-chip">自动拉代码</span>' : '') +
+          (b.remoteBuildCommand ? '<span class="meta-chip">前置构建</span>' : '') +
         '</div>' +
       '</td>' +
       '<td>' +
@@ -338,6 +340,8 @@ function openScipBindingModal(bindingId = null) {
     document.getElementById('sbJobs').value = binding.jobs ? String(binding.jobs) : '';
     document.getElementById('sbScheduleTime').value = binding.scheduleTime || '';
     document.getElementById('sbExtraArgs').value = (binding.extraArgs || []).join(', ');
+    document.getElementById('sbAutoGitPull').checked = Boolean(binding.autoGitPull);
+    document.getElementById('sbBuildCmd').value = binding.remoteBuildCommand || '';
   } else {
     const firstRepo = repos[0];
     const firstNode = nodes[0];
@@ -350,6 +354,8 @@ function openScipBindingModal(bindingId = null) {
     document.getElementById('sbJobs').value = '';
     document.getElementById('sbScheduleTime').value = '';
     document.getElementById('sbExtraArgs').value = '';
+    document.getElementById('sbAutoGitPull').checked = false;
+    document.getElementById('sbBuildCmd').value = '';
   }
 
   document.getElementById('scipBindingModal').classList.add('open');
@@ -380,13 +386,16 @@ async function submitScipBindingForm() {
     sysroot: document.getElementById('sbSysroot').value.trim() || undefined,
     jobs: Number.isFinite(jobsRaw) && jobsRaw > 0 ? jobsRaw : undefined,
     scheduleTime: document.getElementById('sbScheduleTime').value.trim(),
-    extraArgs: extraRaw.length > 0 ? extraRaw : undefined
+    extraArgs: extraRaw.length > 0 ? extraRaw : undefined,
+    autoGitPull: Boolean(document.getElementById('sbAutoGitPull').checked),
+    remoteBuildCommand: document.getElementById('sbBuildCmd').value.trim()
   };
   try {
     await api('/admin/api/scip-bindings', { method: 'POST', body: JSON.stringify(payload) });
     closeScipBindingModal();
     showToast('已保存 SCIP 远程任务绑定：' + payload.repoId + ' (' + payload.variant + ')', 'success');
     await loadRemoteNodes();
+    if (typeof loadSystemSettings === 'function' && activeView === 'settings') loadSystemSettings();
   } catch (err) {
     errEl.textContent = err.message;
     errEl.classList.remove('hidden');

@@ -207,6 +207,21 @@ export interface RemoteBuildNodePublic {
   updatedAt: string;
 }
 
+export type L1SyncMode = "manual" | "daily" | "interval";
+
+export interface SystemSettings {
+  l1SyncMode: L1SyncMode;
+  /** For "interval" mode: minutes between runs (1..1440) */
+  l1IntervalMinutes: number;
+  /** For "daily" mode: local 24h "HH:MM" trigger time (e.g. "02:30") */
+  l1DailyTime: string;
+  /** Shallow Git fetch depth for tracked branches (1..500) */
+  gitFetchDepth: number;
+  /** Auto-trigger local repo Git sync + L1 refresh immediately after a remote SCIP L2 import */
+  scipAutoRefreshLocalRepo: boolean;
+  updatedAt: string;
+}
+
 export interface RemoteScipBinding {
   id: string;
   repoId: string;
@@ -224,6 +239,10 @@ export interface RemoteScipBinding {
   scheduleTime?: string;
   /** Last local calendar date ("YYYY-MM-DD") this binding was auto-triggered by schedule */
   lastScheduledDate?: string;
+  /** Optional Stage 1: run git fetch/checkout/pull in remoteProjectRoot before build/SCIP */
+  autoGitPull?: boolean;
+  /** Optional Stage 2: shell build command in remoteProjectRoot to refresh compile_commands.json */
+  remoteBuildCommand?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -244,6 +263,8 @@ export interface RemoteScipMissingHeader {
 export type RemoteScipJobState =
   | "queued"
   | "connecting"
+  | "updating_code"
+  | "building"
   | "uploading_script"
   | "indexing"
   | "downloading_scip"

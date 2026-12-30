@@ -4,6 +4,7 @@ const VIEW_META = {
   graph: { title: 'Code MCP 服务台 · 代码知识图谱' },
   search: { title: 'Code MCP 服务台 · 代码与符号搜索' },
   connect: { title: 'Code MCP 服务台 · MCP 接入指南' },
+  settings: { title: 'Code MCP 管理台 · 调度与构建策略' },
   remote: { title: 'Code MCP 管理台 · 远端编译机' },
   audit: { title: 'Code MCP 管理台 · MCP 权限审计' }
 };
@@ -183,7 +184,7 @@ function renderRoleChrome() {
   const goBtn = document.getElementById('btnGoReposFromOverview');
   if (goBtn) goBtn.textContent = admin ? '管理仓库' : '浏览仓库';
 
-  if (!admin && (activeView === 'audit' || activeView === 'remote')) {
+  if (!admin && (activeView === 'audit' || activeView === 'remote' || activeView === 'settings')) {
     switchView('overview');
   }
 }
@@ -203,7 +204,7 @@ async function api(urlPath, options = {}) {
 
 function switchView(viewName) {
   if (!VIEW_META[viewName]) return;
-  if ((viewName === 'audit' || viewName === 'remote') && !isAdmin()) {
+  if ((viewName === 'audit' || viewName === 'remote' || viewName === 'settings') && !isAdmin()) {
     openLoginModal();
     showToast('请先登录管理员账号后访问管理模块', 'info');
     return;
@@ -224,6 +225,8 @@ function switchView(viewName) {
     if (typeof syncPortalSearchFilters === 'function') syncPortalSearchFilters();
   } else if (viewName === 'remote') {
     if (typeof loadRemoteNodes === 'function') loadRemoteNodes();
+  } else if (viewName === 'settings') {
+    if (typeof loadSystemSettings === 'function') loadSystemSettings();
   } else if (viewName === 'graph') {
     syncGraphSelectors();
     if (graphState.repo && (!graphState.data || graphState.data.repo !== graphState.repo || graphState.data.branch !== graphState.branch)) {
@@ -328,5 +331,8 @@ function renderAll() {
   syncGraphSelectors();
   if (isAdmin() && typeof remoteState !== 'undefined' && !remoteState.loaded && typeof loadRemoteNodes === 'function') {
     loadRemoteNodes();
+  }
+  if (isAdmin() && activeView === 'settings' && typeof loadSystemSettings === 'function') {
+    loadSystemSettings();
   }
 }

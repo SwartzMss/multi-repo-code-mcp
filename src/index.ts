@@ -20,6 +20,7 @@ import { RemoteNodesStore } from "./remote/remoteNodesStore.js";
 import { RemoteScipRunner } from "./remote/remoteScipRunner.js";
 import { SearchService } from "./search/searchService.js";
 import { ZoektSearchBackend } from "./search/zoektBackend.js";
+import { SystemSettingsStore } from "./storage/systemSettingsStore.js";
 import { RefreshManager } from "./sync/refreshManager.js";
 
 function buildProviders(config: ReturnType<typeof loadAppConfig>): GitAuthProvider[] {
@@ -49,15 +50,24 @@ async function main(): Promise<void> {
     maxEntries: 2000,
     maxBytes: 64 * 1024 * 1024, // 64 MB immutable commit-content cache
   });
+  const systemSettingsStore = new SystemSettingsStore(config.systemSettingsPath, config);
   const refreshManager = new RefreshManager(registry, callGraphStore, config, {
     contentCache,
   });
+  refreshManager.applySchedule(systemSettingsStore.get());
   const remoteNodesStore = new RemoteNodesStore(
     config.remoteNodesConfigPath,
     config.adminSessionSecret
   );
   const remoteScipRunner = new RemoteScipRunner(remoteNodesStore, scipStore, {
-    onScipImported: () => refreshManager.notifyReposChanged(),
+    onScipImported: ({ repoId }) => {
+      refreshManager.notifyReposChanged();
+      if (systemSettingsStore.get().scipAutoRefreshLocalRepo && registry.getConfig(repoId)) {
+        void refreshManager.refreshRepo(repoId, { trigger: "scheduled", force: false }).catch(() => {
+          // refresh errors are recorded in job progress
+        });
+      }
+    },
   });
   remoteScipRunner.startScheduler();
 
@@ -89,6 +99,7 @@ async function main(): Promise<void> {
     refreshManager,
     remoteNodesStore,
     remoteScipRunner,
+    systemSettingsStore,
     metrics,
     rateLimiter,
     contentCache,

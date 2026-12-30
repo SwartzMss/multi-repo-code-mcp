@@ -65,6 +65,13 @@
           <div class="nav-divider"></div>
           <div class="nav-section-label">系统管理</div>
           <nav class="nav" aria-label="管理员导航">
+            <button type="button" class="nav-item" data-view="settings">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="10"></circle>
+                <polyline points="12 6 12 12 16 14"></polyline>
+              </svg>
+              <span>调度与构建策略</span>
+            </button>
             <button type="button" class="nav-item" data-view="remote">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <rect width="20" height="8" x="2" y="2" rx="2" ry="2"></rect>
@@ -659,6 +666,101 @@
           </div>
         </div>
       </section>
+
+      <!-- ===================== VIEW 7: 调度与构建策略（管理员） ===================== -->
+      <section id="view-settings" class="view-pane hidden">
+        <!-- Card 1: L1 Source Sync & Refresh Timing -->
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-title">源码同步与 L1 刷新时机（本机 MCP）</h2>
+              <div class="panel-caption">统一控制全库 Git 增量同步频率与拉取深度；修改后立即热生效并持久化落盘</div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="btn" id="btnSettingsSyncAllNow">立即全库同步</button>
+              <button type="button" class="btn btn-primary" id="btnSaveL1Policy">保存同步策略</button>
+            </div>
+          </div>
+          <div class="panel-body" style="gap:14px;">
+            <div class="strategy-row">
+              <div class="field" style="flex:1;min-width:260px;">
+                <label>自动同步触发模式</label>
+                <div class="seg-group" role="group" aria-label="L1 同步模式">
+                  <button type="button" class="seg-btn" data-l1-mode="daily">每日定点</button>
+                  <button type="button" class="seg-btn" data-l1-mode="interval">按间隔轮询</button>
+                  <button type="button" class="seg-btn active" data-l1-mode="manual">仅手动 / 跟随 SCIP 联动</button>
+                </div>
+              </div>
+              <div class="field hidden" id="cfgL1DailyWrap" style="width:180px;">
+                <label for="cfgL1DailyTime">每日执行时间（24h）</label>
+                <input id="cfgL1DailyTime" class="input mono" placeholder="02:30" />
+              </div>
+              <div class="field hidden" id="cfgL1IntervalWrap" style="width:180px;">
+                <label for="cfgL1IntervalMinutes">轮询间隔（分钟）</label>
+                <input id="cfgL1IntervalMinutes" class="input mono" type="number" min="1" max="1440" value="30" />
+              </div>
+              <div class="field" style="width:190px;">
+                <label for="cfgGitFetchDepth">Git 历史深度（1~500）</label>
+                <input id="cfgGitFetchDepth" class="input mono" type="number" min="1" max="500" value="1" />
+              </div>
+            </div>
+            <div id="cfgL1ManualHint" style="font-size:12px;color:var(--text-muted);">
+              推荐配合每日 SCIP 构建使用：平时不做周期空跑，仅在手动点击刷新或远端 SCIP L2 入库完成后自动联动同步本机代码与 L1 图谱。
+            </div>
+            <div id="l1PolicyStatusBar" class="probe-strip info">正在加载当前调度状态...</div>
+          </div>
+        </div>
+
+        <!-- Card 2: SCIP L2 Daily Build Pipeline & Schedule Overview -->
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-title">SCIP L2 每日构建流水线与排程总览（远端编译机）</h2>
+              <div class="panel-caption">统一查看并调整各仓库的每日构建时机：远端拉代码 → 前置构建 → 生成 SCIP L2 → 联动刷新本机</div>
+            </div>
+            <button type="button" class="btn" id="btnGoRemoteFromSettings">管理编译机与绑定</button>
+          </div>
+          <div class="panel-body" style="padding-bottom:10px;">
+            <label class="check-label" style="font-size:12.5px;">
+              <input type="checkbox" id="cfgScipAutoRefreshLocal" checked />
+              <span><b>SCIP L2 入库后自动联动刷新本机仓库与 L1 图谱</b>（推荐开启，确保 SCIP 符号行号与本机源码处于同一 Commit）</span>
+            </label>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">仓库 / 分支 / 平台</th>
+                  <th scope="col">每日定时（HH:MM）</th>
+                  <th scope="col">执行流水线</th>
+                  <th scope="col">最近一次结果</th>
+                  <th scope="col" style="text-align:right;">操作</th>
+                </tr>
+              </thead>
+              <tbody id="strategyBindingsTbody">
+                <tr><td colspan="5" class="empty-cell">加载中...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Card 3: Auth Cache & Runtime Maintenance -->
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <h2 class="panel-title">鉴权缓存与快捷维护</h2>
+              <div class="panel-caption">GitLab 仓库权限变更后可一键失效权限缓存实现秒级生效，无需等待 5 分钟过期</div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="btn" id="btnClearAuthCache">立即刷新权限缓存</button>
+              <button type="button" class="btn" id="btnClearContentCache">清空文件内容缓存</button>
+            </div>
+          </div>
+          <div class="panel-body">
+            <div id="settingsRuntimeCards" class="runtime-mini-grid"></div>
+          </div>
+        </div>
+      </section>
     </main>
   </div>
 
@@ -790,6 +892,16 @@
         <div class="field full">
           <label for="sbExtraArgs">可选：额外 Clang 参数（逗号分隔，用于补齐缺失头文件路径或宏）</label>
           <input id="sbExtraArgs" class="input mono" placeholder="如 -I/opt/sdk/include, -U__linux__, -DDEBUG" />
+        </div>
+        <div class="field full">
+          <label class="check-label" style="font-size:12px;">
+            <input type="checkbox" id="sbAutoGitPull" />
+            <span>前置步骤 1：运行 SCIP 前先在远端仓库目录自动拉取最新代码（git fetch / pull）</span>
+          </label>
+        </div>
+        <div class="field full">
+          <label for="sbBuildCmd">前置步骤 2（可选）：远端构建命令（留空跳过，已有 CI/Jenkins 每日编出 compdb 时无需填写）</label>
+          <input id="sbBuildCmd" class="input mono" placeholder="如 source /opt/qnx800/qnxsdp-env.sh && ./build_qnx.sh" />
         </div>
       </div>
       <div class="modal-foot">
@@ -982,6 +1094,7 @@
   <script src="/assets/js/connect.js"></script>
   <script src="/assets/js/audit.js"></script>
   <script src="/assets/js/remote.js"></script>
+  <script src="/assets/js/settings.js"></script>
   <script src="/assets/js/main.js"></script>
 </body>
 </html>
