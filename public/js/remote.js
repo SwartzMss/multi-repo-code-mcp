@@ -290,6 +290,7 @@ function renderRemoteBindingsList() {
       '<td style="max-width:340px;">' +
         '<div class="mono" style="font-size:11.5px;color:var(--text);word-break:break-all;">工作区: ' + esc(b.remoteProjectRoot || ((node?.workDir || '~/code-mcp-workspace').replace(/\/+$/, '') + '/modules/' + b.repoId)) + '</div>' +
         '<div class="mono" style="font-size:11px;color:var(--text-muted);word-break:break-all;">Cmd: ' + esc(b.remoteBuildCommand || '自动同步并发现 compile_commands.json') + '</div>' +
+        (b.remoteCompdbPath ? ('<div class="mono" style="font-size:11px;color:var(--text-muted);word-break:break-all;">CompDB: ' + esc(b.remoteCompdbPath) + '</div>') : '') +
       '</td>' +
       '<td class="actions-cell">' +
         '<div class="actions-group">' +
@@ -476,6 +477,7 @@ function openScipBindingModal(bindingId = null) {
     nodeSel.value = binding.nodeId;
     document.getElementById('sbBranch').value = binding.branch;
     document.getElementById('sbVariant').value = binding.variant;
+    document.getElementById('sbCompdbPath').value = binding.remoteCompdbPath || '';
     document.getElementById('sbTarget').value = binding.targetTriple || '';
     document.getElementById('sbSysroot').value = binding.sysroot || '';
     document.getElementById('sbJobs').value = binding.jobs ? String(binding.jobs) : '';
@@ -486,6 +488,7 @@ function openScipBindingModal(bindingId = null) {
     const firstRepo = repos[0];
     document.getElementById('sbBranch').value = firstRepo?.defaultBranch || 'main';
     document.getElementById('sbVariant').value = 'qnx';
+    document.getElementById('sbCompdbPath').value = '';
     document.getElementById('sbTarget').value = '';
     document.getElementById('sbSysroot').value = '';
     document.getElementById('sbJobs').value = '';
@@ -516,6 +519,7 @@ async function submitScipBindingForm() {
     nodeId: document.getElementById('sbNodeId').value,
     branch: document.getElementById('sbBranch').value.trim(),
     variant: document.getElementById('sbVariant').value.trim() || 'qnx',
+    remoteCompdbPath: document.getElementById('sbCompdbPath').value.trim(),
     targetTriple: document.getElementById('sbTarget').value.trim() || undefined,
     sysroot: document.getElementById('sbSysroot').value.trim() || undefined,
     jobs: Number.isFinite(jobsRaw) && jobsRaw > 0 ? jobsRaw : undefined,
@@ -608,6 +612,7 @@ function renderFullBuildModulesPicker(existingModules) {
     const checked = Boolean(saved);
     const branchVal = saved ? saved.branch : (r.defaultBranch || 'main');
     const modPathVal = saved ? (saved.modulePath || '') : '';
+    const compdbVal = saved ? (saved.compdbPath || '') : '';
     return '<div class="fb-mod-row' + (checked ? ' checked' : '') + '" data-fb-repo="' + esc(r.id) + '">' +
       '<label class="fb-mod-check">' +
         '<input type="checkbox" class="fb-mod-cb" data-fb-cb="' + esc(r.id) + '"' + (checked ? ' checked' : '') + ' />' +
@@ -615,7 +620,8 @@ function renderFullBuildModulesPicker(existingModules) {
       '</label>' +
       '<div class="fb-mod-inputs">' +
         '<input type="text" class="input mono fb-in-branch" value="' + esc(branchVal) + '" placeholder="分支" title="目标分支" />' +
-        '<input type="text" class="input mono fb-in-path" value="' + esc(modPathVal) + '" placeholder="可选：子目录（留空自动查找模块目录与 compdb）" title="子模块相对目录（留空自动查找）" />' +
+        '<input type="text" class="input mono fb-in-path" value="' + esc(modPathVal) + '" placeholder="可选：子目录（留空自动查找）" title="子模块相对目录（留空自动查找）" />' +
+        '<input type="text" class="input mono fb-in-compdb" value="' + esc(compdbVal) + '" placeholder="可选：compdb 路径（留空自动查找）" title="可选覆盖 compile_commands.json 路径（留空自动查找）" />' +
       '</div>' +
     '</div>';
   }).join('');
@@ -679,7 +685,7 @@ async function submitFullBuildForm() {
       repoId: row.dataset.fbRepo,
       branch: (row.querySelector('.fb-in-branch')?.value || '').trim() || 'main',
       modulePath: (row.querySelector('.fb-in-path')?.value || '').trim(),
-      compdbPath: ''
+      compdbPath: (row.querySelector('.fb-in-compdb')?.value || '').trim()
     });
   });
 

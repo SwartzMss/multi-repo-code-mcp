@@ -24,6 +24,96 @@ import {
   type RawCompdbEntry,
 } from "./compdbRewriter.js";
 
+const NOISE_PATH_SEGMENTS = new Set([
+  "third_party",
+  "3rdparty",
+  "vendor",
+  "test",
+  "tests",
+  "unittest",
+  "unittests",
+  "ut",
+  "benchmark",
+  "benchmarks",
+  "example",
+  "examples",
+  "mock",
+  "mocks",
+  "node_modules",
+  ".git",
+]);
+
+export interface CompdbCandidateFile {
+  path: string;
+  mtime: number;
+}
+
+/**
+ * Ranks discovered `compile_commands.json` candidates to avoid picking test/third_party files
+ * or the wrong platform in multi-platform repositories, while preferring newest mtime on ties.
+ */
+export function pickBestCompdbCandidate(
+  candidates: CompdbCandidateFile[],
+  opts: { variant?: string; moduleName?: string; preferDir?: string } = {}
+): string | undefined {
+  if (!candidates || candidates.length === 0) return undefined;
+  const variantLower = (opts.variant ?? "").trim().toLowerCase();
+  const moduleLower = (opts.moduleName ?? "").trim().toLowerCase();
+  const preferNorm = opts.preferDir ? path.posix.normalize(opts.preferDir).replace(/\/+$/, "") : "";
+
+  let best: CompdbCandidateFile | undefined;
+  let bestScore = -Infinity;
+
+  for (const cand of candidates) {
+    const norm = path.posix.normalize(cand.path);
+    const segments = norm.toLowerCase().split("/").filter(Boolean);
+    const isNoise = segments.some((s) => NOISE_PATH_SEGMENTS.has(s));
+
+    let score = isNoise ? 0 : 1000;
+    if (preferNorm && (norm.startsWith(`${preferNorm}/`) || norm === preferNorm)) {
+      score += 300;
+    }
+    if (
+      moduleLower &&
+      segments.some((s) => s === moduleLower || s.includes(moduleLower))
+    ) {
+      score += 250;
+    }
+    if (
+      variantLower &&
+      variantLower !== "default" &&
+      segments.some((s) => s === variantLower || s.includes(variantLower))
+    ) {
+      score += 200;
+    }
+    if (segments.some((s) => s === "build" || s === "out" || s.startsWith("build_") || s.startsWith("build-"))) {
+      score += 20;
+    }
+
+    if (score > bestScore || (score === bestScore && best && cand.mtime > best.mtime)) {
+      bestScore = score;
+      best = cand;
+    }
+  }
+  return best?.path;
+}
+
+function parseFindCompdbLines(stdout: string): CompdbCandidateFile[] {
+  const out: CompdbCandidateFile[] = [];
+  const seen = new Set<string>();
+  for (const raw of stdout.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    const m = /^(\d+(?:\.\d+)?)\s+(\/.+)$/.exec(line);
+    const filePath = m ? m[2].trim() : line.startsWith("/") ? line : "";
+    const mtime = m ? Number(m[1]) || 0 : 0;
+    if (!filePath || seen.has(filePath)) continue;
+    seen.add(filePath);
+    out.push({ path: filePath, mtime });
+  }
+  return out;
+}
+
 /**
  * POSIX-safe single-quote escaping preventing shell injection on remote Linux hosts.
  */
@@ -975,21 +1065,34 @@ export class RemoteScipRunner extends EventEmitter {
   }
 
   /**
-   * Automatically locates the newest `compile_commands.json` under `searchRoot` (up to `maxDepth`).
+   * Lists `compile_commands.json` files with mtime under `searchRoot` (up to `maxDepth`).
+   */
+  private async listRemoteCompdbCandidates(
+    session: RemoteSshSession,
+    searchRoot: string,
+    maxDepth = 5
+  ): Promise<CompdbCandidateFile[]> {
+    const cmd = [
+      `OUT=$(find ${shellQuote(searchRoot)} -maxdepth ${maxDepth} -name 'compile_commands.json' -type f -printf '%T@ %p\\n' 2>/dev/null | sort -rn | head -n 80)`,
+      `if [ -z "$OUT" ]; then OUT=$(find ${shellQuote(searchRoot)} -maxdepth ${maxDepth} -name 'compile_commands.json' -type f 2>/dev/null | head -n 80); fi`,
+      `printf '%s' "$OUT"`,
+    ].join(" ; ");
+    const res = await session.exec(cmd);
+    return parseFindCompdbLines(res.stdout);
+  }
+
+  /**
+   * Smartly locates the best `compile_commands.json` under `searchRoot`:
+   * excludes test/third_party noise and prefers paths matching the target platform/variant & moduleName.
    */
   private async autoFindRemoteCompdb(
     session: RemoteSshSession,
     searchRoot: string,
-    maxDepth = 5
+    maxDepth = 5,
+    opts: { variant?: string; moduleName?: string; preferDir?: string } = {}
   ): Promise<string | undefined> {
-    const cmd = [
-      `FOUND=$(find ${shellQuote(searchRoot)} -maxdepth ${maxDepth} -name 'compile_commands.json' -type f -printf '%T@ %p\\n' 2>/dev/null | sort -rn | head -n 1 | cut -d' ' -f2-)`,
-      `if [ -z "$FOUND" ]; then FOUND=$(find ${shellQuote(searchRoot)} -maxdepth ${maxDepth} -name 'compile_commands.json' -type f 2>/dev/null | head -n 1); fi`,
-      `printf '%s' "$FOUND"`,
-    ].join(" ; ");
-    const res = await session.exec(cmd);
-    const found = res.stdout.trim().split(/\r?\n/)[0]?.trim();
-    return found && found.startsWith("/") ? found : undefined;
+    const candidates = await this.listRemoteCompdbCandidates(session, searchRoot, maxDepth);
+    return pickBestCompdbCandidate(candidates, opts);
   }
 
   /**
@@ -1299,12 +1402,17 @@ export class RemoteScipRunner extends EventEmitter {
       job.percent = 34;
       job.currentStep = "正在定位并由本机 MCP 转换 compile_commands.json...";
 
-      let resolvedCompdbPath = binding.remoteCompdbPath.trim();
+      let resolvedCompdbPath = binding.remoteCompdbPath.trim()
+        ? resolveRemotePosixPath(projectRoot, binding.remoteCompdbPath)
+        : "";
       if (!resolvedCompdbPath) {
-        const autoFound = await this.autoFindRemoteCompdb(session, projectRoot, 5);
+        const autoFound = await this.autoFindRemoteCompdb(session, projectRoot, 5, {
+          variant: binding.variant,
+          preferDir: projectRoot,
+        });
         if (!autoFound) {
           throw new Error(
-            `未在模块目录 ${projectRoot} 下自动找到 compile_commands.json，请确认构建命令已开启导出（如 -DCMAKE_EXPORT_COMPILE_COMMANDS=ON 或 bear --）`
+            `未在模块目录 ${projectRoot} 下自动找到 compile_commands.json，请确认构建命令已开启导出（如 -DCMAKE_EXPORT_COMPILE_COMMANDS=ON 或 bear --），或在任务中手动指定路径`
           );
         }
         resolvedCompdbPath = autoFound;
@@ -1601,7 +1709,7 @@ export class RemoteScipRunner extends EventEmitter {
       const remoteQnxTarget = await this.detectRemoteQnxTarget(session);
       const driverProbeCache = new Map<string, DriverProbeResult>();
       const rawCompdbCache = new Map<string, RawCompdbEntry[]>();
-      let topLevelSharedCompdb: string | null | undefined;
+      let allFullCompdbCandidates: CompdbCandidateFile[] | undefined;
 
       // 5. Iterate each checked module with per-module fault isolation
       const totalMods = targetModules.length;
@@ -1621,13 +1729,19 @@ export class RemoteScipRunner extends EventEmitter {
         const moduleRoot = mod.modulePath.trim()
           ? resolveRemotePosixPath(fullRoot, mod.modulePath)
           : await this.autoFindRemoteModuleDir(session, fullRoot, mod.repoId);
+        const modShortName = mod.repoId.split("/").pop() || mod.repoId;
 
         let usingSharedCompdb = false;
         let compdbPath = mod.compdbPath.trim()
           ? resolveRemotePosixPath(fullRoot, mod.compdbPath)
           : "";
         if (!compdbPath) {
-          const autoModCompdb = await this.autoFindRemoteCompdb(session, moduleRoot, 4);
+          // 1) Look inside moduleRoot first (filtering out tests/third_party & preferring platform variant)
+          const autoModCompdb = await this.autoFindRemoteCompdb(session, moduleRoot, 4, {
+            variant: group.variant,
+            moduleName: modShortName,
+            preferDir: moduleRoot,
+          });
           if (autoModCompdb) {
             compdbPath = autoModCompdb;
             logLine(`[${mod.repoId}] 自动发现模块 compile_commands.json: ${compdbPath}`);
@@ -1635,13 +1749,30 @@ export class RemoteScipRunner extends EventEmitter {
             compdbPath = resolveRemotePosixPath(fullRoot, group.sharedCompdbPath);
             usingSharedCompdb = true;
           } else {
-            if (topLevelSharedCompdb === undefined) {
-              topLevelSharedCompdb = (await this.autoFindRemoteCompdb(session, fullRoot, 3)) ?? null;
+            // 2) Scan fullRoot once for out-of-tree module compdb (e.g. out/qnx/lpCanEngine/compile_commands.json) or shared top-level compdb
+            if (allFullCompdbCandidates === undefined) {
+              allFullCompdbCandidates = await this.listRemoteCompdbCandidates(session, fullRoot, 5);
             }
-            if (topLevelSharedCompdb) {
-              compdbPath = topLevelSharedCompdb;
-              usingSharedCompdb = true;
-              logLine(`[${mod.repoId}] 复用顶层共享 compile_commands.json 切片: ${compdbPath}`);
+            const modShortLower = modShortName.toLowerCase();
+            const outOfTreeForMod = allFullCompdbCandidates.filter((c) =>
+              c.path.toLowerCase().split("/").some((seg) => seg === modShortLower || seg.includes(modShortLower))
+            );
+            const matchedOutOfTree = pickBestCompdbCandidate(outOfTreeForMod, {
+              variant: group.variant,
+              moduleName: modShortName,
+            });
+            if (matchedOutOfTree) {
+              compdbPath = matchedOutOfTree;
+              logLine(`[${mod.repoId}] 自动匹配 Out-of-tree compile_commands.json: ${compdbPath}`);
+            } else {
+              const sharedCand = pickBestCompdbCandidate(allFullCompdbCandidates, {
+                variant: group.variant,
+              });
+              if (sharedCand) {
+                compdbPath = sharedCand;
+                usingSharedCompdb = true;
+                logLine(`[${mod.repoId}] 复用顶层共享 compile_commands.json 切片: ${compdbPath}`);
+              }
             }
           }
         }

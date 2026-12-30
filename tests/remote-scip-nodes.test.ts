@@ -19,6 +19,7 @@ import {
 } from "../src/remote/remoteNodesStore.js";
 import {
   parseScipDiagnostics,
+  pickBestCompdbCandidate,
   RemoteScipRunner,
   shellQuote,
   type RemoteSshSession,
@@ -341,6 +342,29 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
     expect(diag.failedFiles[0]).toMatchObject({ file: "src/a.cpp", count: 2 });
     expect(diag.missingHeaders).toHaveLength(1);
     expect(diag.missingHeaders[0]).toMatchObject({ header: "calBase.h", count: 2 });
+
+    // Smart compdb ranking: ignores third_party/tests noise even if newer, and matches variant + out-of-tree module
+    expect(
+      pickBestCompdbCandidate(
+        [
+          { path: "/ws/mod/tests/compile_commands.json", mtime: 9999 },
+          { path: "/ws/mod/third_party/foo/compile_commands.json", mtime: 9998 },
+          { path: "/ws/mod/build_android/compile_commands.json", mtime: 5000 },
+          { path: "/ws/mod/build_qnx/compile_commands.json", mtime: 4000 },
+        ],
+        { variant: "qnx", preferDir: "/ws/mod" }
+      )
+    ).toBe("/ws/mod/build_qnx/compile_commands.json");
+
+    expect(
+      pickBestCompdbCandidate(
+        [
+          { path: "/ws/full/out/qnx/lpPHM/compile_commands.json", mtime: 6000 },
+          { path: "/ws/full/out/qnx/lpCanEngine/compile_commands.json", mtime: 5000 },
+        ],
+        { variant: "qnx", moduleName: "lpCanEngine" }
+      )
+    ).toBe("/ws/full/out/qnx/lpCanEngine/compile_commands.json");
   });
 
   it("blocks Guest access, encrypts stored passwords, probes SSH node, runs SCIP job over SFTP, and lights up SCIP L2 Knowledge Graph", async () => {

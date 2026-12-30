@@ -848,6 +848,10 @@
           <label for="sbBuildCmd">模块构建命令（自动托管于工作区 modules/&lt;仓库&gt;，构建后自动发现 compile_commands.json）</label>
           <input id="sbBuildCmd" class="input mono" placeholder="如 cmake -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON && cmake --build build 或 ./build_qnx.sh" />
         </div>
+        <div class="field full">
+          <label for="sbCompdbPath">可选：指定 compile_commands.json 路径（留空自动查找，支持相对模块目录或绝对路径）</label>
+          <input id="sbCompdbPath" class="input mono" placeholder="留空自动按平台智能查找（如 out/qnx/compile_commands.json）" />
+        </div>
         <div class="field">
           <label for="sbTarget">可选：覆盖 Target Triple</label>
           <input id="sbTarget" class="input mono" placeholder="留空自动推断" />
