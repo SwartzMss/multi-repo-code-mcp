@@ -60,6 +60,12 @@ async function main(): Promise<void> {
     config.adminSessionSecret
   );
   const remoteScipRunner = new RemoteScipRunner(remoteNodesStore, scipStore, {
+    getRepoConfig: (repoId) => registry.getConfig(repoId),
+    gitCredentials: {
+      gitlabDeployToken: config.gitlabDeployToken,
+      gitlabDeployUser: config.gitlabDeployUser,
+      githubDeployToken: config.githubDeployToken,
+    },
     onScipImported: ({ repoId }) => {
       refreshManager.notifyReposChanged();
       if (systemSettingsStore.get().scipAutoRefreshLocalRepo && registry.getConfig(repoId)) {

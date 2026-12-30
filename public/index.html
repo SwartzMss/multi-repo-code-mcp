@@ -602,7 +602,7 @@
                 <tr>
                   <th scope="col">构建组 / 平台 / 包含仓库</th>
                   <th scope="col">远端编译机</th>
-                  <th scope="col">顶层源码目录与构建命令</th>
+                  <th scope="col">工作区与构建命令</th>
                   <th scope="col" style="text-align:right;">操作</th>
                 </tr>
               </thead>
@@ -618,7 +618,7 @@
                 <tr>
                   <th scope="col">仓库 / 分支 / 平台</th>
                   <th scope="col">远端编译机</th>
-                  <th scope="col">远端源码根与 compile_commands.json</th>
+                  <th scope="col">工作区与构建命令</th>
                   <th scope="col" style="text-align:right;">操作</th>
                 </tr>
               </thead>
@@ -784,8 +784,8 @@
           <input id="rnScipClangPath" class="input mono" placeholder="留空自动分发（默认解压到远端工作目录/tools 并定位 run-scip-clang）" />
         </div>
         <div class="field full">
-          <label for="rnWorkDir">远端临时工作目录</label>
-          <input id="rnWorkDir" class="input mono" value="/tmp/code-mcp-scip" />
+          <label for="rnWorkDir">远端工作区目录 *（不存在时自动创建，内置 modules/、full/、tools/ 子目录）</label>
+          <input id="rnWorkDir" class="input mono" value="~/code-mcp-workspace" placeholder="如 ~/code-mcp-workspace 或 /home/dev/code-mcp-workspace" />
         </div>
       </div>
       <div class="modal-foot">
@@ -821,12 +821,8 @@
           <input id="sbVariant" class="input mono" placeholder="qnx / android / tbox" />
         </div>
         <div class="field full">
-          <label for="sbProjectRoot">远端代码仓库根目录 *</label>
-          <input id="sbProjectRoot" class="input mono" placeholder="如 /home/dev/work/lpCanEngine" />
-        </div>
-        <div class="field full">
-          <label for="sbCompdbPath">远端 compile_commands.json 路径 *</label>
-          <input id="sbCompdbPath" class="input mono" placeholder="如 /home/dev/work/lpCanEngine/build/compile_commands.json" />
+          <label for="sbBuildCmd">模块构建命令（自动托管于工作区 modules/&lt;仓库&gt;，构建后自动发现 compile_commands.json）</label>
+          <input id="sbBuildCmd" class="input mono" placeholder="如 cmake -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON && cmake --build build 或 ./build_qnx.sh" />
         </div>
         <div class="field">
           <label for="sbTarget">可选：覆盖 Target Triple</label>
@@ -847,16 +843,6 @@
         <div class="field full">
           <label for="sbExtraArgs">可选：额外 Clang 参数（逗号分隔，用于补齐缺失头文件路径或宏）</label>
           <input id="sbExtraArgs" class="input mono" placeholder="如 -I/opt/sdk/include, -U__linux__, -DDEBUG" />
-        </div>
-        <div class="field full">
-          <label class="check-label" style="font-size:12px;">
-            <input type="checkbox" id="sbAutoGitPull" />
-            <span>前置步骤 1：运行 SCIP 前先在远端仓库目录自动拉取最新代码（git fetch / pull）</span>
-          </label>
-        </div>
-        <div class="field full">
-          <label for="sbBuildCmd">前置步骤 2（可选）：远端构建命令（留空跳过，已有 CI/Jenkins 每日编出 compdb 时无需填写）</label>
-          <input id="sbBuildCmd" class="input mono" placeholder="如 source /opt/qnx800/qnxsdp-env.sh && ./build_qnx.sh" />
         </div>
       </div>
       <div class="modal-foot">
@@ -892,24 +878,12 @@
           <input id="fbScheduleTime" class="input mono" placeholder="如 02:00（留空仅手动触发）" />
         </div>
         <div class="field full">
-          <label for="fbWorkspaceRoot">全量源码顶层目录 *</label>
-          <input id="fbWorkspaceRoot" class="input mono" placeholder="如 /home/dev/qnx_p35" />
-        </div>
-        <div class="field full">
-          <label for="fbSyncCmd">可选：全量更新代码命令（构建前只执行 1 次，如 repo sync -j8）</label>
+          <label for="fbSyncCmd">可选：全量更新代码命令（在工作区 full/&lt;构建组&gt; 中执行 1 次，如 repo sync -j8）</label>
           <input id="fbSyncCmd" class="input mono" placeholder="留空跳过，例如 repo sync -j8" />
         </div>
         <div class="field full">
-          <label for="fbBuildCmd">全量源码构建命令 *（在顶层目录只执行 1 次，生成各子模块 compile_commands.json）</label>
+          <label for="fbBuildCmd">全量源码构建命令 *（在工作区 full/&lt;构建组&gt; 中执行 1 次，构建后自动发现各模块 compile_commands.json）</label>
           <input id="fbBuildCmd" class="input mono" placeholder="例如 ./build_all.sh --export-compdb" />
-        </div>
-        <div class="field">
-          <label for="fbJobs">可选：并发线程数 (--jobs)</label>
-          <input id="fbJobs" class="input mono" type="number" placeholder="默认自动" />
-        </div>
-        <div class="field">
-          <label for="fbSharedCompdb">可选：共享总 compdb（各子模块留空时自动切片）</label>
-          <input id="fbSharedCompdb" class="input mono" placeholder="各模块自带 json 时留空" />
         </div>
         <div class="field">
           <label for="fbTarget">可选：覆盖 Target Triple</label>
@@ -919,13 +893,17 @@
           <label for="fbSysroot">可选：覆盖 Sysroot</label>
           <input id="fbSysroot" class="input mono" placeholder="留空自动探测" />
         </div>
-        <div class="field full">
+        <div class="field">
+          <label for="fbJobs">可选：并发线程数 (--jobs)</label>
+          <input id="fbJobs" class="input mono" type="number" placeholder="默认自动" />
+        </div>
+        <div class="field">
           <label for="fbExtraArgs">可选：全局额外 Clang 参数（逗号分隔）</label>
           <input id="fbExtraArgs" class="input mono" placeholder="如 -I/opt/sdk/include, -DDEBUG" />
         </div>
         <div class="field full">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
-            <label style="margin:0;">勾选本全量构建包含的模块仓库（全量编完后自动逐个读取各子模块 compile_commands.json）*</label>
+            <label style="margin:0;">勾选本全量构建包含的模块仓库（自动定位子目录及 compile_commands.json）*</label>
             <div style="display:flex;gap:6px;">
               <button type="button" class="btn-xs subtle" id="btnFbSelectAllRepos">全选</button>
               <button type="button" class="btn-xs subtle" id="btnFbClearRepos">清空</button>

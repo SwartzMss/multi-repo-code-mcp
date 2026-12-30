@@ -12,6 +12,7 @@ import type {
   RemoteScipFailedFile,
   RemoteScipJob,
   RemoteScipMissingHeader,
+  RepoConfig,
 } from "../types.js";
 import type { RemoteNodesStore } from "./remoteNodesStore.js";
 import {
@@ -170,6 +171,8 @@ export interface NodeProbeResult {
   ok: boolean;
   os?: string;
   glibc?: string;
+  resolvedWorkDir?: string;
+  workDirWritable?: boolean;
   scipClangFound: boolean;
   scipClangPath: string;
   sysrootFound?: boolean;
@@ -400,11 +403,19 @@ export interface ScipImportedEvent {
   commitSha: string;
 }
 
+export interface RemoteGitCredentials {
+  gitlabDeployToken?: string;
+  gitlabDeployUser?: string;
+  githubDeployToken?: string;
+}
+
 export class RemoteScipRunner extends EventEmitter {
   private readonly store: RemoteNodesStore;
   private readonly scipStore: ScipIndexStore;
   private readonly transport: RemoteSshTransport;
   private readonly onScipImported?: (event: ScipImportedEvent) => void;
+  private readonly getRepoConfig?: (repoId: string) => RepoConfig | undefined;
+  private readonly gitCredentials?: RemoteGitCredentials;
   private readonly toolsBinDir: string;
   private readonly activeByTarget = new Map<string, RemoteScipJob>();
   private readonly recentJobs: RemoteScipJob[] = [];
@@ -416,6 +427,8 @@ export class RemoteScipRunner extends EventEmitter {
     options: {
       transport?: RemoteSshTransport;
       onScipImported?: (event: ScipImportedEvent) => void;
+      getRepoConfig?: (repoId: string) => RepoConfig | undefined;
+      gitCredentials?: RemoteGitCredentials;
       toolsBinDir?: string;
     } = {}
   ) {
@@ -424,6 +437,8 @@ export class RemoteScipRunner extends EventEmitter {
     this.scipStore = scipStore;
     this.transport = options.transport ?? new Ssh2Transport();
     this.onScipImported = options.onScipImported;
+    this.getRepoConfig = options.getRepoConfig;
+    this.gitCredentials = options.gitCredentials;
     this.toolsBinDir = path.resolve(options.toolsBinDir ?? resolveDefaultToolsBinDir());
   }
 
@@ -538,7 +553,7 @@ export class RemoteScipRunner extends EventEmitter {
       throw new Error(`无效的分发文件: ${cleanName}`);
     }
 
-    const workDir = (node.workDir || "/tmp/code-mcp-scip").replace(/\/+$/, "");
+    const workDir = await this.resolveRemoteWorkDir(session, node.workDir, false);
 
     // Branch A: .tar.gz / .tgz directory bundle (preserves Clang builtin headers & run-scip-clang)
     if (isTarGzBundle(cleanName)) {
@@ -754,12 +769,15 @@ export class RemoteScipRunner extends EventEmitter {
     let session: RemoteSshSession | undefined;
     try {
       session = await this.transport.connect(node, creds);
+      const resolvedWorkDir = await this.resolveRemoteWorkDir(session, node.workDir, false);
       const scipCheckCmd = scipBin
         ? `if [ -x ${shellQuote(scipBin)} ] || command -v ${shellQuote(scipBin)} >/dev/null 2>&1; then echo "SCIP:OK"; else echo "SCIP:MISSING"; fi`
         : `echo "SCIP:AUTO"`;
+      const workDirCheckCmd = `if mkdir -p ${shellQuote(`${resolvedWorkDir}/modules`)} ${shellQuote(`${resolvedWorkDir}/full`)} ${shellQuote(`${resolvedWorkDir}/tools`)} ${shellQuote(`${resolvedWorkDir}/tmp`)} 2>/dev/null && [ -w ${shellQuote(resolvedWorkDir)} ]; then echo "WORKDIR:OK"; else echo "WORKDIR:FAIL"; fi`;
       const probeParts = [
         `echo "OS:$(uname -srm 2>/dev/null || echo unknown)"`,
         `echo "GLIBC:$(ldd --version 2>&1 | head -n 1 || echo unknown)"`,
+        workDirCheckCmd,
         scipCheckCmd,
       ];
       if (node.defaultSysroot) {
@@ -776,10 +794,13 @@ export class RemoteScipRunner extends EventEmitter {
       };
       const scipStatus = pick("SCIP:");
       const sysStatus = pick("SYSROOT:");
+      const workDirStatus = pick("WORKDIR:");
       return {
         ok: true,
         os: pick("OS:"),
         glibc: pick("GLIBC:"),
+        resolvedWorkDir,
+        workDirWritable: workDirStatus ? workDirStatus === "OK" : true,
         scipClangFound: scipStatus === "OK",
         scipClangPath: scipBin,
         sysrootFound: node.defaultSysroot ? sysStatus === "OK" : undefined,
@@ -794,6 +815,158 @@ export class RemoteScipRunner extends EventEmitter {
     } finally {
       session?.close();
     }
+  }
+
+  /**
+   * Resolves a node's configured workspace directory (expanding leading `~` via remote `$HOME`)
+   * and optionally initializes its standard layout:
+   *   `<workDir>/modules/`  - module independent builds
+   *   `<workDir>/full/`     - full-source build groups
+   *   `<workDir>/tools/`    - auto-deployed scip-clang bundles
+   *   `<workDir>/tmp/`      - temporary rewritten compdb & .scip outputs
+   */
+  private async resolveRemoteWorkDir(
+    session: RemoteSshSession,
+    configuredWorkDir?: string,
+    ensureLayout = true
+  ): Promise<string> {
+    let raw = (configuredWorkDir || "~/code-mcp-workspace").trim().replace(/\/+$/, "");
+    if (!raw) raw = "~/code-mcp-workspace";
+    if (raw === "~" || raw.startsWith("~/")) {
+      let home = "";
+      try {
+        const res = await session.exec(`printf '%s' "$HOME"`);
+        home = res.stdout.trim().split(/\r?\n/)[0]?.trim() || "";
+      } catch {
+        // fallback below
+      }
+      if (home && home.startsWith("/")) {
+        raw = raw === "~" ? home : `${home.replace(/\/+$/, "")}/${raw.slice(2)}`;
+      } else {
+        raw = "/tmp/code-mcp-workspace";
+      }
+    }
+    const resolved = path.posix.normalize(raw).replace(/\/+$/, "") || "/tmp/code-mcp-workspace";
+    if (ensureLayout) {
+      const mk = await session.exec(
+        `mkdir -p ${shellQuote(`${resolved}/modules`)} ${shellQuote(`${resolved}/full`)} ${shellQuote(`${resolved}/tools`)} ${shellQuote(`${resolved}/tmp`)}`
+      );
+      if (mk.code !== 0) {
+        throw new Error(
+          `无法创建远端工作区目录 (${resolved}): ${mk.stderr || mk.stdout || `exit=${mk.code}`}`
+        );
+      }
+    }
+    return resolved;
+  }
+
+  private buildGitAuthPrefix(remoteUrl: string, provider?: string): string {
+    if (!/^https?:\/\//i.test(remoteUrl) || !this.gitCredentials) return "git";
+    if (provider === "github" && this.gitCredentials.githubDeployToken) {
+      const b64 = Buffer.from(`x-access-token:${this.gitCredentials.githubDeployToken}`, "utf8").toString("base64");
+      return `git -c http.extraHeader=${shellQuote(`Authorization: Basic ${b64}`)}`;
+    }
+    if (this.gitCredentials.gitlabDeployToken) {
+      const user = this.gitCredentials.gitlabDeployUser || "oauth2";
+      const b64 = Buffer.from(`${user}:${this.gitCredentials.gitlabDeployToken}`, "utf8").toString("base64");
+      return `git -c http.extraHeader=${shellQuote(`Authorization: Basic ${b64}`)}`;
+    }
+    return "git";
+  }
+
+  /**
+   * Ensures `<workDir>/modules/<repoId>` exists and is checked out at the latest `branch`.
+   * Automatically clones on first run using the repo's configured remoteUrl if `.git` is absent.
+   */
+  private async ensureRemoteModuleRepo(
+    session: RemoteSshSession,
+    moduleDir: string,
+    repoId: string,
+    branch: string,
+    logLine: (msg: string) => void
+  ): Promise<void> {
+    const repoCfg = this.getRepoConfig?.(repoId);
+    const remoteUrl = repoCfg?.remoteUrl?.trim();
+    const gitBin = remoteUrl ? this.buildGitAuthPrefix(remoteUrl, repoCfg?.provider) : "git";
+
+    const gitCheck = await session.exec(
+      `if [ -d ${shellQuote(`${moduleDir}/.git`)} ]; then echo GIT_OK; else echo GIT_MISSING; fi`
+    );
+    const hasGitRepo = !gitCheck.stdout.includes("GIT_MISSING");
+
+    if (!hasGitRepo) {
+      if (!remoteUrl) {
+        throw new Error(
+          `远端工作区目录 ${moduleDir} 尚未初始化 Git 仓库，且本机未配置 ${repoId} 的 Remote URL，无法自动拉取代码`
+        );
+      }
+      logLine(`工作区首次拉取模块代码：git clone (${branch}) -> ${moduleDir}`);
+      const parentDir = path.posix.dirname(moduleDir);
+      const cloneCmd = [
+        `mkdir -p ${shellQuote(parentDir)}`,
+        `${gitBin} clone --branch ${shellQuote(branch)} --single-branch ${shellQuote(remoteUrl)} ${shellQuote(moduleDir)}`,
+      ].join(" && ");
+      const cloneRes = await session.exec(cloneCmd, (line) => logLine(`[git] ${line}`));
+      if (cloneRes.code !== 0) {
+        throw new Error(
+          `远端自动 clone 仓库失败 (exit=${cloneRes.code})：${(cloneRes.stderr || cloneRes.stdout).slice(-400)}`
+        );
+      }
+      logLine("远端模块仓库初次克隆完成");
+      return;
+    }
+
+    const pullCmd = [
+      `${gitBin} -C ${shellQuote(moduleDir)} fetch --prune origin ${shellQuote(branch)}`,
+      `${gitBin} -C ${shellQuote(moduleDir)} checkout -B ${shellQuote(branch)} FETCH_HEAD`,
+    ].join(" && ");
+    const pullRes = await session.exec(pullCmd, (line) => logLine(`[git] ${line}`));
+    if (pullRes.code !== 0) {
+      throw new Error(
+        `远端代码拉取失败 (exit=${pullRes.code})：${(pullRes.stderr || pullRes.stdout).slice(-400)}`
+      );
+    }
+    logLine("远端代码已更新至最新提交");
+  }
+
+  /**
+   * Automatically locates the newest `compile_commands.json` under `searchRoot` (up to `maxDepth`).
+   */
+  private async autoFindRemoteCompdb(
+    session: RemoteSshSession,
+    searchRoot: string,
+    maxDepth = 5
+  ): Promise<string | undefined> {
+    const cmd = [
+      `FOUND=$(find ${shellQuote(searchRoot)} -maxdepth ${maxDepth} -name 'compile_commands.json' -type f -printf '%T@ %p\\n' 2>/dev/null | sort -rn | head -n 1 | cut -d' ' -f2-)`,
+      `if [ -z "$FOUND" ]; then FOUND=$(find ${shellQuote(searchRoot)} -maxdepth ${maxDepth} -name 'compile_commands.json' -type f 2>/dev/null | head -n 1); fi`,
+      `printf '%s' "$FOUND"`,
+    ].join(" ; ");
+    const res = await session.exec(cmd);
+    const found = res.stdout.trim().split(/\r?\n/)[0]?.trim();
+    return found && found.startsWith("/") ? found : undefined;
+  }
+
+  /**
+   * Automatically locates a module's source directory inside a full-source workspace root.
+   */
+  private async autoFindRemoteModuleDir(
+    session: RemoteSshSession,
+    fullRoot: string,
+    repoId: string
+  ): Promise<string> {
+    const shortName = repoId.split("/").pop() || repoId;
+    const cand1 = path.posix.join(fullRoot, repoId);
+    const cand2 = path.posix.join(fullRoot, shortName);
+    const cmd = [
+      `if [ -d ${shellQuote(cand1)} ]; then printf '%s' ${shellQuote(cand1)}`,
+      `elif [ -d ${shellQuote(cand2)} ]; then printf '%s' ${shellQuote(cand2)}`,
+      `else find ${shellQuote(fullRoot)} -maxdepth 4 -type d -name ${shellQuote(shortName)} 2>/dev/null | head -n 1`,
+      `fi`,
+    ].join(" ; ");
+    const res = await session.exec(cmd);
+    const found = res.stdout.trim().split(/\r?\n/)[0]?.trim();
+    return found && found.startsWith("/") ? found : cand2;
   }
 
   private async detectRemoteQnxTarget(session: RemoteSshSession): Promise<string | undefined> {
@@ -1017,9 +1190,8 @@ export class RemoteScipRunner extends EventEmitter {
     };
 
     let session: RemoteSshSession | undefined;
-    const workDir = (node.workDir || "/tmp/code-mcp-scip").replace(/\/+$/, "");
-    const remoteCompdbOut = `${workDir}/${job.jobId}.clang.json`;
-    const remoteScipOut = `${workDir}/${job.jobId}.scip`;
+    let remoteCompdbOut = "";
+    let remoteScipOut = "";
 
     try {
       // 1. Connect SSH
@@ -1032,39 +1204,35 @@ export class RemoteScipRunner extends EventEmitter {
       session = await this.transport.connect(node, creds);
       logLine("SSH 连接成功");
 
-      // 1a. Ensure scip-clang exists on remote node; auto-deploy repo-bundled glibc 2.31 package if missing!
+      // 1a. Resolve built-in workspace layout: <workDir>/{modules,full,tools,tmp}
+      const workDir = await this.resolveRemoteWorkDir(session, node.workDir, true);
+      const projectRoot = binding.remoteProjectRoot.trim()
+        ? binding.remoteProjectRoot.trim().replace(/\/+$/, "")
+        : `${workDir}/modules/${binding.repoId}`;
+      remoteCompdbOut = `${workDir}/tmp/${job.jobId}.clang.json`;
+      remoteScipOut = `${workDir}/tmp/${job.jobId}.scip`;
+      logLine(`模块工作目录: ${projectRoot}`);
+
+      // 1b. Ensure scip-clang exists on remote node; auto-deploy repo-bundled glibc 2.31 package if missing!
       const effectiveScipBin = await this.ensureRemoteScipBinary(session, node, job, logLine);
 
-      // 1b. Optional Stage 1: Update remote source repository before build/SCIP (skipped when skipBuild=true)
-      if (!overrides.skipBuild && binding.autoGitPull) {
+      // 1c. Stage 1: Sync/clone module source repository into workspace (skipped when skipBuild=true)
+      if (!overrides.skipBuild && binding.autoGitPull !== false) {
         job.state = "updating_code";
         job.percent = 18;
-        job.currentStep = `正在远端拉取最新分支代码 (${binding.branch})...`;
+        job.currentStep = `正在同步远端模块代码 (${binding.branch})...`;
         logLine(job.currentStep);
-        const pullCmd = [
-          `git -C ${shellQuote(binding.remoteProjectRoot)} fetch --prune origin ${shellQuote(binding.branch)}`,
-          `git -C ${shellQuote(binding.remoteProjectRoot)} checkout ${shellQuote(binding.branch)}`,
-          `git -C ${shellQuote(binding.remoteProjectRoot)} pull --ff-only origin ${shellQuote(binding.branch)}`,
-        ].join(" && ");
-        const pullRes = await session.exec(pullCmd, (line) => {
-          logLine(`[git] ${line}`);
-        });
-        if (pullRes.code !== 0) {
-          throw new Error(
-            `远端代码拉取失败 (exit=${pullRes.code})：${(pullRes.stderr || pullRes.stdout).slice(-400)}`
-          );
-        }
-        logLine("远端代码已更新至最新提交");
+        await this.ensureRemoteModuleRepo(session, projectRoot, binding.repoId, binding.branch, logLine);
       }
 
-      // 1c. Optional Stage 2: Execute remote build command to refresh compile_commands.json (skipped when skipBuild=true)
+      // 1d. Stage 2: Execute remote module build command to generate compile_commands.json (skipped when skipBuild=true)
       if (!overrides.skipBuild && binding.remoteBuildCommand && binding.remoteBuildCommand.trim()) {
         job.state = "building";
         job.percent = 24;
         job.currentStep = "正在远端执行模块构建命令（生成 compile_commands.json）...";
         logLine(`${job.currentStep} -> ${binding.remoteBuildCommand}`);
         const buildCmd = buildShellCmdInDir(
-          binding.remoteProjectRoot,
+          projectRoot,
           binding.remoteBuildCommand,
           node.envSetupCmd
         );
@@ -1081,17 +1249,28 @@ export class RemoteScipRunner extends EventEmitter {
         logLine("已勾选跳过构建：直接复用远端现有 compile_commands.json 重跑 SCIP");
       }
 
-      // 2. Prepare remote workDir & rewrite compile_commands.json locally on MCP server (zero remote Node needed)
+      // 2. Auto-discover or use configured compile_commands.json, then rewrite locally on MCP server
       job.state = "uploading_script";
       job.percent = 34;
-      job.currentStep = "本机 MCP 正在转换 compile_commands.json 并回传远端...";
-      await session.exec(`mkdir -p ${shellQuote(workDir)}`);
+      job.currentStep = "正在定位并由本机 MCP 转换 compile_commands.json...";
+
+      let resolvedCompdbPath = binding.remoteCompdbPath.trim();
+      if (!resolvedCompdbPath) {
+        const autoFound = await this.autoFindRemoteCompdb(session, projectRoot, 5);
+        if (!autoFound) {
+          throw new Error(
+            `未在模块目录 ${projectRoot} 下自动找到 compile_commands.json，请确认构建命令已开启导出（如 -DCMAKE_EXPORT_COMPILE_COMMANDS=ON 或 bear --）`
+          );
+        }
+        resolvedCompdbPath = autoFound;
+        logLine(`自动发现 compile_commands.json: ${resolvedCompdbPath}`);
+      }
 
       // Best-effort detect remote Git HEAD SHA & QNX_TARGET
       let commitSha = "unknown";
       try {
         const shaRes = await session.exec(
-          `git -C ${shellQuote(binding.remoteProjectRoot)} rev-parse --short HEAD 2>/dev/null || true`
+          `git -C ${shellQuote(projectRoot)} rev-parse --short HEAD 2>/dev/null || true`
         );
         const parsedSha = shaRes.stdout.trim().split(/\r?\n/)[0]?.trim();
         if (parsedSha && /^[0-9a-f]{6,40}$/i.test(parsedSha)) {
@@ -1107,9 +1286,9 @@ export class RemoteScipRunner extends EventEmitter {
       const convResult = await this.downloadAndConvertCompdb(
         session,
         {
-          remoteCompdbPath: binding.remoteCompdbPath,
+          remoteCompdbPath: resolvedCompdbPath,
           remoteCompdbOut,
-          projectRoot: binding.remoteProjectRoot,
+          projectRoot,
           explicitTarget: binding.targetTriple || node.defaultTarget,
           explicitSysroot: binding.sysroot || node.defaultSysroot,
           remoteQnxTarget,
@@ -1134,7 +1313,7 @@ export class RemoteScipRunner extends EventEmitter {
       if (binding.jobs && binding.jobs > 0) {
         scipArgs.push(`--jobs=${binding.jobs}`);
       }
-      const fullCmd = `cd ${shellQuote(binding.remoteProjectRoot)} && ${scipArgs.join(" ")}`;
+      const fullCmd = `cd ${shellQuote(projectRoot)} && ${scipArgs.join(" ")}`;
       logLine(`执行命令: ${fullCmd}`);
 
       const execRes = await session.exec(fullCmd, (line, stream) => {
@@ -1307,7 +1486,6 @@ export class RemoteScipRunner extends EventEmitter {
     };
 
     let session: RemoteSshSession | undefined;
-    const workDir = (node.workDir || "/tmp/code-mcp-scip").replace(/\/+$/, "");
 
     try {
       // 1. Connect SSH once
@@ -1320,6 +1498,14 @@ export class RemoteScipRunner extends EventEmitter {
       session = await this.transport.connect(node, creds);
       logLine("SSH 连接成功");
 
+      // 1a. Resolve built-in workspace layout: <workDir>/full/<groupId>
+      const workDir = await this.resolveRemoteWorkDir(session, node.workDir, true);
+      const fullRoot = group.workspaceRoot.trim()
+        ? group.workspaceRoot.trim().replace(/\/+$/, "")
+        : `${workDir}/full/${group.id}`;
+      await session.exec(`mkdir -p ${shellQuote(fullRoot)}`);
+      logLine(`全量源码工作目录: ${fullRoot}`);
+
       // 2. Ensure scip-clang exists (auto-deploy once if missing)
       const effectiveScipBin = await this.ensureRemoteScipBinary(session, node, job, logLine);
 
@@ -1328,10 +1514,10 @@ export class RemoteScipRunner extends EventEmitter {
         if (group.syncCommand && group.syncCommand.trim()) {
           job.state = "updating_code";
           job.percent = 18;
-          job.currentStep = `正在全量源码目录同步代码 (${group.workspaceRoot})...`;
+          job.currentStep = `正在全量源码目录同步代码 (${fullRoot})...`;
           logLine(`${job.currentStep} -> ${group.syncCommand}`);
           const syncCmd = buildShellCmdInDir(
-            group.workspaceRoot,
+            fullRoot,
             group.syncCommand,
             node.envSetupCmd
           );
@@ -1350,7 +1536,7 @@ export class RemoteScipRunner extends EventEmitter {
           job.currentStep = `正在执行全量源码构建（1 次构建服务 ${targetModules.length} 个模块）...`;
           logLine(`${job.currentStep} -> ${group.buildCommand}`);
           const buildCmd = buildShellCmdInDir(
-            group.workspaceRoot,
+            fullRoot,
             group.buildCommand,
             node.envSetupCmd
           );
@@ -1366,11 +1552,11 @@ export class RemoteScipRunner extends EventEmitter {
         logLine("已跳过全量构建：直接复用各子模块现有 compile_commands.json 跑 SCIP");
       }
 
-      // 4. Prepare workDir & shared caches (no remote Node.js needed!)
-      await session.exec(`mkdir -p ${shellQuote(workDir)}`);
+      // 4. Shared caches across modules (no remote Node.js needed!)
       const remoteQnxTarget = await this.detectRemoteQnxTarget(session);
       const driverProbeCache = new Map<string, DriverProbeResult>();
       const rawCompdbCache = new Map<string, RawCompdbEntry[]>();
+      let topLevelSharedCompdb: string | null | undefined;
 
       // 5. Iterate each checked module with per-module fault isolation
       const totalMods = targetModules.length;
@@ -1387,16 +1573,36 @@ export class RemoteScipRunner extends EventEmitter {
         job.currentStep = `模块 [${idx + 1}/${totalMods}] ${mod.repoId}@${mod.branch}：正在生成 SCIP L2...`;
         logLine(`--- 开始索引模块 [${idx + 1}/${totalMods}] ${mod.repoId}@${mod.branch} ---`);
 
-        const moduleRoot = resolveRemotePosixPath(group.workspaceRoot, mod.modulePath);
-        const usingSharedCompdb = !mod.compdbPath.trim() && Boolean(group.sharedCompdbPath?.trim());
-        const compdbPath = mod.compdbPath.trim()
-          ? resolveRemotePosixPath(group.workspaceRoot, mod.compdbPath)
-          : group.sharedCompdbPath?.trim()
-            ? resolveRemotePosixPath(group.workspaceRoot, group.sharedCompdbPath)
-            : "";
+        const moduleRoot = mod.modulePath.trim()
+          ? resolveRemotePosixPath(fullRoot, mod.modulePath)
+          : await this.autoFindRemoteModuleDir(session, fullRoot, mod.repoId);
+
+        let usingSharedCompdb = false;
+        let compdbPath = mod.compdbPath.trim()
+          ? resolveRemotePosixPath(fullRoot, mod.compdbPath)
+          : "";
+        if (!compdbPath) {
+          const autoModCompdb = await this.autoFindRemoteCompdb(session, moduleRoot, 4);
+          if (autoModCompdb) {
+            compdbPath = autoModCompdb;
+            logLine(`[${mod.repoId}] 自动发现模块 compile_commands.json: ${compdbPath}`);
+          } else if (group.sharedCompdbPath?.trim()) {
+            compdbPath = resolveRemotePosixPath(fullRoot, group.sharedCompdbPath);
+            usingSharedCompdb = true;
+          } else {
+            if (topLevelSharedCompdb === undefined) {
+              topLevelSharedCompdb = (await this.autoFindRemoteCompdb(session, fullRoot, 3)) ?? null;
+            }
+            if (topLevelSharedCompdb) {
+              compdbPath = topLevelSharedCompdb;
+              usingSharedCompdb = true;
+              logLine(`[${mod.repoId}] 复用顶层共享 compile_commands.json 切片: ${compdbPath}`);
+            }
+          }
+        }
 
         if (!compdbPath) {
-          const errMsg = "未配置该模块的 compile_commands.json 路径（且构建组未设共享 compdb）";
+          const errMsg = `未在 ${moduleRoot} 或全量工作目录下找到 compile_commands.json`;
           logLine(`[${mod.repoId}] 跳过：${errMsg}`);
           results.push({ repoId: mod.repoId, branch: mod.branch, state: "failed", error: errMsg });
           job.moduleResults = [...results];
@@ -1405,8 +1611,8 @@ export class RemoteScipRunner extends EventEmitter {
         }
 
         const modTag = `${job.jobId}-${idx}`;
-        const remoteCompdbOut = `${workDir}/${modTag}.clang.json`;
-        const remoteScipOut = `${workDir}/${modTag}.scip`;
+        const remoteCompdbOut = `${workDir}/tmp/${modTag}.clang.json`;
+        const remoteScipOut = `${workDir}/tmp/${modTag}.scip`;
         const modDiagLines: string[] = [];
 
         try {

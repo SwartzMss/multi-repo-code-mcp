@@ -44,7 +44,7 @@ export interface UpsertFullBuildGroupInput {
   name: string;
   nodeId: string;
   variant: string;
-  workspaceRoot: string;
+  workspaceRoot?: string;
   syncCommand?: string;
   buildCommand: string;
   sharedCompdbPath?: string;
@@ -62,8 +62,8 @@ export interface UpsertBindingInput {
   nodeId: string;
   branch: string;
   variant: string;
-  remoteProjectRoot: string;
-  remoteCompdbPath: string;
+  remoteProjectRoot?: string;
+  remoteCompdbPath?: string;
   targetTriple?: string;
   sysroot?: string;
   extraArgs?: string[];
@@ -140,7 +140,7 @@ export function toPublicRemoteNode(node: RemoteBuildNode): RemoteBuildNodePublic
     hasPassphrase: Boolean(node.encryptedPassphrase),
     scipClangPath: node.scipClangPath,
     nodePath: node.nodePath || "node",
-    workDir: node.workDir || "/tmp/code-mcp-scip",
+    workDir: node.workDir || "~/code-mcp-workspace",
     defaultSysroot: node.defaultSysroot,
     defaultTarget: node.defaultTarget,
     envSetupCmd: node.envSetupCmd,
@@ -246,7 +246,7 @@ export class RemoteNodesStore {
       encryptedPassphrase,
       scipClangPath: (input.scipClangPath ?? "").trim(),
       nodePath: input.nodePath?.trim() || "node",
-      workDir: input.workDir?.trim() || "/tmp/code-mcp-scip",
+      workDir: input.workDir?.trim() || "~/code-mcp-workspace",
       defaultSysroot: input.defaultSysroot?.trim() || undefined,
       defaultTarget: input.defaultTarget?.trim() || undefined,
       envSetupCmd: input.envSetupCmd?.trim() || undefined,
@@ -332,8 +332,8 @@ export class RemoteNodesStore {
       nodeId: input.nodeId.trim(),
       branch: input.branch.trim() || "main",
       variant: input.variant.trim().toLowerCase() || "default",
-      remoteProjectRoot: input.remoteProjectRoot.trim(),
-      remoteCompdbPath: input.remoteCompdbPath.trim(),
+      remoteProjectRoot: (input.remoteProjectRoot ?? "").trim(),
+      remoteCompdbPath: (input.remoteCompdbPath ?? "").trim(),
       targetTriple: input.targetTriple?.trim() || undefined,
       sysroot: input.sysroot?.trim() || undefined,
       extraArgs: (input.extraArgs ?? []).map((s) => s.trim()).filter(Boolean),
@@ -341,7 +341,7 @@ export class RemoteNodesStore {
       sample: typeof input.sample === "number" && input.sample > 0 ? Math.floor(input.sample) : undefined,
       scheduleTime,
       lastScheduledDate: keepLastDate,
-      autoGitPull: Boolean(input.autoGitPull),
+      autoGitPull: input.autoGitPull !== undefined ? Boolean(input.autoGitPull) : true,
       remoteBuildCommand: input.remoteBuildCommand?.trim() || undefined,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
@@ -448,11 +448,11 @@ export class RemoteNodesStore {
       .map((m) => ({
         repoId: m.repoId.trim(),
         branch: m.branch.trim() || "main",
-        modulePath: m.modulePath.trim(),
-        compdbPath: m.compdbPath.trim(),
+        modulePath: (m.modulePath ?? "").trim(),
+        compdbPath: (m.compdbPath ?? "").trim(),
         extraArgs: (m.extraArgs ?? []).map((s) => s.trim()).filter(Boolean),
       }))
-      .filter((m) => m.repoId && m.modulePath);
+      .filter((m) => m.repoId);
 
     if (cleanedModules.length === 0) {
       throw new Error("全量源码构建组至少需要勾选 1 个模块仓库");
@@ -463,7 +463,7 @@ export class RemoteNodesStore {
       name: input.name.trim(),
       nodeId: input.nodeId.trim(),
       variant: input.variant.trim().toLowerCase() || "qnx",
-      workspaceRoot: input.workspaceRoot.trim().replace(/\/+$/, "") || "/",
+      workspaceRoot: (input.workspaceRoot ?? "").trim().replace(/\/+$/, ""),
       syncCommand: input.syncCommand?.trim() || undefined,
       buildCommand: input.buildCommand.trim(),
       sharedCompdbPath: input.sharedCompdbPath?.trim() || undefined,

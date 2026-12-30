@@ -921,7 +921,7 @@ tr.subtable-row > td { padding: 12px 20px; border-bottom: 1px solid var(--border
 .fb-mod-row.checked { border-color: var(--primary-border); background: #F8FAFF; }
 .fb-mod-check { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .fb-mod-inputs {
-  display: grid; grid-template-columns: 120px minmax(0, 1fr) minmax(0, 1.4fr); gap: 6px;
+  display: grid; grid-template-columns: 140px minmax(0, 1fr); gap: 6px;
 }
 .fb-mod-row:not(.checked) .fb-mod-inputs { opacity: 0.45; pointer-events: none; }
 @media (max-width: 720px) { .fb-mod-inputs { grid-template-columns: 1fr; } }

@@ -116,6 +116,9 @@ function renderRemoteNodesList() {
         probeHtml = '<div class="probe-strip info">正在 SSH 探测编译机环境（OS / glibc / Node / scip-clang）...</div>';
       } else if (probe.ok) {
         const issues = [];
+        if (probe.workDirWritable === false) {
+          issues.push('工作区目录无法创建或无写权限：' + (probe.resolvedWorkDir || n.workDir || '~/code-mcp-workspace'));
+        }
         if (probe.scipClangPath && !probe.scipClangFound) {
           issues.push('指定的 scip-clang 路径不可用：' + probe.scipClangPath);
         }
@@ -166,6 +169,7 @@ function renderRemoteNodesList() {
       '</div>' +
       '<div class="remote-node-meta mono">' +
         '<div>SSH：<b>' + esc(n.username + '@' + n.host + ':' + n.port) + '</b> · 已绑 ' + bindCount + ' 个任务</div>' +
+        '<div>工作区：' + esc(n.workDir || '~/code-mcp-workspace') + '</div>' +
         '<div>scip-clang：' + (n.scipClangPath ? esc(n.scipClangPath) : '<span style="color:var(--primary);">自动分发（首次执行自动安装内置 glibc 2.31 兼容包）</span>') + '</div>' +
       '</div>' +
       probeHtml +
@@ -223,7 +227,7 @@ function renderFullBuildsList() {
         '<div class="mono" style="font-size:11px;color:var(--text-muted);">' + esc(node ? (node.username + '@' + node.host) : '节点已删除') + '</div>' +
       '</td>' +
       '<td style="max-width:340px;">' +
-        '<div class="mono" style="font-size:11.5px;color:var(--text);word-break:break-all;">Root: ' + esc(g.workspaceRoot) + '</div>' +
+        '<div class="mono" style="font-size:11.5px;color:var(--text);word-break:break-all;">工作区: ' + esc(g.workspaceRoot || ((node?.workDir || '~/code-mcp-workspace').replace(/\/+$/, '') + '/full/' + g.id)) + '</div>' +
         '<div class="mono" style="font-size:11px;color:var(--text-muted);word-break:break-all;">Cmd: ' + esc(g.buildCommand) + '</div>' +
       '</td>' +
       '<td class="actions-cell">' +
@@ -252,8 +256,8 @@ function renderRemoteBindingsList() {
       '<div style="display:flex;flex-direction:column;align-items:center;gap:10px;padding:8px 0;">' +
         '<div>' +
           (hasNodes
-            ? '还差最后一步：请先绑定「仓库 + 编译机 + compile_commands.json 路径」，保存后该行右侧即会出现「一键生成 SCIP」按钮。'
-            : '请按顺序操作：第 1 步在上方「新增编译机」 → 第 2 步「绑定仓库构建任务」 → 第 3 步点击绑定行的「一键生成 SCIP」。') +
+            ? '还差最后一步：点击下方按钮绑定模块编译任务（自动托管于编译机工作区 modules/ 目录，无需手填路径）。'
+            : '请按顺序操作：第 1 步在上方「新增编译机」 → 第 2 步「绑定模块编译任务」 → 第 3 步点击任务行的蓝色触发按钮。') +
         '</div>' +
         (hasNodes
           ? '<button type="button" class="btn btn-primary" data-remote-action="open-add-binding">立即绑定仓库构建任务</button>'
@@ -284,8 +288,8 @@ function renderRemoteBindingsList() {
         '<div class="mono" style="font-size:11px;color:var(--text-muted);">' + esc(node ? (node.username + '@' + node.host) : '节点已删除') + '</div>' +
       '</td>' +
       '<td style="max-width:340px;">' +
-        '<div class="mono" style="font-size:11.5px;color:var(--text);word-break:break-all;">Root: ' + esc(b.remoteProjectRoot) + '</div>' +
-        '<div class="mono" style="font-size:11px;color:var(--text-muted);word-break:break-all;">CompDB: ' + esc(b.remoteCompdbPath) + '</div>' +
+        '<div class="mono" style="font-size:11.5px;color:var(--text);word-break:break-all;">工作区: ' + esc(b.remoteProjectRoot || ((node?.workDir || '~/code-mcp-workspace').replace(/\/+$/, '') + '/modules/' + b.repoId)) + '</div>' +
+        '<div class="mono" style="font-size:11px;color:var(--text-muted);word-break:break-all;">Cmd: ' + esc(b.remoteBuildCommand || '自动同步并发现 compile_commands.json') + '</div>' +
       '</td>' +
       '<td class="actions-cell">' +
         '<div class="actions-group">' +
@@ -406,7 +410,7 @@ function openRemoteNodeModal(nodeId = null) {
   document.getElementById('rnSecret').value = '';
   document.getElementById('rnPassphrase').value = '';
   document.getElementById('rnScipClangPath').value = node ? (node.scipClangPath || '') : '';
-  document.getElementById('rnWorkDir').value = node ? (node.workDir || '/tmp/code-mcp-scip') : '/tmp/code-mcp-scip';
+  document.getElementById('rnWorkDir').value = node ? (node.workDir || '~/code-mcp-workspace') : '~/code-mcp-workspace';
   syncNodeAuthFields();
   document.getElementById('remoteNodeModal').classList.add('open');
 }
@@ -432,7 +436,7 @@ async function submitRemoteNodeForm() {
     secret: isPassword ? (document.getElementById('rnSecret').value || undefined) : undefined,
     passphrase: isPassword ? undefined : (document.getElementById('rnPassphrase').value || undefined),
     scipClangPath: document.getElementById('rnScipClangPath').value.trim(),
-    workDir: document.getElementById('rnWorkDir').value.trim() || '/tmp/code-mcp-scip'
+    workDir: document.getElementById('rnWorkDir').value.trim() || '~/code-mcp-workspace'
   };
   try {
     await api('/admin/api/remote-nodes', { method: 'POST', body: JSON.stringify(payload) });
@@ -466,33 +470,27 @@ function openScipBindingModal(bindingId = null) {
     ? nodes.map(n => '<option value="' + esc(n.id) + '">' + esc(n.name + ' (' + n.host + ')') + '</option>').join('')
     : '<option value="">请先新增远端编译机</option>';
 
-  document.getElementById('scipBindingModalTitle').textContent = binding ? '编辑 SCIP 远程构建任务' : '绑定仓库 SCIP 远程构建任务';
+  document.getElementById('scipBindingModalTitle').textContent = binding ? '编辑模块编译任务' : '绑定模块编译任务';
   if (binding) {
     repoSel.value = binding.repoId;
     nodeSel.value = binding.nodeId;
     document.getElementById('sbBranch').value = binding.branch;
     document.getElementById('sbVariant').value = binding.variant;
-    document.getElementById('sbProjectRoot').value = binding.remoteProjectRoot;
-    document.getElementById('sbCompdbPath').value = binding.remoteCompdbPath;
     document.getElementById('sbTarget').value = binding.targetTriple || '';
     document.getElementById('sbSysroot').value = binding.sysroot || '';
     document.getElementById('sbJobs').value = binding.jobs ? String(binding.jobs) : '';
     document.getElementById('sbScheduleTime').value = binding.scheduleTime || '';
     document.getElementById('sbExtraArgs').value = (binding.extraArgs || []).join(', ');
-    document.getElementById('sbAutoGitPull').checked = Boolean(binding.autoGitPull);
     document.getElementById('sbBuildCmd').value = binding.remoteBuildCommand || '';
   } else {
     const firstRepo = repos[0];
     document.getElementById('sbBranch').value = firstRepo?.defaultBranch || 'main';
     document.getElementById('sbVariant').value = 'qnx';
-    document.getElementById('sbProjectRoot').value = '';
-    document.getElementById('sbCompdbPath').value = '';
     document.getElementById('sbTarget').value = '';
     document.getElementById('sbSysroot').value = '';
     document.getElementById('sbJobs').value = '';
     document.getElementById('sbScheduleTime').value = '';
     document.getElementById('sbExtraArgs').value = '';
-    document.getElementById('sbAutoGitPull').checked = false;
     document.getElementById('sbBuildCmd').value = '';
   }
 
@@ -518,14 +516,12 @@ async function submitScipBindingForm() {
     nodeId: document.getElementById('sbNodeId').value,
     branch: document.getElementById('sbBranch').value.trim(),
     variant: document.getElementById('sbVariant').value.trim() || 'qnx',
-    remoteProjectRoot: document.getElementById('sbProjectRoot').value.trim(),
-    remoteCompdbPath: document.getElementById('sbCompdbPath').value.trim(),
     targetTriple: document.getElementById('sbTarget').value.trim() || undefined,
     sysroot: document.getElementById('sbSysroot').value.trim() || undefined,
     jobs: Number.isFinite(jobsRaw) && jobsRaw > 0 ? jobsRaw : undefined,
     scheduleTime: document.getElementById('sbScheduleTime').value.trim(),
     extraArgs: extraRaw.length > 0 ? extraRaw : undefined,
-    autoGitPull: Boolean(document.getElementById('sbAutoGitPull').checked),
+    autoGitPull: true,
     remoteBuildCommand: document.getElementById('sbBuildCmd').value.trim()
   };
   try {
@@ -610,10 +606,8 @@ function renderFullBuildModulesPicker(existingModules) {
   wrap.innerHTML = repos.map(r => {
     const saved = byRepo.get(r.id);
     const checked = Boolean(saved);
-    const shortName = r.id.split('/').pop() || r.id;
     const branchVal = saved ? saved.branch : (r.defaultBranch || 'main');
-    const modPathVal = saved ? saved.modulePath : shortName;
-    const compdbVal = saved ? saved.compdbPath : (shortName + '/build/compile_commands.json');
+    const modPathVal = saved ? (saved.modulePath || '') : '';
     return '<div class="fb-mod-row' + (checked ? ' checked' : '') + '" data-fb-repo="' + esc(r.id) + '">' +
       '<label class="fb-mod-check">' +
         '<input type="checkbox" class="fb-mod-cb" data-fb-cb="' + esc(r.id) + '"' + (checked ? ' checked' : '') + ' />' +
@@ -621,8 +615,7 @@ function renderFullBuildModulesPicker(existingModules) {
       '</label>' +
       '<div class="fb-mod-inputs">' +
         '<input type="text" class="input mono fb-in-branch" value="' + esc(branchVal) + '" placeholder="分支" title="目标分支" />' +
-        '<input type="text" class="input mono fb-in-path" value="' + esc(modPathVal) + '" placeholder="子模块路径（相对顶层或绝对）" title="子模块源码目录" />' +
-        '<input type="text" class="input mono fb-in-compdb" value="' + esc(compdbVal) + '" placeholder="该模块 compile_commands.json 路径" title="该模块 compile_commands.json 路径" />' +
+        '<input type="text" class="input mono fb-in-path" value="' + esc(modPathVal) + '" placeholder="可选：子目录（留空自动查找模块目录与 compdb）" title="子模块相对目录（留空自动查找）" />' +
       '</div>' +
     '</div>';
   }).join('');
@@ -647,10 +640,8 @@ function openFullBuildModal(groupId = null) {
     nodeSel.value = group.nodeId;
     document.getElementById('fbVariant').value = group.variant;
     document.getElementById('fbScheduleTime').value = group.scheduleTime || '';
-    document.getElementById('fbWorkspaceRoot').value = group.workspaceRoot;
     document.getElementById('fbSyncCmd').value = group.syncCommand || '';
     document.getElementById('fbBuildCmd').value = group.buildCommand;
-    document.getElementById('fbSharedCompdb').value = group.sharedCompdbPath || '';
     document.getElementById('fbJobs').value = group.jobs ? String(group.jobs) : '';
     document.getElementById('fbTarget').value = group.targetTriple || '';
     document.getElementById('fbSysroot').value = group.sysroot || '';
@@ -660,10 +651,8 @@ function openFullBuildModal(groupId = null) {
     document.getElementById('fbName').value = '';
     document.getElementById('fbVariant').value = 'qnx';
     document.getElementById('fbScheduleTime').value = '';
-    document.getElementById('fbWorkspaceRoot').value = '';
     document.getElementById('fbSyncCmd').value = '';
     document.getElementById('fbBuildCmd').value = '';
-    document.getElementById('fbSharedCompdb').value = '';
     document.getElementById('fbJobs').value = '';
     document.getElementById('fbTarget').value = '';
     document.getElementById('fbSysroot').value = '';
@@ -690,7 +679,7 @@ async function submitFullBuildForm() {
       repoId: row.dataset.fbRepo,
       branch: (row.querySelector('.fb-in-branch')?.value || '').trim() || 'main',
       modulePath: (row.querySelector('.fb-in-path')?.value || '').trim(),
-      compdbPath: (row.querySelector('.fb-in-compdb')?.value || '').trim()
+      compdbPath: ''
     });
   });
 
@@ -711,10 +700,8 @@ async function submitFullBuildForm() {
     name: document.getElementById('fbName').value.trim(),
     nodeId: document.getElementById('fbNodeId').value,
     variant: document.getElementById('fbVariant').value.trim() || 'qnx',
-    workspaceRoot: document.getElementById('fbWorkspaceRoot').value.trim(),
     syncCommand: document.getElementById('fbSyncCmd').value.trim() || undefined,
     buildCommand: document.getElementById('fbBuildCmd').value.trim(),
-    sharedCompdbPath: document.getElementById('fbSharedCompdb').value.trim() || undefined,
     targetTriple: document.getElementById('fbTarget').value.trim() || undefined,
     sysroot: document.getElementById('fbSysroot').value.trim() || undefined,
     jobs: Number.isFinite(jobsRaw) && jobsRaw > 0 ? jobsRaw : undefined,
