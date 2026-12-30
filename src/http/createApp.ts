@@ -28,7 +28,12 @@ import {
 } from "../code/gitObjects.js";
 import type { RepoRegistry } from "../code/repoRegistry.js";
 import type { ScipIndexStore } from "../code/scipStore.js";
-import { assertSafeRepoId, loadRepoConfigs, type AppConfig } from "../config.js";
+import {
+  assertSafeRepoId,
+  loadRepoConfigs,
+  writeReposConfigAtomic,
+  type AppConfig,
+} from "../config.js";
 import { createCodeMcpServer } from "../mcp/createMcpServer.js";
 import type { RemoteNodesStore } from "../remote/remoteNodesStore.js";
 import type { RemoteScipRunner } from "../remote/remoteScipRunner.js";
@@ -36,7 +41,6 @@ import { resolveGitLabRepoOrigin } from "../providers/gitlabProvider.js";
 import type { SearchService } from "../search/searchService.js";
 import type { GitCredentialsStore } from "../storage/gitCredentialsStore.js";
 import type { SystemSettingsStore } from "../storage/systemSettingsStore.js";
-import { writeReposConfigAtomic } from "../sync/discover.js";
 import { detectRemoteBranches } from "../sync/gitSync.js";
 import type { RefreshManager } from "../sync/refreshManager.js";
 import type { RefreshJobProgress, RemoteScipJob, RepoConfig } from "../types.js";
@@ -1784,25 +1788,6 @@ export function createApp(deps: AppDependencies): Express {
       searchBackend: deps.config.searchBackend,
       authProviders: deps.config.authProviders,
     });
-  });
-
-  // Prometheus scrape endpoint
-  app.get("/metrics", (_req: Request, res: Response) => {
-    const totals = deps.callGraphStore?.getTotals();
-    const cacheStats = deps.contentCache?.getStats();
-    res.setHeader("Content-Type", "text/plain; version=0.0.4; charset=utf-8");
-    res.send(
-      metrics.renderPrometheus({
-        configuredRepos: deps.registry.getAllConfigs().length,
-        scipIndexedRepos: deps.scipStore?.countIndexedDistinctRepos() ?? 0,
-        indexedBranches: totals?.totalBranches ?? 0,
-        callGraphEdges: totals?.totalCallEdges ?? 0,
-        authSingleflightCoalesced: deps.authService.getCoalescedCount(),
-        lruCacheEntries: cacheStats?.entries ?? 0,
-        lruCacheHits: cacheStats?.hits ?? 0,
-        lruCacheMisses: cacheStats?.misses ?? 0,
-      })
-    );
   });
 
   // Hot-reload repos.json from disk without restarting

@@ -19,7 +19,6 @@ import { StaticAuthProvider } from "../src/providers/staticProvider.js";
 import { LocalSearchBackend } from "../src/search/localBackend.js";
 import { SearchService } from "../src/search/searchService.js";
 import { buildZoektQuery, ZoektSearchBackend } from "../src/search/zoektBackend.js";
-import { mergeRepoConfigs } from "../src/sync/discover.js";
 import {
   assertSafeRemoteUrl,
   fetchRemoteRepoVisibility,
@@ -191,29 +190,6 @@ describe("Code review security & edge-case regressions", () => {
     expect(() =>
       sliceTextLines("trade/order", "abc1234", "bin.dat", "hello\0world", 1, 10, 100)
     ).toThrow(/Binary file/);
-  });
-
-  it("preserves trackedBranches and enabled flag during discovery merge", () => {
-    const existing: RepoConfig[] = [
-      {
-        id: "trade/order-service",
-        provider: "gitlab",
-        defaultBranch: "main",
-        trackedBranches: ["main", "develop", "release/*"],
-        enabled: false,
-      },
-    ];
-    const discovered: RepoConfig[] = [
-      {
-        id: "trade/order-service",
-        provider: "gitlab",
-        defaultBranch: "main",
-        description: "from gitlab",
-      },
-    ];
-    const merged = mergeRepoConfigs(existing, discovered, false);
-    expect(merged[0].trackedBranches).toEqual(["main", "develop", "release/*"]);
-    expect(merged[0].enabled).toBe(false);
   });
 
   it("caps PermissionCache size and prevents empty env vars from disabling rate limits", () => {

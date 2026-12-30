@@ -23,10 +23,6 @@ import { StaticAuthProvider } from "../src/providers/staticProvider.js";
 import { LocalSearchBackend } from "../src/search/localBackend.js";
 import { SearchService } from "../src/search/searchService.js";
 import { ZoektSearchBackend } from "../src/search/zoektBackend.js";
-import {
-  discoverGitLabGroupRepos,
-  mergeRepoConfigs,
-} from "../src/sync/discover.js";
 import type { RepoConfig } from "../src/types.js";
 
 async function callMcp(
@@ -53,67 +49,6 @@ async function callMcp(
   }
   return { status: res.status, headers: res.headers, json: parsed };
 }
-
-describe("GitLab Group Auto-Discovery", () => {
-  it("discovers GitLab group repos and preserves manual metadata on merge", async () => {
-    const gitlabFetch: typeof fetch = async (input) => {
-      const url = String(input);
-      if (url.includes("/api/v4/groups/trade/projects")) {
-        return new Response(
-          JSON.stringify([
-            {
-              path_with_namespace: "trade/order-service",
-              http_url_to_repo: "https://gitlab.corp/trade/order-service.git",
-              default_branch: "main",
-              visibility: "private",
-              description: "From GitLab",
-              archived: false,
-              topics: ["java", "spring"],
-            },
-            {
-              path_with_namespace: "trade/legacy-archived",
-              http_url_to_repo: "https://gitlab.corp/trade/legacy-archived.git",
-              archived: true,
-            },
-          ]),
-          { status: 200, headers: { "content-type": "application/json" } }
-        );
-      }
-      return new Response("not found", { status: 404 });
-    };
-
-    const glRepos = await discoverGitLabGroupRepos(
-      "https://gitlab.corp",
-      "token",
-      ["trade"],
-      false,
-      gitlabFetch
-    );
-
-    expect(glRepos).toHaveLength(1); // archived skipped
-    expect(glRepos[0].languages).toEqual(["java"]);
-
-    // Existing manual annotation (wikiUrl + custom description) must survive merge
-    const existing: RepoConfig[] = [
-      {
-        id: "trade/order-service",
-        provider: "gitlab",
-        wikiUrl: "https://wiki.corp/order-service",
-        description: "Hand-curated order service description",
-      },
-      {
-        id: "acme/cpp-engine",
-        provider: "gitlab",
-        description: "Existing C++ engine",
-      },
-    ];
-    const merged = mergeRepoConfigs(existing, glRepos, false);
-    const order = merged.find((r) => r.id === "trade/order-service");
-    expect(order?.wikiUrl).toBe("https://wiki.corp/order-service");
-    expect(order?.description).toBe("Hand-curated order service description");
-    expect(merged.map((r) => r.id)).toEqual(["acme/cpp-engine", "trade/order-service"]);
-  });
-});
 
 describe("SCIP binary protobuf parser & term extraction", () => {
   it("encodes and decodes Java & C++ SCIP symbols accurately", () => {
@@ -309,7 +244,7 @@ describe("Infrastructure: SCIP upload + hybrid find_symbol + ACL + rate limit + 
     expect(bobData.hits.every((h: any) => h.repo === "gateway/cpp-proxy")).toBe(true);
   });
 
-  it("enforces per-user rate limit, exposes Prometheus /metrics, and supports hot-reload", async () => {
+  it("enforces per-user rate limit, tracks in-memory overview metrics, and supports hot-reload", async () => {
     // Alice already used 1 request above; limit is 3/min -> 2 more succeed, 4th returns 429
     const r2 = await callMcp(baseUrl, "alice-tok", { jsonrpc: "2.0", id: 20, method: "tools/list" });
     const r3 = await callMcp(baseUrl, "alice-tok", { jsonrpc: "2.0", id: 21, method: "tools/list" });
@@ -323,14 +258,12 @@ describe("Infrastructure: SCIP upload + hybrid find_symbol + ACL + rate limit + 
     const bobOk = await callMcp(baseUrl, "bob-tok", { jsonrpc: "2.0", id: 23, method: "tools/list" });
     expect(bobOk.status).toBe(200);
 
-    // Prometheus metrics endpoint renders expected counters & gauges
-    const metricsRes = await fetch(`${baseUrl}/metrics`);
-    expect(metricsRes.status).toBe(200);
-    const metricsText = await metricsRes.text();
-    expect(metricsText).toContain("code_mcp_repos_configured 2");
-    expect(metricsText).toContain("code_mcp_scip_indexed_repos 1");
-    expect(metricsText).toContain('code_mcp_tool_calls_total{tool="find_symbol",status="ok"}');
-    expect(metricsText).toContain('result="rate_limited"');
+    // Overview API exposes in-memory tool call & auth metrics without Prometheus endpoint
+    const ovRes = await fetch(`${baseUrl}/admin/api/overview`);
+    expect(ovRes.status).toBe(200);
+    const ovJson = (await ovRes.json()) as any;
+    expect(ovJson.analytics.toolCalls.some((t: any) => t.tool === "find_symbol" && t.ok >= 1)).toBe(true);
+    expect(ovJson.analytics.authSummary.rateLimited).toBeGreaterThanOrEqual(1);
 
     // Hot-reload repos.json picks up a 3rd repo without restarting
     const updatedRepos: RepoConfig[] = [

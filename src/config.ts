@@ -178,6 +178,13 @@ export function loadRepoConfigs(configPath: string): RepoConfig[] {
   });
 }
 
+export function writeReposConfigAtomic(configPath: string, repos: RepoConfig[]): void {
+  fs.mkdirSync(path.dirname(configPath), { recursive: true });
+  const tmpPath = `${configPath}.tmp`;
+  fs.writeFileSync(tmpPath, `${JSON.stringify({ repos }, null, 2)}\n`, "utf8");
+  fs.renameSync(tmpPath, configPath);
+}
+
 export function loadStaticTokens(filePath?: string): StaticTokenRule[] {
   if (!filePath || !fs.existsSync(filePath)) {
     return [];

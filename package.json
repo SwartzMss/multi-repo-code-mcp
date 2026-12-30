@@ -1,16 +1,14 @@
 {
   "name": "multi-repo-code-mcp",
   "version": "0.1.0",
-  "description": "Multi-repository Code Intelligence MCP Server (Streamable HTTP) with GitLab/GitHub ACLs, Zoekt permission pushdown, and Java/C++ navigation",
+  "description": "Multi-repository Code Intelligence MCP Server (Streamable HTTP) with GitLab ACLs, SCIP L2 symbol graph, and Java/C++ navigation",
   "type": "module",
   "main": "dist/index.js",
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "build": "tsc",
     "start": "node dist/index.js",
-    "discover": "tsx src/sync/discoverCli.ts",
     "sync": "tsx src/sync/cli.ts",
-    "scip:import": "tsx src/code/scipImportCli.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },

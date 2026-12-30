@@ -7,10 +7,9 @@ import type { LruCache } from "../cache/lruCache.js";
 import type { CallGraphStore } from "../code/callGraph.js";
 import { resolveTrackedBranchesAsync } from "../code/gitObjects.js";
 import type { RepoRegistry } from "../code/repoRegistry.js";
-import type { AppConfig } from "../config.js";
+import { writeReposConfigAtomic, type AppConfig } from "../config.js";
 import type { GitCredentialsStore } from "../storage/gitCredentialsStore.js";
 import type { GitBranchInfo, L1SyncMode, RefreshJobProgress, SystemSettings } from "../types.js";
-import { writeReposConfigAtomic } from "./discover.js";
 import { fetchRemoteRepoVisibility, syncRepository } from "./gitSync.js";
 import type { RefreshWorkerInput, RefreshWorkerMessage } from "./refreshWorker.js";
 

@@ -1,5 +1,6 @@
 /**
- * Zero-dependency Prometheus text exposition format metrics registry.
+ * Lightweight in-memory MCP tool invocation & auth metrics registry
+ * backing the Web Console overview statistics.
  */
 export class MetricsRegistry {
   private readonly toolCalls = new Map<string, number>();
@@ -56,80 +57,4 @@ export class MetricsRegistry {
 
     return { toolCalls, authSummary };
   }
-
-  renderPrometheus(gauges: {
-    configuredRepos: number;
-    scipIndexedRepos: number;
-    indexedBranches?: number;
-    callGraphEdges?: number;
-    authSingleflightCoalesced?: number;
-    lruCacheEntries?: number;
-    lruCacheHits?: number;
-    lruCacheMisses?: number;
-  }): string {
-    const lines: string[] = [
-      "# HELP code_mcp_repos_configured Total configured repositories",
-      "# TYPE code_mcp_repos_configured gauge",
-      `code_mcp_repos_configured ${gauges.configuredRepos}`,
-      "# HELP code_mcp_scip_indexed_repos Repositories with L2 SCIP symbol index loaded",
-      "# TYPE code_mcp_scip_indexed_repos gauge",
-      `code_mcp_scip_indexed_repos ${gauges.scipIndexedRepos}`,
-      "# HELP code_mcp_indexed_branches Total branches indexed in call-graph store",
-      "# TYPE code_mcp_indexed_branches gauge",
-      `code_mcp_indexed_branches ${gauges.indexedBranches ?? 0}`,
-      "# HELP code_mcp_call_graph_edges Total call-graph edges across all indexed branches",
-      "# TYPE code_mcp_call_graph_edges gauge",
-      `code_mcp_call_graph_edges ${gauges.callGraphEdges ?? 0}`,
-      "# HELP code_mcp_auth_singleflight_coalesced_total Concurrent auth lookups coalesced via Singleflight",
-      "# TYPE code_mcp_auth_singleflight_coalesced_total counter",
-      `code_mcp_auth_singleflight_coalesced_total ${gauges.authSingleflightCoalesced ?? 0}`,
-      "# HELP code_mcp_lru_cache_entries Current entries in immutable content LRU cache",
-      "# TYPE code_mcp_lru_cache_entries gauge",
-      `code_mcp_lru_cache_entries ${gauges.lruCacheEntries ?? 0}`,
-      "# HELP code_mcp_lru_cache_hits_total Immutable content LRU cache hits",
-      "# TYPE code_mcp_lru_cache_hits_total counter",
-      `code_mcp_lru_cache_hits_total ${gauges.lruCacheHits ?? 0}`,
-      "# HELP code_mcp_lru_cache_misses_total Immutable content LRU cache misses",
-      "# TYPE code_mcp_lru_cache_misses_total counter",
-      `code_mcp_lru_cache_misses_total ${gauges.lruCacheMisses ?? 0}`,
-      "# HELP code_mcp_auth_total Authentication and rate-limit outcomes",
-      "# TYPE code_mcp_auth_total counter",
-    ];
-
-    for (const [key, value] of this.authDecisions.entries()) {
-      const [provider, result] = key.split("\0");
-      lines.push(`code_mcp_auth_total{provider="${escapeLabel(provider)}",result="${escapeLabel(result)}"} ${value}`);
-    }
-
-    lines.push(
-      "# HELP code_mcp_tool_calls_total MCP tool invocations by status",
-      "# TYPE code_mcp_tool_calls_total counter"
-    );
-    for (const [key, value] of this.toolCalls.entries()) {
-      const [tool, status] = key.split("\0");
-      lines.push(`code_mcp_tool_calls_total{tool="${escapeLabel(tool)}",status="${escapeLabel(status)}"} ${value}`);
-    }
-
-    lines.push(
-      "# HELP code_mcp_tool_duration_ms_sum Cumulative MCP tool execution duration in ms",
-      "# TYPE code_mcp_tool_duration_ms_sum counter"
-    );
-    for (const [tool, sum] of this.toolDurationSum.entries()) {
-      lines.push(`code_mcp_tool_duration_ms_sum{tool="${escapeLabel(tool)}"} ${sum}`);
-    }
-
-    lines.push(
-      "# HELP code_mcp_tool_duration_ms_count Count of MCP tool duration observations",
-      "# TYPE code_mcp_tool_duration_ms_count counter"
-    );
-    for (const [tool, count] of this.toolDurationCount.entries()) {
-      lines.push(`code_mcp_tool_duration_ms_count{tool="${escapeLabel(tool)}"} ${count}`);
-    }
-
-    return `${lines.join("\n")}\n`;
-  }
-}
-
-function escapeLabel(v: string): string {
-  return v.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\r?\n/g, "\\n");
 }

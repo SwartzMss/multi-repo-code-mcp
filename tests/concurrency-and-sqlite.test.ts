@@ -475,12 +475,6 @@ describe("Phase 1 & 2 E2E: SQLite WAL multi-branch SCIP, cross-repo linkage, LRU
     const afterStats = contentCache.getStats();
     expect(afterStats.hits).toBeGreaterThanOrEqual(beforeStats.hits + 2);
     expect(afterStats.entries).toBeGreaterThanOrEqual(2);
-
-    const metricsRes = await fetch(`${baseUrl}/metrics`);
-    const metricsText = await metricsRes.text();
-    expect(metricsText).toContain("code_mcp_auth_singleflight_coalesced_total");
-    expect(metricsText).toContain("code_mcp_lru_cache_hits_total");
-    expect(metricsText).toContain("code_mcp_lru_cache_entries");
   });
 
   it("refreshes multi-branch call graph in background Worker thread (when built) and queries immediately from SQLite WAL", async () => {
