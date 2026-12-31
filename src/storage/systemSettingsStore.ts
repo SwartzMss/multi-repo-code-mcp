@@ -1,7 +1,7 @@
-import fs from "node:fs";
 import path from "node:path";
 import type { AppConfig } from "../config.js";
 import type { L1SyncMode, SystemSettings } from "../types.js";
+import { readJsonFileSync, writeJsonAtomicSync } from "./jsonFileStore.js";
 
 const HHMM_RE = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 
@@ -55,35 +55,26 @@ export class SystemSettingsStore {
   }
 
   private loadFromDisk(defaults: SystemSettings): SystemSettings {
-    if (!fs.existsSync(this.filePath)) {
-      return defaults;
-    }
-    try {
-      const parsed = JSON.parse(fs.readFileSync(this.filePath, "utf8")) as Partial<SystemSettings>;
-      return {
-        l1SyncMode: normalizeMode(parsed.l1SyncMode, defaults.l1SyncMode),
-        l1IntervalMinutes: clampInt(parsed.l1IntervalMinutes, defaults.l1IntervalMinutes, 1, 1440),
-        l1DailyTime:
-          typeof parsed.l1DailyTime === "string" && HHMM_RE.test(parsed.l1DailyTime.trim())
-            ? parsed.l1DailyTime.trim()
-            : defaults.l1DailyTime,
-        gitFetchDepth: clampInt(parsed.gitFetchDepth, defaults.gitFetchDepth, 1, 500),
-        scipAutoRefreshLocalRepo:
-          typeof parsed.scipAutoRefreshLocalRepo === "boolean"
-            ? parsed.scipAutoRefreshLocalRepo
-            : defaults.scipAutoRefreshLocalRepo,
-        updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : defaults.updatedAt,
-      };
-    } catch {
-      return defaults;
-    }
+    const parsed = readJsonFileSync<Partial<SystemSettings>>(this.filePath);
+    if (!parsed) return defaults;
+    return {
+      l1SyncMode: normalizeMode(parsed.l1SyncMode, defaults.l1SyncMode),
+      l1IntervalMinutes: clampInt(parsed.l1IntervalMinutes, defaults.l1IntervalMinutes, 1, 1440),
+      l1DailyTime:
+        typeof parsed.l1DailyTime === "string" && HHMM_RE.test(parsed.l1DailyTime.trim())
+          ? parsed.l1DailyTime.trim()
+          : defaults.l1DailyTime,
+      gitFetchDepth: clampInt(parsed.gitFetchDepth, defaults.gitFetchDepth, 1, 500),
+      scipAutoRefreshLocalRepo:
+        typeof parsed.scipAutoRefreshLocalRepo === "boolean"
+          ? parsed.scipAutoRefreshLocalRepo
+          : defaults.scipAutoRefreshLocalRepo,
+      updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : defaults.updatedAt,
+    };
   }
 
   private saveAtomic(): void {
-    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-    const tmp = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(this.settings, null, 2) + "\n", "utf8");
-    fs.renameSync(tmp, this.filePath);
+    writeJsonAtomicSync(this.filePath, this.settings);
   }
 
   get(): SystemSettings {

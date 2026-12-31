@@ -1,22 +1,22 @@
 import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
-import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { Client as Ssh2Client, type ConnectConfig, type SFTPWrapper } from "ssh2";
 import type { ScipIndexStore } from "../code/scipStore.js";
 import type { GitCredentialsStore } from "../storage/gitCredentialsStore.js";
 import type { PlatformsStore } from "../storage/platformsStore.js";
 import type {
   RemoteBuildNode,
   RemoteFullBuildModuleResult,
-  RemoteScipFailedFile,
   RemoteScipJob,
-  RemoteScipMissingHeader,
   RepoConfig,
 } from "../types.js";
-import type { RemoteNodesStore } from "./remoteNodesStore.js";
+import {
+  deployBinaryToRemoteSession,
+  listLocalScipBinariesInDir,
+  resolveDefaultToolsBinDir,
+  type DeployScipBinaryResult,
+  type LocalScipBinaryInfo,
+} from "./binaryDeployer.js";
 import {
   convertCompileCommandsAsync,
   parseDriverIncludesOutput,
@@ -24,239 +24,41 @@ import {
   type DriverProbeResult,
   type RawCompdbEntry,
 } from "./compdbRewriter.js";
+import type { RemoteNodesStore } from "./remoteNodesStore.js";
+import {
+  parseFindCompdbLines,
+  parseScipDiagnostics,
+  pickBestCompdbCandidate,
+  type CompdbCandidateFile,
+  type ScipDiagnosticsSummary,
+} from "./scipDiagnostics.js";
+import {
+  shellQuote,
+  Ssh2Transport,
+  type RemoteExecResult,
+  type RemoteSshSession,
+  type RemoteSshTransport,
+} from "./sshTransport.js";
 
-const NOISE_PATH_SEGMENTS = new Set([
-  "third_party",
-  "3rdparty",
-  "vendor",
-  "test",
-  "tests",
-  "unittest",
-  "unittests",
-  "ut",
-  "benchmark",
-  "benchmarks",
-  "example",
-  "examples",
-  "mock",
-  "mocks",
-  "node_modules",
-  ".git",
-]);
-
-export interface CompdbCandidateFile {
-  path: string;
-  mtime: number;
-}
-
-/**
- * Ranks discovered `compile_commands.json` candidates to avoid picking test/third_party files
- * or the wrong platform in multi-platform repositories, while preferring newest mtime on ties.
- */
-export function pickBestCompdbCandidate(
-  candidates: CompdbCandidateFile[],
-  opts: { variant?: string; moduleName?: string; preferDir?: string } = {}
-): string | undefined {
-  if (!candidates || candidates.length === 0) return undefined;
-  const variantLower = (opts.variant ?? "").trim().toLowerCase();
-  const moduleLower = (opts.moduleName ?? "").trim().toLowerCase();
-  const preferNorm = opts.preferDir ? path.posix.normalize(opts.preferDir).replace(/\/+$/, "") : "";
-
-  let best: CompdbCandidateFile | undefined;
-  let bestScore = -Infinity;
-
-  for (const cand of candidates) {
-    const norm = path.posix.normalize(cand.path);
-    const segments = norm.toLowerCase().split("/").filter(Boolean);
-    const isNoise = segments.some((s) => NOISE_PATH_SEGMENTS.has(s));
-
-    let score = isNoise ? 0 : 1000;
-    if (preferNorm && (norm.startsWith(`${preferNorm}/`) || norm === preferNorm)) {
-      score += 300;
-    }
-    if (
-      moduleLower &&
-      segments.some((s) => s === moduleLower || s.includes(moduleLower))
-    ) {
-      score += 250;
-    }
-    if (
-      variantLower &&
-      variantLower !== "default" &&
-      segments.some((s) => s === variantLower || s.includes(variantLower))
-    ) {
-      score += 200;
-    }
-    if (segments.some((s) => s === "build" || s === "out" || s.startsWith("build_") || s.startsWith("build-"))) {
-      score += 20;
-    }
-
-    if (score > bestScore || (score === bestScore && best && cand.mtime > best.mtime)) {
-      bestScore = score;
-      best = cand;
-    }
-  }
-  return best?.path;
-}
-
-function parseFindCompdbLines(stdout: string): CompdbCandidateFile[] {
-  const out: CompdbCandidateFile[] = [];
-  const seen = new Set<string>();
-  for (const raw of stdout.split(/\r?\n/)) {
-    const line = raw.trim();
-    if (!line) continue;
-    const m = /^(\d+(?:\.\d+)?)\s+(\/.+)$/.exec(line);
-    const filePath = m ? m[2].trim() : line.startsWith("/") ? line : "";
-    const mtime = m ? Number(m[1]) || 0 : 0;
-    if (!filePath || seen.has(filePath)) continue;
-    seen.add(filePath);
-    out.push({ path: filePath, mtime });
-  }
-  return out;
-}
-
-/**
- * POSIX-safe single-quote escaping preventing shell injection on remote Linux hosts.
- */
-export function shellQuote(arg: string): string {
-  return `'${arg.replace(/'/g, `'\\''`)}'`;
-}
-
-export interface RemoteExecResult {
-  code: number;
-  stdout: string;
-  stderr: string;
-}
-
-export interface RemoteSshSession {
-  exec(
-    command: string,
-    onLine?: (line: string, stream: "stdout" | "stderr") => void
-  ): Promise<RemoteExecResult>;
-  uploadBuffer(remotePath: string, data: Buffer): Promise<void>;
-  uploadFile?(remotePath: string, localPath: string): Promise<void>;
-  downloadBuffer(remotePath: string): Promise<Buffer>;
-  close(): void;
-}
-
-export interface LocalScipBinaryInfo {
-  name: string;
-  sizeBytes: number;
-  sizeMb: string;
-  isBundle: boolean;
-  hint: string;
-}
-
-export interface DeployScipBinaryResult {
-  ok: boolean;
-  nodeId: string;
-  binaryName: string;
-  remotePath: string;
-  installDir?: string;
-  isBundle?: boolean;
-  sizeBytes: number;
-  executableOk: boolean;
-  versionOutput?: string;
-  glibcWarning?: string;
-  error?: string;
-}
-
-export interface ScipDiagnosticsSummary {
-  totalCompileEntries?: number;
-  failedFiles: RemoteScipFailedFile[];
-  missingHeaders: RemoteScipMissingHeader[];
-}
-
-const ANSI_ESC_RE = /\x1b\[[0-9;]*[a-zA-Z]/g;
-const CLANG_ERR_RE =
-  /^([^\s:]+\.(?:c|cc|cpp|cxx|c\+\+|h|hh|hpp|hxx|mm)):(\d+)(?::\d+)?:\s*(?:fatal\s+)?error:\s*(.+)$/i;
-const MISSING_HEADER_RE = /['"]([^'"]+)['"]\s+file not found/i;
-const COMPDB_COUNT_RE = /处理条数:\s*(\d+)\s*\/\s*(\d+)/;
-
-/**
- * Parses Clang / scip-clang stdout & stderr lines into structured failure summaries:
- * - failedFiles: per-file first error + error count (max 60 files)
- * - missingHeaders: missing `#include` headers ranked by frequency (max 25 headers)
- * - totalCompileEntries: parsed from qnx-scip-index.mjs summary when present
- */
-export function parseScipDiagnostics(rawLines: string[]): ScipDiagnosticsSummary {
-  let totalCompileEntries: number | undefined;
-  const fileMap = new Map<string, RemoteScipFailedFile>();
-  const headerMap = new Map<string, { count: number; files: Set<string> }>();
-
-  for (const raw of rawLines) {
-    const line = raw
-      .replace(ANSI_ESC_RE, "")
-      .replace(/^\[\d{2}:\d{2}:\d{2}\]\s*/, "")
-      .replace(/^\[stderr\]\s*/, "")
-      .trim();
-    if (!line) continue;
-
-    const countMatch = COMPDB_COUNT_RE.exec(line);
-    if (countMatch) {
-      totalCompileEntries = Number(countMatch[1]);
-      continue;
-    }
-
-    const errMatch = CLANG_ERR_RE.exec(line);
-    if (errMatch) {
-      const file = errMatch[1].replace(/\\/g, "/");
-      const lineNo = Number(errMatch[2]) || undefined;
-      const reason = errMatch[3].trim().slice(0, 220);
-
-      const existing = fileMap.get(file);
-      if (existing) {
-        existing.count += 1;
-      } else {
-        fileMap.set(file, { file, line: lineNo, reason, count: 1 });
-      }
-
-      const hdrMatch = MISSING_HEADER_RE.exec(reason);
-      if (hdrMatch) {
-        const hdr = hdrMatch[1].trim();
-        const entry = headerMap.get(hdr) ?? { count: 0, files: new Set<string>() };
-        entry.count += 1;
-        if (entry.files.size < 5) entry.files.add(file);
-        headerMap.set(hdr, entry);
-      }
-      continue;
-    }
-
-    // Also catch missing-header lines without a standard file:line prefix
-    const standaloneHdr = MISSING_HEADER_RE.exec(line);
-    if (standaloneHdr) {
-      const hdr = standaloneHdr[1].trim();
-      const entry = headerMap.get(hdr) ?? { count: 0, files: new Set<string>() };
-      entry.count += 1;
-      headerMap.set(hdr, entry);
-    }
-  }
-
-  const failedFiles = [...fileMap.values()]
-    .sort((a, b) => b.count - a.count || a.file.localeCompare(b.file))
-    .slice(0, 60);
-
-  const missingHeaders: RemoteScipMissingHeader[] = [...headerMap.entries()]
-    .map(([header, info]) => ({
-      header,
-      count: info.count,
-      sampleFiles: [...info.files],
-    }))
-    .sort((a, b) => b.count - a.count || a.header.localeCompare(b.header))
-    .slice(0, 25);
-
-  return { totalCompileEntries, failedFiles, missingHeaders };
-}
+export {
+  parseScipDiagnostics,
+  pickBestCompdbCandidate,
+  shellQuote,
+  Ssh2Transport,
+  type CompdbCandidateFile,
+  type DeployScipBinaryResult,
+  type LocalScipBinaryInfo,
+  type RemoteExecResult,
+  type RemoteSshSession,
+  type RemoteSshTransport,
+  type ScipDiagnosticsSummary,
+};
 
 function formatLocalDateTime(now: Date): { ymd: string; hm: string } {
   const pad = (n: number) => String(n).padStart(2, "0");
   const ymd = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
   const hm = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
   return { ymd, hm };
-}
-
-export interface RemoteSshTransport {
-  connect(node: RemoteBuildNode, creds: { secret?: string; passphrase?: string }): Promise<RemoteSshSession>;
 }
 
 export interface NodeProbeResult {
@@ -269,180 +71,6 @@ export interface NodeProbeResult {
   scipClangPath: string;
   sysrootFound?: boolean;
   error?: string;
-}
-
-function expandHomeDir(p: string): string {
-  if (p.startsWith("~/") || p.startsWith("~\\")) {
-    return path.join(os.homedir(), p.slice(2));
-  }
-  return p;
-}
-
-/**
- * Production SSH2 + SFTP transport (works identically on Windows and Linux hosts, zero native addons).
- */
-export class Ssh2Transport implements RemoteSshTransport {
-  async connect(
-    node: RemoteBuildNode,
-    creds: { secret?: string; passphrase?: string }
-  ): Promise<RemoteSshSession> {
-    const connCfg: ConnectConfig = {
-      host: node.host,
-      port: node.port || 22,
-      username: node.username,
-      readyTimeout: 15_000,
-      keepaliveInterval: 15_000,
-    };
-
-    if (node.authType === "password") {
-      if (!creds.secret) {
-        throw new Error(`远端节点 ${node.name} 未配置 SSH 登录密码`);
-      }
-      connCfg.password = creds.secret;
-    } else {
-      if (creds.secret && creds.secret.includes("BEGIN ")) {
-        connCfg.privateKey = creds.secret;
-      } else {
-        const keyPath = expandHomeDir(
-          node.privateKeyPath || path.join(os.homedir(), ".ssh", "id_rsa")
-        );
-        if (!fs.existsSync(keyPath)) {
-          throw new Error(`找不到 SSH 私钥文件: ${keyPath}`);
-        }
-        connCfg.privateKey = fs.readFileSync(keyPath);
-      }
-      if (creds.passphrase) {
-        connCfg.passphrase = creds.passphrase;
-      }
-    }
-
-    const client = new Ssh2Client();
-    await new Promise<void>((resolve, reject) => {
-      const onError = (err: Error) => {
-        client.removeAllListeners();
-        reject(err);
-      };
-      client.once("ready", () => {
-        client.removeListener("error", onError);
-        resolve();
-      });
-      client.once("error", onError);
-      client.connect(connCfg);
-    });
-
-    let cachedSftp: SFTPWrapper | null = null;
-    const getSftp = (): Promise<SFTPWrapper> => {
-      if (cachedSftp) return Promise.resolve(cachedSftp);
-      return new Promise<SFTPWrapper>((resolve, reject) => {
-        client.sftp((err, sftp) => {
-          if (err) reject(err);
-          else {
-            cachedSftp = sftp;
-            resolve(sftp);
-          }
-        });
-      });
-    };
-
-    return {
-      exec(command, onLine) {
-        return new Promise<RemoteExecResult>((resolve, reject) => {
-          client.exec(command, (err, stream) => {
-            if (err) {
-              reject(err);
-              return;
-            }
-            let stdout = "";
-            let stderr = "";
-            let outBuf = "";
-            let errBuf = "";
-
-            const flushLines = (chunk: string, isErr: boolean) => {
-              if (isErr) {
-                stderr += chunk;
-                errBuf += chunk;
-                const lines = errBuf.split(/\r?\n/);
-                errBuf = lines.pop() ?? "";
-                for (const l of lines) if (l.trim()) onLine?.(l, "stderr");
-              } else {
-                stdout += chunk;
-                outBuf += chunk;
-                const lines = outBuf.split(/\r?\n/);
-                outBuf = lines.pop() ?? "";
-                for (const l of lines) if (l.trim()) onLine?.(l, "stdout");
-              }
-            };
-
-            stream.on("data", (d: Buffer) => flushLines(d.toString("utf8"), false));
-            stream.stderr.on("data", (d: Buffer) => flushLines(d.toString("utf8"), true));
-            stream.on("close", (code: number | null) => {
-              if (outBuf.trim()) onLine?.(outBuf, "stdout");
-              if (errBuf.trim()) onLine?.(errBuf, "stderr");
-              resolve({ code: code ?? 0, stdout, stderr });
-            });
-            stream.on("error", reject);
-          });
-        });
-      },
-
-      async uploadBuffer(remotePath: string, data: Buffer): Promise<void> {
-        const sftp = await getSftp();
-        await new Promise<void>((resolve, reject) => {
-          const ws = sftp.createWriteStream(remotePath, { mode: 0o755 });
-          ws.once("close", () => resolve());
-          ws.once("error", reject);
-          ws.end(data);
-        });
-      },
-
-      async uploadFile(remotePath: string, localPath: string): Promise<void> {
-        const sftp = await getSftp();
-        await new Promise<void>((resolve, reject) => {
-          const rs = fs.createReadStream(localPath);
-          const ws = sftp.createWriteStream(remotePath, { mode: 0o755 });
-          rs.once("error", reject);
-          ws.once("error", reject);
-          ws.once("close", () => resolve());
-          rs.pipe(ws);
-        });
-      },
-
-      async downloadBuffer(remotePath: string): Promise<Buffer> {
-        const sftp = await getSftp();
-        return new Promise<Buffer>((resolve, reject) => {
-          const chunks: Buffer[] = [];
-          const rs = sftp.createReadStream(remotePath);
-          rs.on("data", (c: Buffer) => chunks.push(c));
-          rs.once("end", () => resolve(Buffer.concat(chunks)));
-          rs.once("error", reject);
-        });
-      },
-
-      close() {
-        try {
-          client.end();
-        } catch {
-          // ignore
-        }
-      },
-    };
-  }
-}
-
-function resolveDefaultToolsBinDir(): string {
-  const here = path.dirname(fileURLToPath(import.meta.url));
-  const candidate = path.resolve(here, "..", "..", "tools", "bin");
-  if (fs.existsSync(candidate)) return candidate;
-  return path.resolve(process.cwd(), "tools", "bin");
-}
-
-function isTarGzBundle(fileName: string): boolean {
-  const lower = fileName.toLowerCase();
-  return lower.endsWith(".tar.gz") || lower.endsWith(".tgz");
-}
-
-function stripTarGzExt(fileName: string): string {
-  return fileName.replace(/\.(?:tar\.gz|tgz)$/i, "");
 }
 
 function resolveRemotePosixPath(baseDir: string, relOrAbs: string): string {
@@ -483,23 +111,6 @@ function buildShellCmdInDir(
   }
   parts.push(command.trim());
   return parts.join(" && ");
-}
-
-function inferBinaryHint(fileName: string): string {
-  const lower = fileName.toLowerCase();
-  if (isTarGzBundle(fileName)) {
-    if (lower.includes("glibc2.31") || lower.includes("glibc-2.31")) {
-      return "推荐 · 仓库内置完整目录包（glibc >= 2.31，含 Clang 内建头与 run-scip-clang）";
-    }
-    return "完整目录压缩包（远端自动解压保留目录并定位 run-scip-clang）";
-  }
-  if (lower.includes("v0.3") || lower.includes("0.3.")) {
-    return "单文件低 GLIBC 版（GLIBC <= 2.16，适合极老编译机）";
-  }
-  if (lower.includes("scip-clang")) {
-    return "单文件新版 scip-clang（需 GLIBC >= 2.38，适合 Ubuntu 24.04+）";
-  }
-  return "本地 tools/bin 二进制";
 }
 
 /**
@@ -618,36 +229,9 @@ export class RemoteScipRunner extends EventEmitter {
   }
 
   listLocalScipBinaries(): LocalScipBinaryInfo[] {
-    if (!fs.existsSync(this.toolsBinDir)) return [];
-    const results: LocalScipBinaryInfo[] = [];
-    for (const entry of fs.readdirSync(this.toolsBinDir, { withFileTypes: true })) {
-      if (!entry.isFile()) continue;
-      if (entry.name.startsWith(".")) continue;
-      if (/\.(md|txt|json|log|sha256|sig|part)$/i.test(entry.name)) continue;
-      const fullPath = path.join(this.toolsBinDir, entry.name);
-      const stat = fs.statSync(fullPath);
-      if (stat.size <= 0) continue;
-      results.push({
-        name: entry.name,
-        sizeBytes: stat.size,
-        sizeMb: (stat.size / (1024 * 1024)).toFixed(1),
-        isBundle: isTarGzBundle(entry.name),
-        hint: inferBinaryHint(entry.name),
-      });
-    }
-    return results.sort((a, b) => {
-      // Prioritize repo-bundled .tar.gz packages first, then scip-clang* executables
-      const aScore = a.isBundle && a.name.startsWith("scip-clang") ? 0 : a.name.startsWith("scip-clang") ? 1 : 2;
-      const bScore = b.isBundle && b.name.startsWith("scip-clang") ? 0 : b.name.startsWith("scip-clang") ? 1 : 2;
-      return aScore - bScore || a.name.localeCompare(b.name);
-    });
+    return listLocalScipBinariesInDir(this.toolsBinDir);
   }
 
-  /**
-   * Streams a local scip-clang `.tar.gz` directory bundle or standalone binary from `tools/bin/`
-   * over an already-open SSH/SFTP session, unpacks/installs it cleanly, verifies `--version`,
-   * and persists the resulting `scipClangPath` back to the node record when executable.
-   */
   private async deployBinaryOverSession(
     session: RemoteSshSession,
     node: RemoteBuildNode,
@@ -655,171 +239,17 @@ export class RemoteScipRunner extends EventEmitter {
     remoteTargetPath?: string,
     onLog?: (msg: string) => void
   ): Promise<DeployScipBinaryResult> {
-    const cleanName = binaryName.trim();
-    if (
-      !cleanName ||
-      cleanName.includes("/") ||
-      cleanName.includes("\\") ||
-      cleanName.includes("..") ||
-      cleanName.includes("\0") ||
-      path.basename(cleanName) !== cleanName
-    ) {
-      throw new Error("非法的二进制文件名（不允许包含路径分隔符或 ..）");
-    }
-
-    const localPath = path.resolve(this.toolsBinDir, cleanName);
-    const relCheck = path.relative(this.toolsBinDir, localPath);
-    if (relCheck.startsWith("..") || path.isAbsolute(relCheck) || !fs.existsSync(localPath)) {
-      throw new Error(`本地 tools/bin 目录下未找到文件: ${cleanName}`);
-    }
-    const stat = fs.statSync(localPath);
-    if (!stat.isFile() || stat.size === 0) {
-      throw new Error(`无效的分发文件: ${cleanName}`);
-    }
-
     const workDir = await this.resolveRemoteWorkDir(session, node.workDir, false);
-
-    // Branch A: .tar.gz / .tgz directory bundle (preserves Clang builtin headers & run-scip-clang)
-    if (isTarGzBundle(cleanName)) {
-      const bundleFolder = stripTarGzExt(cleanName);
-      let installRoot = `${workDir}/tools`;
-      const trimmedTarget = (remoteTargetPath ?? "").trim().replace(/\/+$/, "");
-      if (trimmedTarget) {
-        if (trimmedTarget.includes("\0") || /[\r\n]/.test(trimmedTarget)) {
-          throw new Error("远端目标路径格式无效");
-        }
-        // If user entered .../run-scip-clang or .../scip-clang, derive parent install root cleanly
-        if (trimmedTarget.endsWith("/run-scip-clang") || trimmedTarget.endsWith("/scip-clang")) {
-          const parent = path.posix.dirname(trimmedTarget);
-          installRoot = path.posix.basename(parent) === bundleFolder ? path.posix.dirname(parent) : parent;
-        } else if (path.posix.basename(trimmedTarget) === bundleFolder) {
-          installRoot = path.posix.dirname(trimmedTarget);
-        } else {
-          installRoot = trimmedTarget;
-        }
-      }
-      if (!installRoot || installRoot === ".") installRoot = `${workDir}/tools`;
-
-      const remoteTmpTar = `${installRoot}/.${bundleFolder}.${crypto.randomBytes(3).toString("hex")}.tar.gz`;
-      const expectedBundleDir = `${installRoot}/${bundleFolder}`;
-
-      onLog?.(`正在创建远端安装目录 ${installRoot} 并流式上传 ${cleanName} (${(stat.size / (1024 * 1024)).toFixed(1)} MB)...`);
-      const mkRes = await session.exec(`mkdir -p ${shellQuote(installRoot)}`);
-      if (mkRes.code !== 0) {
-        throw new Error(`远端创建目录失败 (${installRoot}): ${mkRes.stderr || mkRes.stdout}`);
-      }
-
-      if (session.uploadFile) {
-        await session.uploadFile(remoteTmpTar, localPath);
-      } else {
-        await session.uploadBuffer(remoteTmpTar, fs.readFileSync(localPath));
-      }
-
-      onLog?.(`上传完成，正在远端解压目录包至 ${expectedBundleDir}...`);
-      const extractCmd = [
-        `tar -xzf ${shellQuote(remoteTmpTar)} -C ${shellQuote(installRoot)}`,
-        `rm -f ${shellQuote(remoteTmpTar)}`,
-        `if [ -f ${shellQuote(`${expectedBundleDir}/run-scip-clang`)} ]; then chmod +x ${shellQuote(`${expectedBundleDir}/run-scip-clang`)}; fi`,
-        `if [ -f ${shellQuote(`${expectedBundleDir}/scip-clang`)} ]; then chmod +x ${shellQuote(`${expectedBundleDir}/scip-clang`)}; fi`,
-        `if [ -x ${shellQuote(`${expectedBundleDir}/run-scip-clang`)} ]; then echo "ENTRY:${expectedBundleDir}/run-scip-clang"; elif [ -x ${shellQuote(`${expectedBundleDir}/scip-clang`)} ]; then echo "ENTRY:${expectedBundleDir}/scip-clang"; else FOUND=$(find ${shellQuote(installRoot)} -maxdepth 3 \\( -name run-scip-clang -o -name scip-clang \\) -type f 2>/dev/null | head -n 1); if [ -n "$FOUND" ]; then chmod +x "$FOUND"; echo "ENTRY:$FOUND"; fi; fi`,
-      ].join(" && ");
-
-      const extractRes = await session.exec(extractCmd);
-      if (extractRes.code !== 0) {
-        await session.exec(`rm -f ${shellQuote(remoteTmpTar)}`).catch(() => {});
-        throw new Error(`远端解压失败: ${extractRes.stderr || extractRes.stdout}`);
-      }
-
-      const entryLine = extractRes.stdout
-        .split(/\r?\n/)
-        .find((l) => l.startsWith("ENTRY:"));
-      const resolvedEntry = entryLine
-        ? entryLine.slice("ENTRY:".length).trim()
-        : `${expectedBundleDir}/run-scip-clang`;
-
-      const verRes = await session.exec(`${shellQuote(resolvedEntry)} --version 2>&1`);
-      const versionOutput = (verRes.stdout || verRes.stderr || "").trim().slice(0, 400);
-      const glibcMatch = /GLIBC_[\d.]+[^\n]*/i.exec(versionOutput);
-      const executableOk = verRes.code === 0 && !glibcMatch;
-      const glibcWarning = glibcMatch
-        ? `远端 GLIBC 版本偏低（${glibcMatch[0].trim()}），需要 GLIBC >= 2.31（Ubuntu 20.04+）`
-        : undefined;
-
-      if (executableOk) {
-        this.store.updateNodeScipClangPath(node.id, resolvedEntry);
-      }
-
-      return {
-        ok: true,
-        nodeId: node.id,
-        binaryName: cleanName,
-        remotePath: resolvedEntry,
-        installDir: path.posix.dirname(resolvedEntry),
-        isBundle: true,
-        sizeBytes: stat.size,
-        executableOk,
-        versionOutput: versionOutput || undefined,
-        glibcWarning,
-      };
-    }
-
-    // Branch B: Standalone binary executable
-    const defaultRemotePath =
-      node.scipClangPath && node.scipClangPath.includes("/")
-        ? node.scipClangPath
-        : `${workDir}/bin/${cleanName}`;
-    const targetPath = (remoteTargetPath?.trim() || defaultRemotePath).replace(/\/+$/, "");
-    if (!targetPath || targetPath.includes("\0") || /[\r\n]/.test(targetPath)) {
-      throw new Error("远端目标路径格式无效");
-    }
-
-    const remoteDir = path.posix.dirname(targetPath);
-    const remoteTmp = `${targetPath}.part.${crypto.randomBytes(3).toString("hex")}`;
-
-    if (remoteDir && remoteDir !== ".") {
-      const mkRes = await session.exec(`mkdir -p ${shellQuote(remoteDir)}`);
-      if (mkRes.code !== 0) {
-        throw new Error(`远端创建目录失败 (${remoteDir}): ${mkRes.stderr || mkRes.stdout}`);
-      }
-    }
-
-    if (session.uploadFile) {
-      await session.uploadFile(remoteTmp, localPath);
-    } else {
-      await session.uploadBuffer(remoteTmp, fs.readFileSync(localPath));
-    }
-
-    const swapRes = await session.exec(
-      `chmod +x ${shellQuote(remoteTmp)} && mv -f ${shellQuote(remoteTmp)} ${shellQuote(targetPath)}`
-    );
-    if (swapRes.code !== 0) {
-      await session.exec(`rm -f ${shellQuote(remoteTmp)}`).catch(() => {});
-      throw new Error(`远端授权或落盘失败: ${swapRes.stderr || swapRes.stdout}`);
-    }
-
-    const verRes = await session.exec(`${shellQuote(targetPath)} --version 2>&1`);
-    const versionOutput = (verRes.stdout || verRes.stderr || "").trim().slice(0, 400);
-    const glibcMatch = /GLIBC_[\d.]+[^\n]*/i.exec(versionOutput);
-    const executableOk = verRes.code === 0 && !glibcMatch;
-    const glibcWarning = glibcMatch
-      ? `远端 GLIBC 版本偏低（${glibcMatch[0].trim()}），建议改选仓库内置 glibc 2.31 兼容包重新分发`
-      : undefined;
-
-    if (executableOk) {
-      this.store.updateNodeScipClangPath(node.id, targetPath);
-    }
-
-    return {
-      ok: true,
-      nodeId: node.id,
-      binaryName: cleanName,
-      remotePath: targetPath,
-      isBundle: false,
-      sizeBytes: stat.size,
-      executableOk,
-      versionOutput: versionOutput || undefined,
-      glibcWarning,
-    };
+    return deployBinaryToRemoteSession({
+      session,
+      node,
+      toolsBinDir: this.toolsBinDir,
+      workDir,
+      binaryName,
+      remoteTargetPath,
+      onLog,
+      onResolvedPath: (resolvedPath) => this.store.updateNodeScipClangPath(node.id, resolvedPath),
+    });
   }
 
   /**

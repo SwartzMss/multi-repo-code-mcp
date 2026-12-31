@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
-import fs from "node:fs";
 import path from "node:path";
+import { readJsonFileSync, writeJsonAtomicSync } from "../storage/jsonFileStore.js";
+import { decryptSecret, encryptSecret } from "../storage/secretBox.js";
 import type {
   RemoteBuildNode,
   RemoteBuildNodePublic,
@@ -9,7 +10,7 @@ import type {
   RemoteScipBinding,
 } from "../types.js";
 
-const ENC_PREFIX = "enc:v1:";
+const REMOTE_NODE_SECRET_DOMAIN = "remote-node-aes256-v1";
 
 interface PersistedRemoteData {
   nodes: RemoteBuildNode[];
@@ -83,37 +84,12 @@ export function normalizeScheduleTime(raw?: string): string | undefined {
   return trimmed;
 }
 
-function deriveAesKey(seed: string): Buffer {
-  return crypto.createHash("sha256").update(`${seed}:remote-node-aes256-v1`).digest();
-}
-
 export function encryptNodeSecret(plaintext: string, seed: string): string {
-  const key = deriveAesKey(seed);
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
-  const encrypted = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
-  const tag = cipher.getAuthTag();
-  return `${ENC_PREFIX}${iv.toString("base64")}:${tag.toString("base64")}:${encrypted.toString("base64")}`;
+  return encryptSecret(plaintext, seed, REMOTE_NODE_SECRET_DOMAIN);
 }
 
 export function decryptNodeSecret(encoded: string, seed: string): string {
-  if (!encoded.startsWith(ENC_PREFIX)) {
-    return encoded;
-  }
-  const rest = encoded.slice(ENC_PREFIX.length);
-  const parts = rest.split(":");
-  if (parts.length !== 3) {
-    throw new Error("Malformed encrypted remote node credential");
-  }
-  const [ivB64, tagB64, dataB64] = parts;
-  const key = deriveAesKey(seed);
-  const decipher = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(ivB64, "base64"));
-  decipher.setAuthTag(Buffer.from(tagB64, "base64"));
-  const decrypted = Buffer.concat([
-    decipher.update(Buffer.from(dataB64, "base64")),
-    decipher.final(),
-  ]);
-  return decrypted.toString("utf8");
+  return decryptSecret(encoded, seed, REMOTE_NODE_SECRET_DOMAIN);
 }
 
 function slugifyId(raw: string, fallbackPrefix: string): string {
@@ -166,30 +142,16 @@ export class RemoteNodesStore {
   }
 
   private loadFromDisk(): void {
-    if (!fs.existsSync(this.filePath)) {
-      this.data = { nodes: [], bindings: [], fullBuilds: [] };
-      return;
-    }
-    try {
-      const parsed = JSON.parse(fs.readFileSync(this.filePath, "utf8")) as Partial<PersistedRemoteData>;
-      this.data = {
-        nodes: Array.isArray(parsed.nodes) ? parsed.nodes : [],
-        bindings: Array.isArray(parsed.bindings) ? parsed.bindings : [],
-        fullBuilds: Array.isArray(parsed.fullBuilds) ? parsed.fullBuilds : [],
-      };
-    } catch {
-      this.data = { nodes: [], bindings: [], fullBuilds: [] };
-    }
+    const parsed = readJsonFileSync<Partial<PersistedRemoteData>>(this.filePath);
+    this.data = {
+      nodes: Array.isArray(parsed?.nodes) ? parsed.nodes : [],
+      bindings: Array.isArray(parsed?.bindings) ? parsed.bindings : [],
+      fullBuilds: Array.isArray(parsed?.fullBuilds) ? parsed.fullBuilds : [],
+    };
   }
 
   private saveAtomic(): void {
-    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-    const tmp = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2) + "\n", {
-      encoding: "utf8",
-      mode: 0o600,
-    });
-    fs.renameSync(tmp, this.filePath);
+    writeJsonAtomicSync(this.filePath, this.data, { mode: 0o600 });
   }
 
   listNodesPublic(): RemoteBuildNodePublic[] {

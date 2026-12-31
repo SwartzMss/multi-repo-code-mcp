@@ -1,8 +1,8 @@
-import crypto from "node:crypto";
-import fs from "node:fs";
 import path from "node:path";
+import { readJsonFileSync, writeJsonAtomicSync } from "./jsonFileStore.js";
+import { decryptSecret, encryptSecret } from "./secretBox.js";
 
-const ENC_PREFIX = "enc:v1:";
+const EMAIL_SECRET_DOMAIN = "email-smtp-aes256-v1";
 
 export type SmtpSecurityMode = "none" | "starttls" | "ssl";
 
@@ -55,31 +55,12 @@ export interface EmailSettingsUpdateInput {
   notifyOnSyncFail?: boolean;
 }
 
-function deriveKey(seed: string): Buffer {
-  return crypto.createHash("sha256").update(`${seed}:email-smtp-aes256-v1`).digest();
-}
-
 function encryptPass(plaintext: string, seed: string): string {
-  const key = deriveKey(seed);
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
-  const encrypted = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
-  const tag = cipher.getAuthTag();
-  return `${ENC_PREFIX}${iv.toString("base64")}:${tag.toString("base64")}:${encrypted.toString("base64")}`;
+  return encryptSecret(plaintext, seed, EMAIL_SECRET_DOMAIN);
 }
 
 function decryptPass(encoded: string, seed: string): string {
-  if (!encoded.startsWith(ENC_PREFIX)) return encoded;
-  const parts = encoded.slice(ENC_PREFIX.length).split(":");
-  if (parts.length !== 3) throw new Error("Malformed encrypted SMTP password");
-  const [ivB64, tagB64, dataB64] = parts;
-  const key = deriveKey(seed);
-  const decipher = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(ivB64, "base64"));
-  decipher.setAuthTag(Buffer.from(tagB64, "base64"));
-  return Buffer.concat([
-    decipher.update(Buffer.from(dataB64, "base64")),
-    decipher.final(),
-  ]).toString("utf8");
+  return decryptSecret(encoded, seed, EMAIL_SECRET_DOMAIN);
 }
 
 function defaultSettings(): EmailSettingsRecord {
@@ -118,35 +99,28 @@ export class EmailSettingsStore {
   }
 
   private loadFromDisk(): void {
-    if (!fs.existsSync(this.filePath)) {
+    const parsed = readJsonFileSync<Partial<EmailSettingsRecord>>(this.filePath);
+    if (!parsed) {
       this.record = defaultSettings();
       return;
     }
-    try {
-      const parsed = JSON.parse(fs.readFileSync(this.filePath, "utf8")) as Partial<EmailSettingsRecord>;
-      const base = defaultSettings();
-      this.record = {
-        ...base,
-        ...parsed,
-        smtpPort:
-          typeof parsed.smtpPort === "number" && Number.isFinite(parsed.smtpPort)
-            ? Math.max(1, Math.min(65535, Math.floor(parsed.smtpPort)))
-            : 25,
-        security:
-          parsed.security === "ssl" || parsed.security === "starttls" || parsed.security === "none"
-            ? parsed.security
-            : "none",
-      };
-    } catch {
-      this.record = defaultSettings();
-    }
+    const base = defaultSettings();
+    this.record = {
+      ...base,
+      ...parsed,
+      smtpPort:
+        typeof parsed.smtpPort === "number" && Number.isFinite(parsed.smtpPort)
+          ? Math.max(1, Math.min(65535, Math.floor(parsed.smtpPort)))
+          : 25,
+      security:
+        parsed.security === "ssl" || parsed.security === "starttls" || parsed.security === "none"
+          ? parsed.security
+          : "none",
+    };
   }
 
   private saveAtomic(): void {
-    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-    const tmp = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(this.record, null, 2), { encoding: "utf8", mode: 0o600 });
-    fs.renameSync(tmp, this.filePath);
+    writeJsonAtomicSync(this.filePath, this.record, { mode: 0o600 });
   }
 
   getPublic(): EmailSettingsPublic {

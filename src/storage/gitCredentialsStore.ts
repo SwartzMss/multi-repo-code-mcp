@@ -1,8 +1,9 @@
 import crypto from "node:crypto";
-import fs from "node:fs";
 import path from "node:path";
+import { readJsonFileSync, writeJsonAtomicSync } from "./jsonFileStore.js";
+import { decryptSecret, encryptSecret } from "./secretBox.js";
 
-const ENC_PREFIX = "enc:v1:";
+const GIT_CRED_SECRET_DOMAIN = "git-cred-aes256-v1";
 
 export interface GitCredentialRecord {
   id: string;
@@ -58,32 +59,12 @@ interface PersistedGitCredentialsFile {
   repoBindings: Record<string, string>;
 }
 
-function deriveKey(seed: string): Buffer {
-  return crypto.createHash("sha256").update(`${seed}:git-cred-aes256-v1`).digest();
-}
-
 function encryptToken(plaintext: string, seed: string): string {
-  const key = deriveKey(seed);
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
-  const encrypted = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
-  const tag = cipher.getAuthTag();
-  return `${ENC_PREFIX}${iv.toString("base64")}:${tag.toString("base64")}:${encrypted.toString("base64")}`;
+  return encryptSecret(plaintext, seed, GIT_CRED_SECRET_DOMAIN);
 }
 
 function decryptToken(encoded: string, seed: string): string {
-  if (!encoded.startsWith(ENC_PREFIX)) return encoded;
-  const parts = encoded.slice(ENC_PREFIX.length).split(":");
-  if (parts.length !== 3) throw new Error("Malformed encrypted Git credential");
-  const [ivB64, tagB64, dataB64] = parts;
-  const key = deriveKey(seed);
-  const decipher = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(ivB64, "base64"));
-  decipher.setAuthTag(Buffer.from(tagB64, "base64"));
-  const decrypted = Buffer.concat([
-    decipher.update(Buffer.from(dataB64, "base64")),
-    decipher.final(),
-  ]);
-  return decrypted.toString("utf8");
+  return decryptSecret(encoded, seed, GIT_CRED_SECRET_DOMAIN);
 }
 
 function maskToken(raw: string): string {
@@ -146,30 +127,18 @@ export class GitCredentialsStore {
   }
 
   private loadFromDisk(): void {
-    if (!fs.existsSync(this.filePath)) {
-      this.data = { credentials: [], repoBindings: {} };
-      return;
-    }
-    try {
-      const parsed = JSON.parse(fs.readFileSync(this.filePath, "utf8")) as Partial<PersistedGitCredentialsFile>;
-      this.data = {
-        credentials: Array.isArray(parsed.credentials) ? parsed.credentials : [],
-        repoBindings:
-          parsed.repoBindings && typeof parsed.repoBindings === "object"
-            ? { ...parsed.repoBindings }
-            : {},
-      };
-    } catch {
-      this.data = { credentials: [], repoBindings: {} };
-    }
+    const parsed = readJsonFileSync<Partial<PersistedGitCredentialsFile>>(this.filePath);
+    this.data = {
+      credentials: Array.isArray(parsed?.credentials) ? parsed.credentials : [],
+      repoBindings:
+        parsed?.repoBindings && typeof parsed.repoBindings === "object"
+          ? { ...parsed.repoBindings }
+          : {},
+    };
   }
 
   private saveAtomic(): void {
-    const dir = path.dirname(this.filePath);
-    fs.mkdirSync(dir, { recursive: true });
-    const tmp = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2), { encoding: "utf8", mode: 0o600 });
-    fs.renameSync(tmp, this.filePath);
+    writeJsonAtomicSync(this.filePath, this.data, { mode: 0o600 });
   }
 
   listPublic(): GitCredentialPublic[] {

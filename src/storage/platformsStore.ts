@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
-import fs from "node:fs";
 import path from "node:path";
+import { readJsonFileSync, writeJsonAtomicSync } from "./jsonFileStore.js";
 
 export interface PlatformItem {
   id: string;
@@ -52,23 +52,12 @@ export class PlatformsStore {
   }
 
   private loadFromDisk(): void {
-    if (!fs.existsSync(this.filePath)) {
-      this.platforms = [];
-      return;
-    }
-    try {
-      const parsed = JSON.parse(fs.readFileSync(this.filePath, "utf8")) as Partial<PersistedPlatformsFile>;
-      this.platforms = Array.isArray(parsed.platforms) ? parsed.platforms : [];
-    } catch {
-      this.platforms = [];
-    }
+    const parsed = readJsonFileSync<Partial<PersistedPlatformsFile>>(this.filePath);
+    this.platforms = Array.isArray(parsed?.platforms) ? parsed.platforms : [];
   }
 
   private saveAtomic(): void {
-    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-    const tmp = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify({ platforms: this.platforms }, null, 2), "utf8");
-    fs.renameSync(tmp, this.filePath);
+    writeJsonAtomicSync(this.filePath, { platforms: this.platforms });
   }
 
   list(): PlatformItem[] {

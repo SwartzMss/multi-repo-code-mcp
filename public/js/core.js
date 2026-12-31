@@ -352,7 +352,7 @@ function renderAll() {
   if (isAdmin() && typeof remoteState !== 'undefined' && !remoteState.loaded && typeof loadRemoteNodes === 'function') {
     loadRemoteNodes();
   }
-  if (isAdmin() && typeof settingsState !== 'undefined' && !settingsState.gitCredsLoaded && typeof loadGitCredentials === 'function') {
+  if (isAdmin() && typeof credentialsState !== 'undefined' && !credentialsState.loaded && typeof loadGitCredentials === 'function') {
     loadGitCredentials();
   }
   if (isAdmin() && activeView === 'settings' && typeof loadSystemSettings === 'function') {
