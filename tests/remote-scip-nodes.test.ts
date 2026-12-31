@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import type { AddressInfo } from "node:net";
+import net, { type AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -11,6 +11,7 @@ import { encodeScipBinary, SCIP_ROLE_DEFINITION, SCIP_ROLE_READ_ACCESS } from ".
 import { ScipIndexStore } from "../src/code/scipStore.js";
 import { loadAppConfig } from "../src/config.js";
 import { createApp } from "../src/http/createApp.js";
+import { EmailNotificationService } from "../src/notify/emailService.js";
 import { StaticAuthProvider } from "../src/providers/staticProvider.js";
 import {
   decryptNodeSecret,
@@ -28,6 +29,7 @@ import {
 import { LocalSearchBackend } from "../src/search/localBackend.js";
 import { SearchService } from "../src/search/searchService.js";
 import { ZoektSearchBackend } from "../src/search/zoektBackend.js";
+import { EmailSettingsStore } from "../src/storage/emailSettingsStore.js";
 import { GitCredentialsStore } from "../src/storage/gitCredentialsStore.js";
 import { PlatformsStore } from "../src/storage/platformsStore.js";
 import { SystemSettingsStore } from "../src/storage/systemSettingsStore.js";
@@ -45,8 +47,11 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
   let systemSettingsPath: string;
   let remoteNodesPath: string;
   let gitCredentialsPath: string;
+  let emailSettingsPath: string;
   let gitCredentialsStore: GitCredentialsStore;
   let platformsStore: PlatformsStore;
+  let emailSettingsStore: EmailSettingsStore;
+  let emailService: EmailNotificationService;
   let toolsBinDir: string;
   const executedCommands: string[] = [];
   const uploadedPaths: string[] = [];
@@ -228,6 +233,7 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
     const reposConfigPath = path.join(tmpDir, "repos.json");
     remoteNodesPath = path.join(tmpDir, "remote-nodes.json");
     gitCredentialsPath = path.join(tmpDir, "git-credentials.json");
+    emailSettingsPath = path.join(tmpDir, "email-settings.json");
     systemSettingsPath = path.join(tmpDir, "system-settings.json");
     const scipDir = path.join(tmpDir, "scip");
     const graphsDir = path.join(tmpDir, "graphs");
@@ -277,6 +283,8 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
     const remoteNodesStore = new RemoteNodesStore(remoteNodesPath, config.adminSessionSecret);
     gitCredentialsStore = new GitCredentialsStore(gitCredentialsPath, config.adminSessionSecret);
     platformsStore = new PlatformsStore(path.join(tmpDir, "platforms.json"));
+    emailSettingsStore = new EmailSettingsStore(emailSettingsPath, config.adminSessionSecret);
+    emailService = new EmailNotificationService(emailSettingsStore);
     remoteScipRunner = new RemoteScipRunner(remoteNodesStore, scipStore, {
       transport: mockTransport,
       toolsBinDir,
@@ -308,6 +316,8 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
       remoteScipRunner,
       gitCredentialsStore,
       platformsStore,
+      emailSettingsStore,
+      emailService,
       systemSettingsStore,
     });
 
@@ -934,5 +944,149 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
       { method: "DELETE", headers: { Cookie: cookiePair } }
     );
     expect(delPlatRes.status).toBe(200);
+
+    // 11. Zero-dependency SMTP email notification: guest blocked, config saved & encrypted, test & failure alerts delivered to local mock SMTP relay
+    const guestEmailRes = await fetch(`${baseUrl}/admin/api/email-config`);
+    expect(guestEmailRes.status).toBe(401);
+
+    const receivedMails: Array<{ from: string; rcpts: string[]; data: string }> = [];
+    const mockSmtp = net.createServer((sock) => {
+      let buf = "";
+      let inData = false;
+      let cur = { from: "", rcpts: [] as string[], data: "" };
+      sock.write("220 mock-intranet-smtp ESMTP\r\n");
+      sock.on("data", (chunk) => {
+        buf += chunk.toString("utf8");
+        while (true) {
+          if (inData) {
+            const endIdx = buf.indexOf("\r\n.\r\n");
+            if (endIdx < 0) break;
+            cur.data = buf.slice(0, endIdx);
+            buf = buf.slice(endIdx + 5);
+            inData = false;
+            receivedMails.push(cur);
+            cur = { from: "", rcpts: [], data: "" };
+            sock.write("250 2.0.0 OK queued\r\n");
+            continue;
+          }
+          const nl = buf.indexOf("\r\n");
+          if (nl < 0) break;
+          const line = buf.slice(0, nl);
+          buf = buf.slice(nl + 2);
+          const upper = line.toUpperCase();
+          if (upper.startsWith("EHLO") || upper.startsWith("HELO")) {
+            sock.write("250-mock-intranet-smtp\r\n250 SIZE 10485760\r\n");
+          } else if (upper.startsWith("MAIL FROM:")) {
+            cur.from = line.slice(10).trim();
+            sock.write("250 OK\r\n");
+          } else if (upper.startsWith("RCPT TO:")) {
+            cur.rcpts.push(line.slice(8).trim());
+            sock.write("250 OK\r\n");
+          } else if (upper === "DATA") {
+            inData = true;
+            sock.write("354 End data with <CR><LF>.<CR><LF>\r\n");
+          } else if (upper === "QUIT") {
+            sock.write("221 Bye\r\n");
+            sock.end();
+          } else {
+            sock.write("250 OK\r\n");
+          }
+        }
+      });
+    });
+
+    await new Promise<void>((resolve) => mockSmtp.listen(0, "127.0.0.1", () => resolve()));
+    const smtpPort = (mockSmtp.address() as AddressInfo).port;
+    try {
+      // Save optional auth password -> verify AES-256 encryption on disk and redacted API response
+      const saveAuthRes = await fetch(`${baseUrl}/admin/api/email-config`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: cookiePair },
+        body: JSON.stringify({
+          enabled: true,
+          smtpHost: "127.0.0.1",
+          smtpPort,
+          security: "none",
+          from: '"Code MCP" <ci-notify@corp.local>',
+          to: "dev-a@corp.local, dev-b@corp.local",
+          subjectPrefix: "[Code MCP]",
+          authEnabled: true,
+          authUser: "ci-user",
+          authPass: "super-secret-smtp-pass",
+          notifyOnScipFail: true,
+          notifyOnSyncFail: true,
+        }),
+      });
+      expect(saveAuthRes.status).toBe(200);
+      const savedAuth = ((await saveAuthRes.json()) as any).config;
+      expect(savedAuth.hasAuth).toBe(true);
+      expect(savedAuth.authPass).toBeUndefined();
+      expect(savedAuth.encryptedAuthPass).toBeUndefined();
+      const rawEmailDisk = fs.readFileSync(emailSettingsPath, "utf8");
+      expect(rawEmailDisk).not.toContain("super-secret-smtp-pass");
+      expect(rawEmailDisk).toContain("enc:v1:");
+
+      // Switch to intranet port-25 unauthenticated relay mode and send test email
+      const saveRelayRes = await fetch(`${baseUrl}/admin/api/email-config`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: cookiePair },
+        body: JSON.stringify({
+          enabled: true,
+          smtpHost: "127.0.0.1",
+          smtpPort,
+          security: "none",
+          from: '"Code MCP" <ci-notify@corp.local>',
+          to: "dev-a@corp.local, dev-b@corp.local",
+          subjectPrefix: "[Code MCP]",
+          authEnabled: false,
+          notifyOnScipFail: true,
+          notifyOnSyncFail: true,
+        }),
+      });
+      expect(saveRelayRes.status).toBe(200);
+      expect(((await saveRelayRes.json()) as any).config.hasAuth).toBe(false);
+
+      const testEmailRes = await fetch(`${baseUrl}/admin/api/email/test`, {
+        method: "POST",
+        headers: { Cookie: cookiePair },
+      });
+      expect(testEmailRes.status).toBe(200);
+      const testEmailJson = (await testEmailRes.json()) as any;
+      expect(testEmailJson.ok).toBe(true);
+      expect(testEmailJson.recipients).toEqual(["dev-a@corp.local", "dev-b@corp.local"]);
+      expect(receivedMails).toHaveLength(1);
+      expect(receivedMails[0].from).toBe("<ci-notify@corp.local>");
+      expect(receivedMails[0].rcpts).toEqual(["<dev-a@corp.local>", "<dev-b@corp.local>"]);
+
+      // Trigger SCIP failure alert email (and verify missing header + error details are delivered)
+      const failAlert = await emailService.notifyScipJobFailure({
+        jobId: "job-fail-1",
+        bindingId: "bind-1",
+        nodeId: createdNode.id,
+        nodeName: "qnx-build-01",
+        repoId: "FWK/lpCanEngine",
+        branch: "develop_p35",
+        variant: "qnx",
+        state: "failed",
+        percent: 55,
+        step: "remote_build",
+        startedAt: new Date().toISOString(),
+        finishedAt: new Date().toISOString(),
+        error: "远端构建命令失败 (exit=2)",
+        missingHeaders: [{ header: "calBase.h", count: 3 }],
+        logs: ["[stderr] fatal error: calBase.h not found"],
+      });
+      expect(failAlert.ok).toBe(true);
+      expect(receivedMails).toHaveLength(2);
+      const decodedAlert = Buffer.from(
+        receivedMails[1].data.split("Content-Transfer-Encoding: base64\r\n\r\n")[1].split("\r\n--")[0].replace(/\r\n/g, ""),
+        "base64"
+      ).toString("utf8");
+      expect(decodedAlert).toContain("FWK/lpCanEngine");
+      expect(decodedAlert).toContain("calBase.h");
+      expect(decodedAlert).toContain("远端构建命令失败 (exit=2)");
+    } finally {
+      await new Promise<void>((resolve) => mockSmtp.close(() => resolve()));
+    }
   });
 });

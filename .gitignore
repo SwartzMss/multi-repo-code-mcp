@@ -10,6 +10,7 @@ config/static-tokens.json
 config/remote-nodes.json
 config/git-credentials.json
 config/platforms.json
+config/email-settings.json
 config/system-settings.json
 *.log
 *.scip

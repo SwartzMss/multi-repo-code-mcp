@@ -292,6 +292,18 @@ document.getElementById('btnAddPlatform').addEventListener('click', () => openPl
 document.getElementById('btnClosePlatformModal').addEventListener('click', closePlatformModal);
 document.getElementById('btnCancelPlatformModal').addEventListener('click', closePlatformModal);
 document.getElementById('btnSubmitPlatform').addEventListener('click', submitPlatformForm);
+document.getElementById('btnSaveEmail').addEventListener('click', () => saveEmailSettings(false));
+document.getElementById('btnTestEmail').addEventListener('click', sendTestEmailAction);
+document.getElementById('emAuthEnabled').addEventListener('change', syncEmailAuthFields);
+document.getElementById('emSecurity').addEventListener('change', (ev) => {
+  const portEl = document.getElementById('emPort');
+  if (!portEl) return;
+  const cur = Number(portEl.value);
+  if (!cur || cur === 25 || cur === 465 || cur === 587) {
+    const mode = ev.target.value;
+    portEl.value = mode === 'ssl' ? '465' : (mode === 'starttls' ? '587' : '25');
+  }
+});
 document.getElementById('platformsTbody').addEventListener('click', (ev) => {
   const btn = ev.target.closest('button[data-platform-action]');
   if (!btn) return;

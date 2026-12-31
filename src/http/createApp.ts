@@ -35,10 +35,12 @@ import {
   type AppConfig,
 } from "../config.js";
 import { createCodeMcpServer } from "../mcp/createMcpServer.js";
+import type { EmailNotificationService } from "../notify/emailService.js";
 import type { RemoteNodesStore } from "../remote/remoteNodesStore.js";
 import type { RemoteScipRunner } from "../remote/remoteScipRunner.js";
 import { resolveGitLabRepoOrigin } from "../providers/gitlabProvider.js";
 import type { SearchService } from "../search/searchService.js";
+import type { EmailSettingsStore } from "../storage/emailSettingsStore.js";
 import type { GitCredentialsStore } from "../storage/gitCredentialsStore.js";
 import type { PlatformsStore } from "../storage/platformsStore.js";
 import type { SystemSettingsStore } from "../storage/systemSettingsStore.js";
@@ -62,6 +64,8 @@ export interface AppDependencies {
   remoteScipRunner?: RemoteScipRunner;
   gitCredentialsStore?: GitCredentialsStore;
   platformsStore?: PlatformsStore;
+  emailSettingsStore?: EmailSettingsStore;
+  emailService?: EmailNotificationService;
   systemSettingsStore?: SystemSettingsStore;
   metrics?: MetricsRegistry;
   rateLimiter?: UserRateLimiter;
@@ -156,6 +160,21 @@ const PlatformUpsertSchema = z.object({
     .regex(/^[A-Za-z0-9._-]+$/, "平台别名仅允许字母、数字、点、下划线和短横线"),
   moduleBuildCommand: z.string().trim().max(2000).optional(),
   fullBuildCommand: z.string().trim().max(2000).optional(),
+});
+
+const EmailConfigUpsertSchema = z.object({
+  enabled: z.boolean().optional(),
+  smtpHost: z.string().trim().max(200).optional(),
+  smtpPort: z.coerce.number().int().min(1).max(65535).optional(),
+  security: z.enum(["none", "starttls", "ssl"]).optional(),
+  from: z.string().trim().max(300).optional(),
+  to: z.string().trim().max(2000).optional(),
+  subjectPrefix: z.string().trim().max(80).optional(),
+  authEnabled: z.boolean().optional(),
+  authUser: z.string().trim().max(200).optional(),
+  authPass: z.string().max(500).optional(),
+  notifyOnScipFail: z.boolean().optional(),
+  notifyOnSyncFail: z.boolean().optional(),
 });
 
 const GitCredentialUpsertSchema = z.object({
@@ -1760,6 +1779,60 @@ export function createApp(deps: AppDependencies): Express {
       return;
     }
     res.json({ ok: true, deleted: id });
+  });
+
+  // --- Admin-Only SMTP Email Notification Settings & Test Delivery ---
+  app.get("/admin/api/email-config", (req: Request, res: Response) => {
+    if (!requireAdmin(req, res)) return;
+    if (!deps.emailSettingsStore) {
+      res.status(501).json({ error: "邮件通知服务未启用" });
+      return;
+    }
+    res.json({
+      config: deps.emailSettingsStore.getPublic(),
+      lastDelivery: deps.emailService?.getLastDelivery() ?? null,
+    });
+  });
+
+  app.post("/admin/api/email-config", (req: Request, res: Response) => {
+    if (!requireAdmin(req, res)) return;
+    if (!deps.emailSettingsStore) {
+      res.status(501).json({ error: "邮件通知服务未启用" });
+      return;
+    }
+    const parsed = EmailConfigUpsertSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues.map((i) => i.message).join("; ") });
+      return;
+    }
+    try {
+      const updated = deps.emailSettingsStore.update(parsed.data);
+      res.json({ ok: true, config: updated });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "保存邮件配置失败" });
+    }
+  });
+
+  app.post("/admin/api/email/test", async (req: Request, res: Response) => {
+    if (!requireAdmin(req, res)) return;
+    if (!deps.emailService) {
+      res.status(501).json({ error: "邮件通知服务未启用" });
+      return;
+    }
+    const result = await deps.emailService.sendTestEmail();
+    if (!result.ok) {
+      res.status(400).json({
+        ok: false,
+        error: result.error || "测试邮件发送失败",
+        lastDelivery: deps.emailService.getLastDelivery() ?? null,
+      });
+      return;
+    }
+    res.json({
+      ok: true,
+      recipients: result.recipients ?? [],
+      lastDelivery: deps.emailService.getLastDelivery() ?? null,
+    });
   });
 
   app.put("/admin/api/system-settings", (req: Request, res: Response) => {

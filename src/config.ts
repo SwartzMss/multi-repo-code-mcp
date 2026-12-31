@@ -21,6 +21,7 @@ export interface AppConfig {
   remoteNodesConfigPath: string;
   gitCredentialsConfigPath: string;
   platformsConfigPath: string;
+  emailSettingsPath: string;
   systemSettingsPath: string;
   searchBackend: "zoekt" | "ripgrep" | "auto";
   zoektUrl: string;
@@ -118,6 +119,9 @@ export function loadAppConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     ),
     platformsConfigPath: path.resolve(
       env.PLATFORMS_CONFIG_PATH?.trim() || path.join(cwd, "config", "platforms.json")
+    ),
+    emailSettingsPath: path.resolve(
+      env.EMAIL_SETTINGS_PATH?.trim() || path.join(cwd, "config", "email-settings.json")
     ),
     systemSettingsPath: path.resolve(
       env.SYSTEM_SETTINGS_PATH?.trim() || path.join(cwd, "config", "system-settings.json")

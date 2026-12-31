@@ -11,6 +11,7 @@ import { loadAppConfig, loadRepoConfigs, loadStaticTokens } from "./config.js";
 import { createApp } from "./http/createApp.js";
 import { MetricsRegistry } from "./http/metrics.js";
 import { UserRateLimiter } from "./http/rateLimit.js";
+import { EmailNotificationService } from "./notify/emailService.js";
 import { GitLabProvider } from "./providers/gitlabProvider.js";
 import type { GitAuthProvider } from "./providers/gitProvider.js";
 import { StaticAuthProvider } from "./providers/staticProvider.js";
@@ -19,6 +20,7 @@ import { RemoteNodesStore } from "./remote/remoteNodesStore.js";
 import { RemoteScipRunner } from "./remote/remoteScipRunner.js";
 import { SearchService } from "./search/searchService.js";
 import { ZoektSearchBackend } from "./search/zoektBackend.js";
+import { EmailSettingsStore } from "./storage/emailSettingsStore.js";
 import { GitCredentialsStore } from "./storage/gitCredentialsStore.js";
 import { PlatformsStore } from "./storage/platformsStore.js";
 import { SystemSettingsStore } from "./storage/systemSettingsStore.js";
@@ -55,6 +57,11 @@ async function main(): Promise<void> {
     config.adminSessionSecret
   );
   const platformsStore = new PlatformsStore(config.platformsConfigPath);
+  const emailSettingsStore = new EmailSettingsStore(
+    config.emailSettingsPath,
+    config.adminSessionSecret
+  );
+  const emailService = new EmailNotificationService(emailSettingsStore);
   const refreshManager = new RefreshManager(registry, callGraphStore, config, {
     contentCache,
     gitCredentialsStore,
@@ -82,6 +89,12 @@ async function main(): Promise<void> {
     },
   });
   remoteScipRunner.startScheduler();
+  remoteScipRunner.on("scip_job_finished", (job) => {
+    void emailService.notifyScipJobFailure(job).catch(() => {});
+  });
+  refreshManager.on("job_finished", (job) => {
+    void emailService.notifyRefreshJobFailure(job).catch(() => {});
+  });
 
   const providers = buildProviders(config);
   const permissionCache = new PermissionCache(config.permissionCacheTtlMs);
@@ -113,6 +126,8 @@ async function main(): Promise<void> {
     remoteScipRunner,
     gitCredentialsStore,
     platformsStore,
+    emailSettingsStore,
+    emailService,
     systemSettingsStore,
     metrics,
     rateLimiter,

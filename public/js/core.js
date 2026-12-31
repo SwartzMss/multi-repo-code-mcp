@@ -8,6 +8,7 @@ const VIEW_META = {
   remote: { title: 'Code MCP 管理台 · 远端编译机' },
   credentials: { title: 'Code MCP 管理台 · Git 拉取凭据' },
   platforms: { title: 'Code MCP 管理台 · 平台管理' },
+  email: { title: 'Code MCP 管理台 · 邮件通知' },
   audit: { title: 'Code MCP 管理台 · MCP 权限审计' }
 };
 
@@ -169,7 +170,7 @@ async function submitLogin() {
 async function performLogout() {
   try {
     await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
-    if (activeView === 'audit' || activeView === 'remote' || activeView === 'settings' || activeView === 'credentials' || activeView === 'platforms') switchView('overview');
+    if (activeView === 'audit' || activeView === 'remote' || activeView === 'settings' || activeView === 'credentials' || activeView === 'platforms' || activeView === 'email') switchView('overview');
     connectSse();
     await loadOverview();
     showToast('已退出管理模式，当前为游客只读视角', 'info');
@@ -195,7 +196,7 @@ function renderRoleChrome() {
   const goBtn = document.getElementById('btnGoReposFromOverview');
   if (goBtn) goBtn.textContent = admin ? '管理仓库' : '浏览仓库';
 
-  if (!admin && (activeView === 'audit' || activeView === 'remote' || activeView === 'settings' || activeView === 'credentials' || activeView === 'platforms')) {
+  if (!admin && (activeView === 'audit' || activeView === 'remote' || activeView === 'settings' || activeView === 'credentials' || activeView === 'platforms' || activeView === 'email')) {
     switchView('overview');
   }
 }
@@ -215,7 +216,7 @@ async function api(urlPath, options = {}) {
 
 function switchView(viewName) {
   if (!VIEW_META[viewName]) return;
-  if ((viewName === 'audit' || viewName === 'remote' || viewName === 'settings' || viewName === 'credentials' || viewName === 'platforms') && !isAdmin()) {
+  if ((viewName === 'audit' || viewName === 'remote' || viewName === 'settings' || viewName === 'credentials' || viewName === 'platforms' || viewName === 'email') && !isAdmin()) {
     openLoginModal();
     showToast('请先登录管理员账号后访问管理模块', 'info');
     return;
@@ -242,6 +243,8 @@ function switchView(viewName) {
     if (typeof loadGitCredentials === 'function') loadGitCredentials();
   } else if (viewName === 'platforms') {
     if (typeof loadPlatforms === 'function') loadPlatforms();
+  } else if (viewName === 'email') {
+    if (typeof loadEmailSettings === 'function') loadEmailSettings();
   } else if (viewName === 'graph') {
     syncGraphSelectors();
     if (graphState.repo && (!graphState.data || graphState.data.repo !== graphState.repo || graphState.data.branch !== graphState.branch)) {

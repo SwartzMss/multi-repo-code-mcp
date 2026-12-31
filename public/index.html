@@ -103,6 +103,13 @@
               <span>平台管理</span>
               <span id="navPlatformsCount" class="nav-count">0</span>
             </button>
+            <button type="button" class="nav-item" data-view="email">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect width="20" height="16" x="2" y="4" rx="2"></rect>
+                <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"></path>
+              </svg>
+              <span>邮件通知</span>
+            </button>
             <button type="button" class="nav-item" data-view="audit">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"></path>
@@ -800,6 +807,87 @@
                 <tr><td colspan="4" class="empty-cell">加载中...</td></tr>
               </tbody>
             </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===================== VIEW 10: 邮件通知（管理员） ===================== -->
+      <section id="view-email" class="view-pane hidden">
+        <div class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">邮件通知配置（SMTP）</h2>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="btn" id="btnTestEmail">发送测试邮件</button>
+              <button type="button" class="btn btn-primary" id="btnSaveEmail">保存配置</button>
+            </div>
+          </div>
+          <div class="panel-body" style="gap:14px;">
+            <div id="emailFormError" class="form-error hidden"></div>
+            <label class="check-label" style="font-size:13px;">
+              <input type="checkbox" id="emEnabled" />
+              <span><b>启用邮件通知</b></span>
+            </label>
+
+            <div class="form-grid">
+              <div class="field">
+                <label for="emHost">SMTP 服务器地址 *</label>
+                <input id="emHost" class="input mono" placeholder="如 mail.corp.com 或内网 SMTP 中继 IP" />
+              </div>
+              <div class="field">
+                <label for="emPort">SMTP 端口</label>
+                <input id="emPort" class="input mono" type="number" min="1" max="65535" value="25" />
+              </div>
+              <div class="field">
+                <label for="emSecurity">加密方式</label>
+                <select id="emSecurity" class="select">
+                  <option value="none">无加密中继（内网 25 端口，忽略 TLS）</option>
+                  <option value="starttls">STARTTLS（通常 587 端口）</option>
+                  <option value="ssl">SSL / TLS（通常 465 端口）</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="emPrefix">邮件主题前缀</label>
+                <input id="emPrefix" class="input mono" value="[Code MCP]" placeholder="[Code MCP]" />
+              </div>
+              <div class="field full">
+                <label for="emFrom">发件人（From）*</label>
+                <input id="emFrom" class="input mono" placeholder='如 "Code MCP" <ci-notify@corp.com>' />
+              </div>
+              <div class="field full">
+                <label for="emTo">收件人（To，多个邮箱用逗号或分号分隔）*</label>
+                <input id="emTo" class="input mono" placeholder="如 dev-a@corp.com, dev-b@corp.com" />
+              </div>
+            </div>
+
+            <label class="check-label" style="font-size:12.5px;">
+              <input type="checkbox" id="emAuthEnabled" />
+              <span>需要 SMTP 账号密码认证（内网无鉴权中继请保持不勾选）</span>
+            </label>
+
+            <div id="emAuthFieldsWrap" class="form-grid hidden">
+              <div class="field">
+                <label for="emAuthUser">SMTP 用户名</label>
+                <input id="emAuthUser" class="input mono" autocomplete="off" placeholder="如 ci-notify@corp.com" />
+              </div>
+              <div class="field">
+                <label id="emAuthPassLabel" for="emAuthPass">SMTP 密码（AES-256 加密存储）</label>
+                <input id="emAuthPass" class="input mono" type="password" autocomplete="new-password" placeholder="请输入 SMTP 密码" />
+              </div>
+            </div>
+
+            <div style="display:flex;flex-direction:column;gap:8px;padding-top:4px;border-top:1px solid var(--border);">
+              <div style="font-size:12px;font-weight:600;color:var(--text-secondary);">触发告警事件</div>
+              <label class="check-label" style="font-size:12.5px;">
+                <input type="checkbox" id="emNotifyScip" checked />
+                <span>远程 SCIP 构建失败时发送告警（含全量构建中部分模块失败）</span>
+              </label>
+              <label class="check-label" style="font-size:12.5px;">
+                <input type="checkbox" id="emNotifySync" checked />
+                <span>本机仓库同步 / 刷新失败时发送告警</span>
+              </label>
+            </div>
+
+            <div id="emailLastDeliveryBar" class="probe-strip info hidden"></div>
           </div>
         </div>
       </section>
