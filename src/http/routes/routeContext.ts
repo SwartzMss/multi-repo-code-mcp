@@ -1,4 +1,5 @@
 import type { Request, Response } from "express";
+import type { AiAgentService } from "../../ai/aiAgentService.js";
 import type { AuditLogger } from "../../auth/audit.js";
 import type { AuthService } from "../../auth/authService.js";
 import type { IpAttemptLimiter } from "../../auth/adminSession.js";
@@ -13,6 +14,7 @@ import { resolveGitLabRepoOrigin } from "../../providers/gitlabProvider.js";
 import type { RemoteNodesStore } from "../../remote/remoteNodesStore.js";
 import type { RemoteScipRunner } from "../../remote/remoteScipRunner.js";
 import type { SearchService } from "../../search/searchService.js";
+import type { AiSettingsStore } from "../../storage/aiSettingsStore.js";
 import type { EmailSettingsStore } from "../../storage/emailSettingsStore.js";
 import type { GitCredentialsStore } from "../../storage/gitCredentialsStore.js";
 import type { PlatformsStore } from "../../storage/platformsStore.js";
@@ -37,6 +39,8 @@ export interface AppDependencies {
   platformsStore?: PlatformsStore;
   emailSettingsStore?: EmailSettingsStore;
   emailService?: EmailNotificationService;
+  aiSettingsStore?: AiSettingsStore;
+  aiAgentService?: AiAgentService;
   systemSettingsStore?: SystemSettingsStore;
   metrics?: MetricsRegistry;
   rateLimiter?: UserRateLimiter;

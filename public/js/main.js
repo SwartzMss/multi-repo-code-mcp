@@ -295,6 +295,12 @@ document.getElementById('btnCancelPlatformModal').addEventListener('click', clos
 document.getElementById('btnSubmitPlatform').addEventListener('click', submitPlatformForm);
 document.getElementById('btnSaveEmail').addEventListener('click', () => saveEmailSettings(false));
 document.getElementById('btnTestEmail').addEventListener('click', sendTestEmailAction);
+document.getElementById('btnSaveAi').addEventListener('click', () => saveAiSettings(false));
+document.getElementById('btnTestAi').addEventListener('click', testAiConnectionAction);
+document.getElementById('btnClearAiKey').addEventListener('click', () => saveAiSettings(false, { clearApiKey: true }));
+document.getElementById('btnAiDiscoverBinding').addEventListener('click', runAiDiscoverForBinding);
+document.getElementById('btnAiDiscoverFull').addEventListener('click', runAiDiscoverForFullBuild);
+document.getElementById('btnDiagAiAnalyze').addEventListener('click', runAiDiagnoseCurrentJob);
 document.getElementById('emAuthEnabled').addEventListener('change', syncEmailAuthFields);
 document.getElementById('emSecurity').addEventListener('change', (ev) => {
   const portEl = document.getElementById('emPort');

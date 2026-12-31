@@ -2,6 +2,7 @@ import express, { type Express, type Request, type Response } from "express";
 import { IpAttemptLimiter, resolveWebSession } from "../auth/adminSession.js";
 import { MetricsRegistry } from "./metrics.js";
 import { UserRateLimiter } from "./rateLimit.js";
+import { registerAiRoutes } from "./routes/aiRoutes.js";
 import { registerMcpRoutes } from "./routes/mcpRoutes.js";
 import { registerPortalRoutes } from "./routes/portalRoutes.js";
 import { registerRemoteRoutes } from "./routes/remoteRoutes.js";
@@ -60,6 +61,7 @@ export function createApp(deps: AppDependencies): Express {
   registerRemoteRoutes(app, ctx);
   registerRepoRoutes(app, ctx);
   registerSettingsRoutes(app, ctx);
+  registerAiRoutes(app, ctx);
   registerMcpRoutes(app, ctx);
 
   return app;

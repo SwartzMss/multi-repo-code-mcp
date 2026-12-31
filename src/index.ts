@@ -1,5 +1,6 @@
 import "dotenv/config";
 import path from "node:path";
+import { AiAgentService } from "./ai/aiAgentService.js";
 import { AuditLogger } from "./auth/audit.js";
 import { AuthService } from "./auth/authService.js";
 import { PermissionCache } from "./auth/permissionCache.js";
@@ -21,6 +22,7 @@ import { RemoteNodesStore } from "./remote/remoteNodesStore.js";
 import { RemoteScipRunner } from "./remote/remoteScipRunner.js";
 import { SearchService } from "./search/searchService.js";
 import { ZoektSearchBackend } from "./search/zoektBackend.js";
+import { AiSettingsStore } from "./storage/aiSettingsStore.js";
 import { EmailSettingsStore } from "./storage/emailSettingsStore.js";
 import { GitCredentialsStore } from "./storage/gitCredentialsStore.js";
 import { PlatformsStore } from "./storage/platformsStore.js";
@@ -64,6 +66,10 @@ async function main(): Promise<void> {
     config.adminSessionSecret
   );
   const emailService = new EmailNotificationService(emailSettingsStore);
+  const aiSettingsStore = new AiSettingsStore(
+    config.aiSettingsPath,
+    config.adminSessionSecret
+  );
   const refreshManager = new RefreshManager(registry, callGraphStore, config, {
     contentCache,
     gitCredentialsStore,
@@ -73,6 +79,11 @@ async function main(): Promise<void> {
     config.remoteNodesConfigPath,
     config.adminSessionSecret
   );
+  const aiAgentService = new AiAgentService(aiSettingsStore, {
+    remoteNodesStore,
+    registry,
+    platformsStore,
+  });
   const remoteScipRunner = new RemoteScipRunner(remoteNodesStore, scipStore, {
     buildDepsStore,
     getRepoConfig: (repoId) => registry.getConfig(repoId),
@@ -132,6 +143,8 @@ async function main(): Promise<void> {
     platformsStore,
     emailSettingsStore,
     emailService,
+    aiSettingsStore,
+    aiAgentService,
     systemSettingsStore,
     metrics,
     rateLimiter,

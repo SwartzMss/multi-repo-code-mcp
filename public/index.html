@@ -110,6 +110,12 @@
               </svg>
               <span>邮件通知</span>
             </button>
+            <button type="button" class="nav-item" data-view="ai">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 3l1.9 4.9L19 9.8l-4.6 3.3 1.5 5.2L12 15.2l-3.9 3.1 1.5-5.2L5 9.8l5.1-1.9L12 3z"></path>
+              </svg>
+              <span>AI 助手</span>
+            </button>
             <button type="button" class="nav-item" data-view="audit">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"></path>
@@ -892,6 +898,54 @@
           </div>
         </div>
       </section>
+
+      <!-- ===================== VIEW 11: AI 助手（管理员） ===================== -->
+      <section id="view-ai" class="view-pane hidden">
+        <div class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">AI 辅助探测与失败诊断配置（OpenAI 兼容接口）</h2>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="btn" id="btnTestAi">测试模型连通性</button>
+              <button type="button" class="btn btn-primary" id="btnSaveAi">保存配置</button>
+            </div>
+          </div>
+          <div class="panel-body" style="gap:14px;">
+            <div id="aiFormError" class="form-error hidden"></div>
+            <label class="check-label" style="font-size:13px;">
+              <input type="checkbox" id="aiEnabled" />
+              <span><b>启用 AI 助手</b>（仅执行只读目录探测与失败日志分析，结果经管理员确认后落盘，日常构建保持 100% 确定性）</span>
+            </label>
+
+            <div class="form-grid">
+              <div class="field full">
+                <label for="aiBaseUrl">OpenAI 兼容接口地址（Base URL，支持公司内网 vLLM / 网关 / 本机 Ollama）*</label>
+                <input id="aiBaseUrl" class="input mono" placeholder="如 http://10.x.x.x:8000/v1 或 http://127.0.0.1:11434/v1" />
+              </div>
+              <div class="field">
+                <label for="aiModel">模型名称（Model）*</label>
+                <input id="aiModel" class="input mono" placeholder="如 qwen2.5-coder:32b / deepseek-chat" />
+              </div>
+              <div class="field">
+                <label for="aiMaxSteps">只读探测最大步数（1~12）</label>
+                <input id="aiMaxSteps" class="input mono" type="number" min="1" max="12" value="6" />
+              </div>
+              <div class="field full">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                  <label id="aiApiKeyLabel" for="aiApiKey" style="margin:0;">可选：API Key（AES-256 加密存储；本地 Ollama / 内网免鉴权网关可留空）</label>
+                  <button type="button" class="btn-xs subtle hidden" id="btnClearAiKey">清空已存 Key</button>
+                </div>
+                <input id="aiApiKey" class="input mono" type="password" autocomplete="new-password" placeholder="sk-...（内网无鉴权模型可留空）" />
+              </div>
+              <div class="field">
+                <label for="aiTimeoutSec">单次探测 / 诊断超时（秒，5~180）</label>
+                <input id="aiTimeoutSec" class="input mono" type="number" min="5" max="180" value="45" />
+              </div>
+            </div>
+
+            <div id="aiTestResultBar" class="probe-strip info hidden"></div>
+          </div>
+        </div>
+      </section>
     </main>
   </div>
 
@@ -981,6 +1035,10 @@
           <select id="sbVariant" class="select mono"></select>
         </div>
         <div class="field full">
+          <label for="sbProjectRoot">可选：自定义远端代码目录（留空则自动托管到工作区 modules/&lt;仓库&gt;；可作为 AI 探测起始目录）</label>
+          <input id="sbProjectRoot" class="input mono" placeholder="留空自动托管；若远端已有现成目录可填写如 /data/work/lpCanEngine" />
+        </div>
+        <div class="field full">
           <label id="sbBuildCmdLabel" for="sbBuildCmd">模块构建命令（留空则自动继承所选平台的默认模块构建命令）</label>
           <input id="sbBuildCmd" class="input mono" placeholder="如 ./build.sh $PLATFORM_ALIAS" />
         </div>
@@ -989,7 +1047,9 @@
           <input id="sbCompdbPath" class="input mono" placeholder="留空自动按平台智能查找（如 out/qnx/compile_commands.json）" />
         </div>
       </div>
+      <div id="sbAiDiscoverBox" class="probe-strip info hidden" style="margin-top:10px;"></div>
       <div class="modal-foot">
+        <button type="button" class="btn" id="btnAiDiscoverBinding" style="margin-right:auto;">AI 探测配置</button>
         <button type="button" class="btn" id="btnCancelScipBindingModal">取消</button>
         <button type="button" class="btn btn-primary" id="btnSubmitScipBinding">保存任务绑定</button>
       </div>
@@ -1018,7 +1078,11 @@
           <select id="fbVariant" class="select mono"></select>
         </div>
         <div class="field full">
-          <label for="fbSyncCmd">可选：全量更新代码命令（在工作区 full/&lt;构建组&gt; 中执行 1 次，如 repo sync -j8）</label>
+          <label for="fbWorkspaceRoot">可选：自定义远端全量源码目录（留空则自动托管到工作区 full/&lt;构建组&gt;；可作为 AI 探测起始目录）</label>
+          <input id="fbWorkspaceRoot" class="input mono" placeholder="留空自动托管；若远端已有全量代码可填写如 /data/p35_sdk" />
+        </div>
+        <div class="field full">
+          <label for="fbSyncCmd">可选：全量更新代码命令（在全量源码目录中执行 1 次，如 repo sync -j8）</label>
           <input id="fbSyncCmd" class="input mono" placeholder="留空跳过，例如 repo sync -j8" />
         </div>
         <div class="field full">
@@ -1036,7 +1100,9 @@
           <div id="fbModulesList" class="fb-modules-list"></div>
         </div>
       </div>
+      <div id="fbAiDiscoverBox" class="probe-strip info hidden" style="margin-top:10px;"></div>
       <div class="modal-foot">
+        <button type="button" class="btn" id="btnAiDiscoverFull" style="margin-right:auto;">AI 探测配置</button>
         <button type="button" class="btn" id="btnCancelFullBuildModal">取消</button>
         <button type="button" class="btn btn-primary" id="btnSubmitFullBuild">保存全量构建组</button>
       </div>
@@ -1078,7 +1144,9 @@
         <button type="button" class="btn-xs subtle" id="btnCloseDiagModal">关闭</button>
       </div>
       <div id="diagModalBody" class="diag-body"></div>
+      <div id="diagAiBox" class="probe-strip info hidden" style="margin-top:10px;"></div>
       <div class="modal-foot">
+        <button type="button" class="btn" id="btnDiagAiAnalyze" style="margin-right:auto;">AI 分析根因</button>
         <button type="button" class="btn" id="btnDiagOpenBinding">编辑构建任务</button>
         <button type="button" class="btn btn-primary" id="btnOkDiagModal">关闭</button>
       </div>
@@ -1279,6 +1347,7 @@
   <script src="/assets/js/credentials.js"></script>
   <script src="/assets/js/platforms.js"></script>
   <script src="/assets/js/email.js"></script>
+  <script src="/assets/js/ai.js"></script>
   <script src="/assets/js/main.js"></script>
 </body>
 </html>

@@ -337,10 +337,10 @@ function renderRemoteJobs() {
     const statusText = isErr ? '失败' : (isDone ? '已完成 · 100%' : ('执行中 · ' + (j.percent || 0) + '%'));
     const failCount = (j.failedFiles || []).length;
     const hdrCount = (j.missingHeaders || []).length;
-    const hasDiag = failCount > 0 || hdrCount > 0 || modResults.length > 0;
+    const hasDiag = isErr || failCount > 0 || hdrCount > 0 || modResults.length > 0;
     const diagLabel = modResults.length > 0
       ? ('模块明细 (' + okMods.length + '/' + modResults.length + ')')
-      : ('失败摘要 (' + (failCount || hdrCount) + ')');
+      : ((failCount || hdrCount) ? ('失败摘要 (' + (failCount || hdrCount) + ')') : '失败诊断');
     const graphTarget = isFull
       ? (okMods[0] ? { repoId: okMods[0].repoId, branch: okMods[0].branch } : null)
       : (isDone ? { repoId: j.repoId, branch: j.branch } : null);
@@ -569,17 +569,20 @@ function openScipBindingModal(bindingId = null) {
     : '<option value="">请先新增远端编译机</option>';
 
   document.getElementById('scipBindingModalTitle').textContent = binding ? '编辑模块编译任务' : '绑定模块编译任务';
+  document.getElementById('sbAiDiscoverBox')?.classList.add('hidden');
   if (binding) {
     repoSel.value = binding.repoId;
     nodeSel.value = binding.nodeId;
     syncScipBindingBranchOptions(binding.repoId, binding.branch);
     populatePlatformSelect('sbVariant', binding.variant);
+    document.getElementById('sbProjectRoot').value = binding.remoteProjectRoot || '';
     document.getElementById('sbCompdbPath').value = binding.remoteCompdbPath || '';
     document.getElementById('sbBuildCmd').value = binding.remoteBuildCommand || '';
   } else {
     const firstRepo = repos[0];
     syncScipBindingBranchOptions(firstRepo ? firstRepo.id : '', '');
     populatePlatformSelect('sbVariant', '');
+    document.getElementById('sbProjectRoot').value = '';
     document.getElementById('sbCompdbPath').value = '';
     document.getElementById('sbBuildCmd').value = '';
   }
@@ -608,6 +611,7 @@ async function submitScipBindingForm() {
     nodeId: document.getElementById('sbNodeId').value,
     branch: document.getElementById('sbBranch').value.trim(),
     variant: selectedVariant,
+    remoteProjectRoot: document.getElementById('sbProjectRoot').value.trim(),
     remoteCompdbPath: document.getElementById('sbCompdbPath').value.trim(),
     autoGitPull: true,
     remoteBuildCommand: document.getElementById('sbBuildCmd').value.trim()
@@ -768,17 +772,20 @@ function openFullBuildModal(groupId = null) {
     ? nodes.map(n => '<option value="' + esc(n.id) + '">' + esc(n.name + ' (' + n.host + ')') + '</option>').join('')
     : '<option value="">请先新增远端编译机</option>';
 
+  document.getElementById('fbAiDiscoverBox')?.classList.add('hidden');
   document.getElementById('fullBuildModalTitle').textContent = group ? ('编辑全量源码构建组 · ' + group.name) : '新建全量源码构建组';
   if (group) {
     document.getElementById('fbName').value = group.name;
     nodeSel.value = group.nodeId;
     populatePlatformSelect('fbVariant', group.variant);
+    document.getElementById('fbWorkspaceRoot').value = group.workspaceRoot || '';
     document.getElementById('fbSyncCmd').value = group.syncCommand || '';
     document.getElementById('fbBuildCmd').value = group.buildCommand;
     renderFullBuildModulesPicker(group.modules);
   } else {
     document.getElementById('fbName').value = '';
     populatePlatformSelect('fbVariant', '');
+    document.getElementById('fbWorkspaceRoot').value = '';
     document.getElementById('fbSyncCmd').value = '';
     document.getElementById('fbBuildCmd').value = '';
     renderFullBuildModulesPicker([]);
@@ -826,6 +833,7 @@ async function submitFullBuildForm() {
     name: document.getElementById('fbName').value.trim(),
     nodeId: document.getElementById('fbNodeId').value,
     variant: selectedVariant,
+    workspaceRoot: document.getElementById('fbWorkspaceRoot').value.trim(),
     syncCommand: document.getElementById('fbSyncCmd').value.trim() || undefined,
     buildCommand: document.getElementById('fbBuildCmd').value.trim(),
     modules
@@ -901,10 +909,12 @@ function openScipJobLogs(jobId) {
 function openScipDiagModal(jobId) {
   const job = remoteState.jobs.find(j => j.jobId === jobId);
   if (!job) return;
+  remoteState.diagJobId = jobId;
   remoteState.diagBindingId = job.bindingId || null;
   remoteState.diagGroupId = job.groupId || null;
+  document.getElementById('diagAiBox')?.classList.add('hidden');
   document.getElementById('diagModalTitle').textContent =
-    (job.moduleResults && job.moduleResults.length > 0 ? '模块执行明细与诊断 · ' : '失败文件摘要 · ') +
+    (job.moduleResults && job.moduleResults.length > 0 ? '模块执行明细与诊断 · ' : '失败诊断与头文件摘要 · ') +
     job.repoId + ' (' + job.variant + ')';
 
   const openBindBtn = document.getElementById('btnDiagOpenBinding');
@@ -979,8 +989,14 @@ function openScipDiagModal(jobId) {
     );
   }
 
+  if (job.error) {
+    parts.push(
+      '<div class="probe-strip err"><div><b>任务失败原因：</b>' + esc(job.error) + '</div></div>'
+    );
+  }
+
   if (parts.length === 0) {
-    parts.push('<div class="empty-inset">未检测到 Clang 文件级编译错误。</div>');
+    parts.push('<div class="empty-inset">未检测到 Clang 文件级编译错误，可点击左下角「AI 分析根因」结合完整日志排查。</div>');
   }
 
   document.getElementById('diagModalBody').innerHTML = parts.join('');
