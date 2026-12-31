@@ -484,8 +484,10 @@ document.getElementById('inspectorBody').addEventListener('click', (ev) => {
   const focBtn = ev.target.closest('[data-focus-symbol]');
   if (focBtn) {
     const sym = focBtn.dataset.focusSymbol;
-    graphState.mode = 'call';
-    document.querySelectorAll('.seg-btn[data-graph-mode]').forEach(b => b.classList.toggle('active', b.dataset.graphMode === 'call'));
+    if (graphState.mode === 'file') {
+      graphState.mode = 'call';
+      document.querySelectorAll('.seg-btn[data-graph-mode]').forEach(b => b.classList.toggle('active', b.dataset.graphMode === 'call'));
+    }
     graphState.focusSymbol = sym;
     document.getElementById('graphSymbolInput').value = sym;
     loadGraphData();

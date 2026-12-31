@@ -436,19 +436,22 @@ function renderInspector() {
     return;
   }
 
+  const isDepsMode = data.mode === 'deps' || data.source === 'cmake';
+  const fmtLoc = (item) => (isDepsMode || item.kind === 'file' || !item.line) ? esc(item.path) : (esc(item.path) + ':' + item.line);
+
   if (graphState.inspectorTab === 'hubs') {
     const hubs = data.topHubs || [];
     if (hubs.length === 0) {
-      body.innerHTML = '<div class="empty-cell">该分支暂无热点函数数据</div>';
+      body.innerHTML = '<div class="empty-cell">' + (isDepsMode ? '暂无目标依赖数据' : '该分支暂无热点函数数据') + '</div>';
       return;
     }
     body.innerHTML =
-      '<div class="rel-section-title">核心热点函数（按被调用 + 主动调用排序）</div>' +
+      '<div class="rel-section-title">' + (isDepsMode ? '核心构建目标（按依赖度排序）' : '核心热点函数（按被调用 + 主动调用排序）') + '</div>' +
       '<div class="rel-list">' + hubs.map(h =>
         '<button type="button" class="rel-item" data-focus-symbol="' + esc(h.qualifiedName) + '">' +
           '<div style="min-width:0;flex:1;">' +
             '<div class="rel-name">' + esc(h.name) + '</div>' +
-            '<div class="rel-meta" style="overflow:hidden;text-overflow:ellipsis;">' + esc(h.path) + ':' + h.line + '</div>' +
+            '<div class="rel-meta" style="overflow:hidden;text-overflow:ellipsis;">' + fmtLoc(h) + '</div>' +
           '</div>' +
           '<span class="rel-meta">入 ' + h.inDegree + ' / 出 ' + h.outDegree + '</span>' +
         '</button>'
@@ -461,12 +464,12 @@ function renderInspector() {
     const q = (graphState.symbolFilter || '').trim().toLowerCase();
     const filtered = allSyms.filter(s => !q || s.name.toLowerCase().includes(q) || s.qualifiedName.toLowerCase().includes(q) || s.path.toLowerCase().includes(q)).slice(0, 80);
     body.innerHTML =
-      '<input id="inspSymFilter" class="input mono" placeholder="筛选函数 / 类 / 文件..." value="' + esc(graphState.symbolFilter) + '" />' +
+      '<input id="inspSymFilter" class="input mono" placeholder="' + (isDepsMode ? '筛选构建目标 / 库名...' : '筛选函数 / 类 / 文件...') + '" value="' + esc(graphState.symbolFilter) + '" />' +
       '<div class="rel-list">' + (filtered.length > 0 ? filtered.map(s =>
         '<button type="button" class="rel-item" data-focus-symbol="' + esc(s.qualifiedName) + '">' +
           '<div style="min-width:0;flex:1;">' +
             '<div class="rel-name">' + esc(s.name) + '</div>' +
-            '<div class="rel-meta" style="overflow:hidden;text-overflow:ellipsis;">' + esc(s.path) + ':' + s.line + '</div>' +
+            '<div class="rel-meta" style="overflow:hidden;text-overflow:ellipsis;">' + fmtLoc(s) + '</div>' +
           '</div>' +
           '<span class="kind-badge kind-' + esc(s.kind) + '">' + esc(s.kind) + '</span>' +
         '</button>'
@@ -495,42 +498,54 @@ function renderInspector() {
   }
 
   const byId = new Map(graphState.nodes.map(n => [n.id, n]));
-  const callers = graphState.edges.filter(e => e.target === node.id).map(e => byId.get(e.source)).filter(Boolean);
-  const callees = graphState.edges.filter(e => e.source === node.id).map(e => byId.get(e.target)).filter(Boolean);
+  const callerItems = graphState.edges
+    .filter(e => e.target === node.id)
+    .map(e => ({ node: byId.get(e.source), linkType: e.linkType }))
+    .filter(x => Boolean(x.node));
+  const calleeItems = graphState.edges
+    .filter(e => e.source === node.id)
+    .map(e => ({ node: byId.get(e.target), linkType: e.linkType }))
+    .filter(x => Boolean(x.node));
+
+  const sourceChipHtml = data.source === 'cmake'
+    ? ('<span class="schedule-pill">CMake deps.dot' + (data.variant && data.variant !== 'default' ? (' · ' + esc(formatPlatformLabel(data.variant))) : '') + '</span>')
+    : (data.source === 'scip'
+        ? ('<span class="scip-chip-xs">SCIP L2' + (data.variant && data.variant !== 'default' ? (' · ' + esc(formatPlatformLabel(data.variant))) : '') + '</span>')
+        : '');
 
   body.innerHTML =
     '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
-      '<span class="kind-badge kind-' + esc(node.kind) + '">' + esc(node.kind) + '</span>' +
-      (data.source === 'scip' ? '<span class="scip-chip-xs">SCIP L2' + (data.variant && data.variant !== 'default' ? (' · ' + esc(data.variant)) : '') + '</span>' : '') +
+      '<span class="kind-badge kind-' + esc(node.kind) + '">' + esc(shortKindTag(node.kind)) + '</span>' +
+      sourceChipHtml +
       '<span class="mono" style="font-size:11px;color:var(--text-muted);">入度 ' + (node.inDegree || 0) + ' · 出度 ' + (node.outDegree || 0) + '</span>' +
     '</div>' +
     '<div class="node-card-title">' + esc(node.qualifiedName) + '</div>' +
-    '<div class="mono" style="font-size:11px;color:var(--text-muted);word-break:break-all;">' + esc(node.path) + (node.kind === 'file' ? '' : (':' + node.line)) + '</div>' +
+    '<div class="mono" style="font-size:11px;color:var(--text-muted);word-break:break-all;">' + fmtLoc(node) + '</div>' +
     (node.signature ? '<div class="node-sig">' + esc(node.signature) + '</div>' : '') +
     (node.symbolId ? '<div class="mono" style="font-size:10px;color:var(--text-muted);word-break:break-all;background:var(--surface-low);padding:5px 7px;border-radius:4px;border:1px solid var(--border);">SCIP: ' + esc(node.symbolId) + '</div>' : '') +
-    (!node.isExternal && node.kind !== 'file' ? (
+    ((isDepsMode || (!node.isExternal && node.kind !== 'file')) ? (
       '<div style="display:flex;gap:6px;">' +
         '<button type="button" class="btn-xs accent" style="flex:1;" data-focus-symbol="' + esc(node.qualifiedName) + '">以此节点为中心展开</button>' +
         (graphState.focusSymbol ? '<button type="button" class="btn-xs subtle" id="btnInspReset">返回全览</button>' : '') +
       '</div>'
     ) : '') +
     '<div>' +
-      '<div class="rel-section-title">调用方 Callers (' + callers.length + ')</div>' +
-      '<div class="rel-list">' + (callers.length ? callers.map(c =>
+      '<div class="rel-section-title">' + (isDepsMode ? '被以下目标依赖 Dependents (' : '调用方 Callers (') + callerItems.length + ')</div>' +
+      '<div class="rel-list">' + (callerItems.length ? callerItems.map(({ node: c, linkType }) =>
         '<button type="button" class="rel-item" data-select-node="' + esc(c.id) + '">' +
           '<span class="rel-name">' + esc(c.label) + '</span>' +
-          '<span class="rel-meta">← 调用</span>' +
+          '<span class="rel-meta">' + (isDepsMode && linkType ? esc(linkType.toUpperCase()) : '← 调用') + '</span>' +
         '</button>'
-      ).join('') : '<div style="font-size:12px;color:var(--text-muted);">当前视图中无上游调用方</div>') + '</div>' +
+      ).join('') : '<div style="font-size:12px;color:var(--text-muted);">' + (isDepsMode ? '当前视图中无上游依赖目标' : '当前视图中无上游调用方') + '</div>') + '</div>' +
     '</div>' +
     '<div>' +
-      '<div class="rel-section-title">被调方 Callees (' + callees.length + ')</div>' +
-      '<div class="rel-list">' + (callees.length ? callees.map(c =>
+      '<div class="rel-section-title">' + (isDepsMode ? '链接以下库 Dependencies (' : '被调方 Callees (') + calleeItems.length + ')</div>' +
+      '<div class="rel-list">' + (calleeItems.length ? calleeItems.map(({ node: c, linkType }) =>
         '<button type="button" class="rel-item" data-select-node="' + esc(c.id) + '">' +
           '<span class="rel-name">' + esc(c.label) + '</span>' +
-          '<span class="rel-meta">' + (c.isExternal ? '外部' : '→ 跳转') + '</span>' +
+          '<span class="rel-meta">' + (isDepsMode && linkType ? esc(linkType.toUpperCase()) : (c.isExternal ? '外部' : '→ 跳转')) + '</span>' +
         '</button>'
-      ).join('') : '<div style="font-size:12px;color:var(--text-muted);">当前视图中无下游调用</div>') + '</div>' +
+      ).join('') : '<div style="font-size:12px;color:var(--text-muted);">' + (isDepsMode ? '当前视图中无下游链接库' : '当前视图中无下游调用') + '</div>') + '</div>' +
     '</div>' +
     (node.dependencies && node.dependencies.length ? (
       '<div>' +

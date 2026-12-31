@@ -197,7 +197,9 @@ describe("CMake deps.dot parser, BuildDepsStore, remote auto-collection, graph A
           async uploadBuffer() {},
           async downloadBuffer(remotePath) {
             if (remotePath.endsWith(".json")) return sampleCompdb;
-            if (remotePath.endsWith(".deps.dot")) return Buffer.from(SAMPLE_QNX_DOT, "utf8");
+            if (remotePath.endsWith("/deps.dot") || remotePath.endsWith(".deps.dot")) {
+              return Buffer.from(SAMPLE_QNX_DOT, "utf8");
+            }
             return sampleScip;
           },
           close() {},
@@ -310,6 +312,25 @@ describe("CMake deps.dot parser, BuildDepsStore, remote auto-collection, graph A
     expect(parsed.edges.find((e) => e.sourceId === "node1" && e.targetId === "node2")?.linkType).toBe("private");
     expect(parsed.edges.find((e) => e.sourceId === "node1" && e.targetId === "node3")?.linkType).toBe("interface");
 
+    // Multi-line bracketed DOT declarations are parsed cleanly
+    const multilineParsed = parseCmakeDot(`
+      digraph "multi" {
+        "n1" [
+          label = "app_bin",
+          shape = house
+        ];
+        "n2" [
+          label = "core_lib",
+          shape = diamond
+        ];
+        "n1" -> "n2" [
+          style = dashed
+        ];
+      }
+    `);
+    expect(multilineParsed.targets).toHaveLength(2);
+    expect(multilineParsed.edges).toEqual([{ sourceId: "n1", targetId: "n2", linkType: "interface" }]);
+
     // Candidate ranking ignores per-target split files and test/third_party noise
     expect(
       pickBestDepsDotCandidate(
@@ -345,6 +366,7 @@ describe("CMake deps.dot parser, BuildDepsStore, remote auto-collection, graph A
     expect(runRes.status).toBe(200);
     expect(((await runRes.json()) as any).ok).toBe(true);
     expect(executedCommands.some((c) => c.includes("cmake --graphviz="))).toBe(true);
+    expect(executedCommands.some((c) => c.startsWith("rm -rf ") && c.includes("-dot"))).toBe(true);
     expect(buildDepsStore.hasDeps("FWK/lpCanEngine", "develop_p35")).toBe(true);
 
     // 3. Upload second variant (`android`) via POST /admin/build-deps/upload (Guest blocked -> 401; Admin -> 200)

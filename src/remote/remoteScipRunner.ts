@@ -685,7 +685,7 @@ export class RemoteScipRunner extends EventEmitter {
         });
       }
 
-      let generatedTmpPrefix = "";
+      let generatedTmpDir = "";
       let sourcePath = dotPath || "";
 
       if (!dotPath) {
@@ -695,21 +695,21 @@ export class RemoteScipRunner extends EventEmitter {
           { timeoutMs: 15_000 }
         );
         if (checkCmake.stdout.includes("CMAKE_OK")) {
-          generatedTmpPrefix = `${opts.workDir}/tmp/${opts.tag}.deps.dot`;
+          generatedTmpDir = `${opts.workDir}/tmp/${opts.tag}-dot`;
+          const generatedDotFile = `${generatedTmpDir}/deps.dot`;
           const genRes = await session.exec(
-            `cmake --graphviz=${shellQuote(generatedTmpPrefix)} ${shellQuote(opts.buildDir)} >/dev/null 2>&1 && if [ -s ${shellQuote(generatedTmpPrefix)} ]; then echo DOT_OK; fi`,
+            `mkdir -p ${shellQuote(generatedTmpDir)} && cmake --graphviz=${shellQuote(generatedDotFile)} ${shellQuote(opts.buildDir)} >/dev/null 2>&1 && if [ -s ${shellQuote(generatedDotFile)} ]; then echo DOT_OK; fi`,
             undefined,
             { timeoutMs: 90_000 }
           );
           if (genRes.stdout.includes("DOT_OK")) {
-            dotPath = generatedTmpPrefix;
+            dotPath = generatedDotFile;
             sourcePath = `${opts.buildDir}/CMakeCache.txt (auto --graphviz)`;
           } else {
             await session
-              .exec(`rm -f ${shellQuote(generatedTmpPrefix)} ${shellQuote(`${generatedTmpPrefix}.*`)}`, undefined, {
-                timeoutMs: 15_000,
-              })
+              .exec(`rm -rf ${shellQuote(generatedTmpDir)}`, undefined, { timeoutMs: 15_000 })
               .catch(() => {});
+            generatedTmpDir = "";
           }
         }
       }
@@ -719,13 +719,15 @@ export class RemoteScipRunner extends EventEmitter {
         return;
       }
 
-      const dotBuf = await session.downloadBuffer(dotPath);
-      if (generatedTmpPrefix) {
-        await session
-          .exec(`rm -f ${shellQuote(generatedTmpPrefix)} ${shellQuote(`${generatedTmpPrefix}.*`)}`, undefined, {
-            timeoutMs: 15_000,
-          })
-          .catch(() => {});
+      let dotBuf: Buffer;
+      try {
+        dotBuf = await session.downloadBuffer(dotPath);
+      } finally {
+        if (generatedTmpDir) {
+          await session
+            .exec(`rm -rf ${shellQuote(generatedTmpDir)}`, undefined, { timeoutMs: 15_000 })
+            .catch(() => {});
+        }
       }
       const dotText = dotBuf.toString("utf8");
       if (!dotText.trim()) {

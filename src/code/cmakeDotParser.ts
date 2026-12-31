@@ -60,10 +60,17 @@ function stripLegendSubgraph(raw: string): string {
     const braceStart = out.indexOf("{", idx);
     if (braceStart < 0) break;
     let depth = 0;
+    let inQuotes = false;
     let endIdx = braceStart;
     for (let i = braceStart; i < out.length; i++) {
-      if (out[i] === "{") depth += 1;
-      else if (out[i] === "}") {
+      const ch = out[i];
+      if (ch === '"' && out[i - 1] !== "\\") {
+        inQuotes = !inQuotes;
+        continue;
+      }
+      if (inQuotes) continue;
+      if (ch === "{") depth += 1;
+      else if (ch === "}") {
         depth -= 1;
         if (depth === 0) {
           endIdx = i + 1;
@@ -136,19 +143,39 @@ export function parseCmakeDot(dotContent: string): ParsedCmakeDotGraph {
   const edgeRe = /^\s*("(?:\\.|[^"\\])*"|[A-Za-z0-9_.:/-]+)\s*->\s*("(?:\\.|[^"\\])*"|[A-Za-z0-9_.:/-]+)\s*(?:\[([\s\S]*?)\])?\s*;?\s*$/;
   const nodeRe = /^\s*("(?:\\.|[^"\\])*"|[A-Za-z0-9_.:/-]+)\s*\[([\s\S]*?)\]\s*;?\s*$/;
 
+  // Join multi-line bracketed `[...]` statements while respecting quoted strings
+  const logicalLines: string[] = [];
+  let acc = "";
+  let bracketDepth = 0;
+  let inStr = false;
   for (const rawLine of cleaned.split(/\r?\n/)) {
-    // Strip trailing // comments outside quotes
-    let line = rawLine.trim();
-    if (!line || line.startsWith("//") || line.startsWith("#")) continue;
-    const commentIdx = line.indexOf("//");
-    if (commentIdx >= 0) {
-      // Only strip // when not inside double quotes
-      const before = line.slice(0, commentIdx);
-      const quoteCount = (before.match(/"/g) || []).length;
-      if (quoteCount % 2 === 0) {
-        line = before.trim();
+    let part = rawLine.trim();
+    if (!part && bracketDepth === 0) continue;
+    if (bracketDepth === 0 && (part.startsWith("//") || part.startsWith("#"))) continue;
+    if (!inStr) {
+      const commentIdx = part.indexOf("//");
+      if (commentIdx >= 0) {
+        const before = part.slice(0, commentIdx);
+        const quoteCount = (before.match(/(?<!\\)"/g) || []).length;
+        if (quoteCount % 2 === 0) part = before.trim();
       }
     }
+    if (!part) continue;
+    acc = acc ? `${acc} ${part}` : part;
+    for (let i = 0; i < part.length; i++) {
+      const ch = part[i];
+      if (ch === '"' && part[i - 1] !== "\\") inStr = !inStr;
+      else if (!inStr && ch === "[") bracketDepth += 1;
+      else if (!inStr && ch === "]" && bracketDepth > 0) bracketDepth -= 1;
+    }
+    if (bracketDepth === 0 && !inStr) {
+      logicalLines.push(acc);
+      acc = "";
+    }
+  }
+  if (acc) logicalLines.push(acc);
+
+  for (const line of logicalLines) {
     if (!line) continue;
     if (/^(?:strict\s+)?(?:di)?graph\b/i.test(line)) continue;
     if (/^(?:subgraph|node|edge|graph)\s*[\[{]/i.test(line)) continue;
