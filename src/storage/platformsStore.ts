@@ -6,6 +6,10 @@ export interface PlatformItem {
   id: string;
   name: string;
   alias: string;
+  /** Optional default build command for single-module builds on this platform */
+  moduleBuildCommand?: string;
+  /** Optional default build command for full-source builds on this platform */
+  fullBuildCommand?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -14,6 +18,8 @@ export interface UpsertPlatformInput {
   id?: string;
   name: string;
   alias: string;
+  moduleBuildCommand?: string;
+  fullBuildCommand?: string;
 }
 
 interface PersistedPlatformsFile {
@@ -111,6 +117,8 @@ export class PlatformsStore {
       id,
       name,
       alias,
+      moduleBuildCommand: input.moduleBuildCommand?.trim() || undefined,
+      fullBuildCommand: input.fullBuildCommand?.trim() || undefined,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
     };

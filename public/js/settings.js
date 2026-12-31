@@ -454,23 +454,31 @@ function renderPlatformsTable(platforms) {
   if (!tbody) return;
   if (!platforms || platforms.length === 0) {
     tbody.innerHTML =
-      '<tr><td colspan="3" class="empty-cell">' +
-        '暂无平台配置：点击右上角「新增平台」添加后即可在构建任务中选择，构建命令中可直接通过 <code>$PLATFORM_ALIAS</code> / <code>$PLATFORM_NAME</code> 传入参数。' +
+      '<tr><td colspan="4" class="empty-cell">' +
+        '暂无平台配置：点击右上角「新增平台」添加，可配置该平台的默认模块构建命令与全量构建命令，任务绑定时按模式自动继承。' +
       '</td></tr>';
     return;
   }
-  tbody.innerHTML = platforms.map(p =>
-    '<tr>' +
+  tbody.innerHTML = platforms.map(p => {
+    const cmds = [];
+    if (p.moduleBuildCommand) {
+      cmds.push('<div class="mono" style="font-size:11.5px;word-break:break-all;"><span class="meta-chip">模块</span> ' + esc(p.moduleBuildCommand) + '</div>');
+    }
+    if (p.fullBuildCommand) {
+      cmds.push('<div class="mono" style="font-size:11.5px;word-break:break-all;margin-top:3px;"><span class="schedule-pill">全量</span> ' + esc(p.fullBuildCommand) + '</div>');
+    }
+    return '<tr>' +
       '<td style="font-weight:600;">' + esc(p.name) + '</td>' +
       '<td><span class="scip-chip">' + esc(p.alias) + '</span></td>' +
+      '<td style="max-width:420px;">' + (cmds.length ? cmds.join('') : '<span style="font-size:12px;color:var(--text-muted);">未设默认命令（任务中单独填）</span>') + '</td>' +
       '<td class="actions-cell">' +
         '<div class="actions-group">' +
           '<button type="button" class="btn-xs subtle" data-platform-action="edit" data-id="' + esc(p.id) + '">编辑</button>' +
           '<button type="button" class="btn-xs danger" data-platform-action="del" data-id="' + esc(p.id) + '">删除</button>' +
         '</div>' +
       '</td>' +
-    '</tr>'
-  ).join('');
+    '</tr>';
+  }).join('');
 }
 
 function openPlatformModal(platformId = null) {
@@ -483,6 +491,8 @@ function openPlatformModal(platformId = null) {
   document.getElementById('platformModalTitle').textContent = rec ? ('编辑平台 · ' + rec.name) : '新增平台';
   document.getElementById('pfName').value = rec ? rec.name : '';
   document.getElementById('pfAlias').value = rec ? rec.alias : '';
+  document.getElementById('pfModuleBuildCmd').value = rec ? (rec.moduleBuildCommand || '') : '';
+  document.getElementById('pfFullBuildCmd').value = rec ? (rec.fullBuildCommand || '') : '';
   document.getElementById('platformModal').classList.add('open');
 }
 
@@ -497,7 +507,9 @@ async function submitPlatformForm() {
   const payload = {
     id: settingsState.editingPlatformId || undefined,
     name: document.getElementById('pfName').value.trim(),
-    alias: document.getElementById('pfAlias').value.trim()
+    alias: document.getElementById('pfAlias').value.trim(),
+    moduleBuildCommand: document.getElementById('pfModuleBuildCmd').value.trim(),
+    fullBuildCommand: document.getElementById('pfFullBuildCmd').value.trim()
   };
   try {
     await api('/admin/api/platforms', { method: 'POST', body: JSON.stringify(payload) });

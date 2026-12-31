@@ -103,7 +103,7 @@ const FullBuildGroupUpsertSchema = z.object({
   variant: z.string().trim().min(1, "请填写平台变体（如 qnx / android / tbox）").max(40),
   workspaceRoot: z.string().trim().max(500).optional().default(""),
   syncCommand: z.string().max(1000).optional(),
-  buildCommand: z.string().trim().min(1, "请填写全量构建命令").max(2000),
+  buildCommand: z.string().trim().max(2000).optional().default(""),
   sharedCompdbPath: z.string().max(500).optional(),
   targetTriple: z.string().max(120).optional(),
   sysroot: z.string().max(500).optional(),
@@ -142,7 +142,7 @@ const ScipBindingUpsertSchema = z.object({
     )
     .optional(),
   autoGitPull: z.boolean().optional(),
-  remoteBuildCommand: z.string().trim().min(1, "请填写模块构建命令").max(1000),
+  remoteBuildCommand: z.string().trim().max(1000).optional().default(""),
 });
 
 const PlatformUpsertSchema = z.object({
@@ -154,6 +154,8 @@ const PlatformUpsertSchema = z.object({
     .min(1, "请填写平台别名（alias）")
     .max(60)
     .regex(/^[A-Za-z0-9._-]+$/, "平台别名仅允许字母、数字、点、下划线和短横线"),
+  moduleBuildCommand: z.string().trim().max(2000).optional(),
+  fullBuildCommand: z.string().trim().max(2000).optional(),
 });
 
 const GitCredentialUpsertSchema = z.object({
@@ -1151,6 +1153,13 @@ export function createApp(deps: AppDependencies): Express {
       res.status(400).json({ error: `仓库不存在: ${parsed.data.repoId}` });
       return;
     }
+    const platModCmd = deps.platformsStore?.getByAlias(parsed.data.variant)?.moduleBuildCommand;
+    if (!parsed.data.remoteBuildCommand && !platModCmd) {
+      res.status(400).json({
+        error: "请填写模块构建命令，或在「平台管理」中为该平台配置默认模块构建命令",
+      });
+      return;
+    }
     try {
       const binding = deps.remoteNodesStore.upsertBinding(parsed.data);
       res.json({ ok: true, binding });
@@ -1228,6 +1237,13 @@ export function createApp(deps: AppDependencies): Express {
         res.status(400).json({ error: `仓库不存在: ${m.repoId}` });
         return;
       }
+    }
+    const platFullCmd = deps.platformsStore?.getByAlias(parsed.data.variant)?.fullBuildCommand;
+    if (!parsed.data.buildCommand && !platFullCmd) {
+      res.status(400).json({
+        error: "请填写全量构建命令，或在「平台管理」中为该平台配置默认全量构建命令",
+      });
+      return;
     }
     try {
       const group = deps.remoteNodesStore.upsertFullBuild(parsed.data);

@@ -203,6 +203,8 @@ document.getElementById('btnDiagOpenBinding').addEventListener('click', () => {
 document.getElementById('sbRepoId').addEventListener('change', (ev) => {
   syncScipBindingBranchOptions(ev.target.value, '');
 });
+document.getElementById('sbVariant').addEventListener('change', syncBindingBuildCmdHint);
+document.getElementById('fbVariant').addEventListener('change', syncFullBuildCmdHint);
 
 document.getElementById('view-remote').addEventListener('click', (ev) => {
   const btn = ev.target.closest('button[data-remote-action]');

@@ -1445,15 +1445,19 @@ export class RemoteScipRunner extends EventEmitter {
         );
       }
 
-      // 1d. Stage 2: Execute remote module build command to generate compile_commands.json (skipped when skipBuild=true)
-      if (!overrides.skipBuild && binding.remoteBuildCommand && binding.remoteBuildCommand.trim()) {
+      // 1d. Stage 2: Execute remote module build command (custom or inherited from platform default)
+      const effectiveModuleBuildCmd =
+        binding.remoteBuildCommand?.trim() ||
+        this.platformsStore?.getByAlias(binding.variant)?.moduleBuildCommand?.trim() ||
+        "";
+      if (!overrides.skipBuild && effectiveModuleBuildCmd) {
         job.state = "building";
         job.percent = 24;
         job.currentStep = "正在远端执行模块构建命令（生成 compile_commands.json）...";
-        logLine(`${job.currentStep} -> ${binding.remoteBuildCommand}`);
+        logLine(`${job.currentStep} -> ${effectiveModuleBuildCmd}`);
         const buildCmd = buildShellCmdInDir(
           projectRoot,
-          binding.remoteBuildCommand,
+          effectiveModuleBuildCmd,
           node.envSetupCmd,
           matchedGitCred ?? this.resolveBestGitCredForBuild(binding.repoId),
           this.resolvePlatformEnv(binding.variant)
@@ -1467,7 +1471,9 @@ export class RemoteScipRunner extends EventEmitter {
           );
         }
         logLine("远端模块构建完成");
-      } else if (overrides.skipBuild) {
+      } else if (!overrides.skipBuild) {
+        throw new Error("未配置模块构建命令，请在任务或「平台管理」中为该平台设置默认模块构建命令");
+      } else {
         logLine("已勾选跳过构建：直接复用远端现有 compile_commands.json 重跑 SCIP");
       }
 
@@ -1761,14 +1767,18 @@ export class RemoteScipRunner extends EventEmitter {
           logLine("全量代码同步完成");
         }
 
-        if (group.buildCommand && group.buildCommand.trim()) {
+        const effectiveFullBuildCmd =
+          group.buildCommand?.trim() ||
+          this.platformsStore?.getByAlias(group.variant)?.fullBuildCommand?.trim() ||
+          "";
+        if (effectiveFullBuildCmd) {
           job.state = "building";
           job.percent = 28;
           job.currentStep = `正在执行全量源码构建（1 次构建服务 ${targetModules.length} 个模块）...`;
-          logLine(`${job.currentStep} -> ${group.buildCommand}`);
+          logLine(`${job.currentStep} -> ${effectiveFullBuildCmd}`);
           const buildCmd = buildShellCmdInDir(
             fullRoot,
-            group.buildCommand,
+            effectiveFullBuildCmd,
             node.envSetupCmd,
             fullGitCred,
             fullPlatform
@@ -1780,6 +1790,8 @@ export class RemoteScipRunner extends EventEmitter {
             );
           }
           logLine("全量源码构建完成，开始逐模块生成 SCIP L2 索引");
+        } else {
+          throw new Error("未配置全量构建命令，请在构建组或「平台管理」中为该平台设置默认全量构建命令");
         }
       } else {
         logLine("已跳过全量构建：直接复用各子模块现有 compile_commands.json 跑 SCIP");

@@ -848,12 +848,19 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
     const addPlatRes = await fetch(`${baseUrl}/admin/api/platforms`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Cookie: cookiePair },
-      body: JSON.stringify({ name: "8797 QNX", alias: "xdc_8797" }),
+      body: JSON.stringify({
+        name: "8797 QNX",
+        alias: "xdc_8797",
+        moduleBuildCommand: "./build_mod.sh $PLATFORM_ALIAS",
+        fullBuildCommand: "./build_full.sh $PLATFORM_ALIAS",
+      }),
     });
     expect(addPlatRes.status).toBe(200);
     const plat = ((await addPlatRes.json()) as any).platform;
     expect(plat.name).toBe("8797 QNX");
     expect(plat.alias).toBe("xdc_8797");
+    expect(plat.moduleBuildCommand).toBe("./build_mod.sh $PLATFORM_ALIAS");
+    expect(plat.fullBuildCommand).toBe("./build_full.sh $PLATFORM_ALIAS");
 
     // Duplicate alias rejected
     const dupPlatRes = await fetch(`${baseUrl}/admin/api/platforms`, {
@@ -863,7 +870,7 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
     });
     expect(dupPlatRes.status).toBe(400);
 
-    // Remote module build exports PLATFORM_ALIAS and PLATFORM_NAME for build commands
+    // Remote module build WITHOUT explicit remoteBuildCommand automatically inherits platform's moduleBuildCommand!
     const platBindRes = await fetch(`${baseUrl}/admin/api/scip-bindings`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Cookie: cookiePair },
@@ -872,7 +879,6 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
         nodeId: createdNode.id,
         branch: "develop_p35",
         variant: plat.alias,
-        remoteBuildCommand: "./build.sh $PLATFORM_ALIAS",
       }),
     });
     expect(platBindRes.status).toBe(200);
@@ -890,7 +896,36 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
         (c) =>
           c.includes("PLATFORM_ALIAS='xdc_8797'") &&
           c.includes("PLATFORM_NAME='8797 QNX'") &&
-          c.includes("./build.sh $PLATFORM_ALIAS")
+          c.includes("./build_mod.sh $PLATFORM_ALIAS")
+      )
+    ).toBe(true);
+
+    // Remote full-source build WITHOUT explicit buildCommand automatically inherits platform's fullBuildCommand!
+    const platFullRes = await fetch(`${baseUrl}/admin/api/full-builds`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookiePair },
+      body: JSON.stringify({
+        name: "8797-auto-full",
+        nodeId: createdNode.id,
+        variant: plat.alias,
+        modules: [{ repoId: "FWK/lpCanEngine", branch: "develop_p35" }],
+      }),
+    });
+    expect(platFullRes.status).toBe(200);
+    const platFullGroup = ((await platFullRes.json()) as any).group;
+    const cmdBeforeFullPlat = executedCommands.length;
+    const platFullRunRes = await fetch(`${baseUrl}/admin/api/full-builds/run?wait=true`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookiePair },
+      body: JSON.stringify({ groupId: platFullGroup.id }),
+    });
+    expect(platFullRunRes.status).toBe(200);
+    const platFullCmds = executedCommands.slice(cmdBeforeFullPlat);
+    expect(
+      platFullCmds.some(
+        (c) =>
+          c.includes("PLATFORM_ALIAS='xdc_8797'") &&
+          c.includes("./build_full.sh $PLATFORM_ALIAS")
       )
     ).toBe(true);
 

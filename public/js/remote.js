@@ -228,7 +228,9 @@ function renderFullBuildsList() {
       '</td>' +
       '<td style="max-width:340px;">' +
         '<div class="mono" style="font-size:11.5px;color:var(--text);word-break:break-all;">工作区: ' + esc(g.workspaceRoot || ((node?.workDir || '~/code-mcp-workspace').replace(/\/+$/, '') + '/full/' + g.id)) + '</div>' +
-        '<div class="mono" style="font-size:11px;color:var(--text-muted);word-break:break-all;">Cmd: ' + esc(g.buildCommand) + '</div>' +
+        '<div class="mono" style="font-size:11px;color:var(--text-muted);word-break:break-all;">Cmd: ' +
+          esc(g.buildCommand || ((findPlatformByAlias(g.variant)?.fullBuildCommand) ? ('[平台默认] ' + findPlatformByAlias(g.variant).fullBuildCommand) : '-')) +
+        '</div>' +
       '</td>' +
       '<td class="actions-cell">' +
         '<div class="actions-group">' +
@@ -287,7 +289,9 @@ function renderRemoteBindingsList() {
       '</td>' +
       '<td style="max-width:340px;">' +
         '<div class="mono" style="font-size:11.5px;color:var(--text);word-break:break-all;">工作区: ' + esc(b.remoteProjectRoot || ((node?.workDir || '~/code-mcp-workspace').replace(/\/+$/, '') + '/modules/' + b.repoId)) + '</div>' +
-        '<div class="mono" style="font-size:11px;color:var(--text-muted);word-break:break-all;">Cmd: ' + esc(b.remoteBuildCommand || '-') + '</div>' +
+        '<div class="mono" style="font-size:11px;color:var(--text-muted);word-break:break-all;">Cmd: ' +
+          esc(b.remoteBuildCommand || ((findPlatformByAlias(b.variant)?.moduleBuildCommand) ? ('[平台默认] ' + findPlatformByAlias(b.variant).moduleBuildCommand) : '-')) +
+        '</div>' +
         (b.remoteCompdbPath ? ('<div class="mono" style="font-size:11px;color:var(--text-muted);word-break:break-all;">CompDB: ' + esc(b.remoteCompdbPath) + '</div>') : '') +
       '</td>' +
       '<td class="actions-cell">' +
@@ -479,6 +483,42 @@ function syncScipBindingBranchOptions(repoId, preferredBranch) {
   }
 }
 
+function findPlatformByAlias(alias) {
+  const clean = String(alias || '').trim().toLowerCase();
+  if (!clean) return null;
+  return (state.platforms || []).find(p => (p.alias || '').toLowerCase() === clean) || null;
+}
+
+function syncBindingBuildCmdHint() {
+  const variant = document.getElementById('sbVariant')?.value || '';
+  const plat = findPlatformByAlias(variant);
+  const label = document.getElementById('sbBuildCmdLabel');
+  const input = document.getElementById('sbBuildCmd');
+  if (!label || !input) return;
+  if (plat && plat.moduleBuildCommand) {
+    label.textContent = '可选：自定义模块构建命令（留空自动继承该平台默认模块命令）';
+    input.placeholder = '留空默认执行：' + plat.moduleBuildCommand;
+  } else {
+    label.textContent = '模块构建命令 *（当前平台未配默认模块命令，请填写；可用 $PLATFORM_ALIAS）';
+    input.placeholder = '如 ./build.sh $PLATFORM_ALIAS';
+  }
+}
+
+function syncFullBuildCmdHint() {
+  const variant = document.getElementById('fbVariant')?.value || '';
+  const plat = findPlatformByAlias(variant);
+  const label = document.getElementById('fbBuildCmdLabel');
+  const input = document.getElementById('fbBuildCmd');
+  if (!label || !input) return;
+  if (plat && plat.fullBuildCommand) {
+    label.textContent = '可选：自定义全量构建命令（留空自动继承该平台默认全量命令）';
+    input.placeholder = '留空默认执行：' + plat.fullBuildCommand;
+  } else {
+    label.textContent = '全量源码构建命令 *（当前平台未配默认全量命令，请填写；可用 $PLATFORM_ALIAS）';
+    input.placeholder = '如 ./build_all.sh $PLATFORM_ALIAS';
+  }
+}
+
 function populatePlatformSelect(selectId, selectedAlias) {
   const sel = document.getElementById(selectId);
   if (!sel) return;
@@ -543,6 +583,7 @@ function openScipBindingModal(bindingId = null) {
     document.getElementById('sbBuildCmd').value = '';
   }
 
+  syncBindingBuildCmdHint();
   document.getElementById('scipBindingModal').classList.add('open');
 }
 
@@ -701,6 +742,7 @@ function openFullBuildModal(groupId = null) {
     document.getElementById('fbBuildCmd').value = '';
     renderFullBuildModulesPicker([]);
   }
+  syncFullBuildCmdHint();
   document.getElementById('fullBuildModal').classList.add('open');
 }
 

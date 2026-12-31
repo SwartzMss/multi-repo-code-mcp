@@ -791,12 +791,13 @@
               <thead>
                 <tr>
                   <th scope="col">平台名称</th>
-                  <th scope="col">别名（alias / 传参标识）</th>
+                  <th scope="col">别名（alias）</th>
+                  <th scope="col">默认构建命令（模块 / 全量）</th>
                   <th scope="col" style="text-align:right;">操作</th>
                 </tr>
               </thead>
               <tbody id="platformsTbody">
-                <tr><td colspan="3" class="empty-cell">加载中...</td></tr>
+                <tr><td colspan="4" class="empty-cell">加载中...</td></tr>
               </tbody>
             </table>
           </div>
@@ -891,8 +892,8 @@
           <select id="sbVariant" class="select mono"></select>
         </div>
         <div class="field full">
-          <label for="sbBuildCmd">模块构建命令 *（可用 $PLATFORM_ALIAS / $PLATFORM_NAME 传参，自动托管于工作区 modules/&lt;仓库&gt;）</label>
-          <input id="sbBuildCmd" class="input mono" placeholder="如 ./build.sh $PLATFORM_ALIAS 或 cmake -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON && cmake --build build" />
+          <label id="sbBuildCmdLabel" for="sbBuildCmd">模块构建命令（留空则自动继承所选平台的默认模块构建命令）</label>
+          <input id="sbBuildCmd" class="input mono" placeholder="如 ./build.sh $PLATFORM_ALIAS" />
         </div>
         <div class="field full">
           <label for="sbCompdbPath">可选：指定 compile_commands.json 路径（留空自动查找，支持相对模块目录或绝对路径）</label>
@@ -932,7 +933,7 @@
           <input id="fbSyncCmd" class="input mono" placeholder="留空跳过，例如 repo sync -j8" />
         </div>
         <div class="field full">
-          <label for="fbBuildCmd">全量源码构建命令 *（可用 $PLATFORM_ALIAS / $PLATFORM_NAME 传参，构建后自动发现各模块 compile_commands.json）</label>
+          <label id="fbBuildCmdLabel" for="fbBuildCmd">全量源码构建命令（留空则自动继承所选平台的默认全量构建命令）</label>
           <input id="fbBuildCmd" class="input mono" placeholder="例如 ./build_all.sh $PLATFORM_ALIAS" />
         </div>
         <div class="field full">
@@ -997,20 +998,28 @@
 
   <!-- Platform / Chip Config Modal -->
   <div class="modal-backdrop" id="platformModal">
-    <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="platformModalTitle">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="platformModalTitle">
       <div class="modal-head">
         <h2 id="platformModalTitle" class="modal-title">新增平台</h2>
         <button type="button" class="btn-xs subtle" id="btnClosePlatformModal">关闭</button>
       </div>
       <div id="platformFormError" class="form-error hidden"></div>
-      <div class="form-grid" style="grid-template-columns:1fr;">
+      <div class="form-grid">
         <div class="field">
           <label for="pfName">平台名称 *</label>
           <input id="pfName" class="input" placeholder="如 8797 QNX / 8295 座舱" />
         </div>
         <div class="field">
-          <label for="pfAlias">别名（alias，构建命令中可用 $PLATFORM_ALIAS 引用）*</label>
-          <input id="pfAlias" class="input mono" placeholder="如 8797_qnx（仅允许字母、数字、._-）" />
+          <label for="pfAlias">别名（alias，构建命令中用 $PLATFORM_ALIAS）*</label>
+          <input id="pfAlias" class="input mono" placeholder="如 8797_qnx" />
+        </div>
+        <div class="field full">
+          <label for="pfModuleBuildCmd">可选：默认模块构建命令（绑定模块编译任务时留空自动继承）</label>
+          <input id="pfModuleBuildCmd" class="input mono" placeholder="如 ./build_module.sh $PLATFORM_ALIAS（留空则在任务中单独填写）" />
+        </div>
+        <div class="field full">
+          <label for="pfFullBuildCmd">可选：默认全量构建命令（新建全量构建组时留空自动继承）</label>
+          <input id="pfFullBuildCmd" class="input mono" placeholder="如 ./build_all.sh $PLATFORM_ALIAS（留空则在构建组中单独填写）" />
         </div>
       </div>
       <div class="modal-foot">

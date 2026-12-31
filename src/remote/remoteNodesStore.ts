@@ -46,7 +46,7 @@ export interface UpsertFullBuildGroupInput {
   variant: string;
   workspaceRoot?: string;
   syncCommand?: string;
-  buildCommand: string;
+  buildCommand?: string;
   sharedCompdbPath?: string;
   targetTriple?: string;
   sysroot?: string;
@@ -471,7 +471,7 @@ export class RemoteNodesStore {
       variant: input.variant.trim() || "default",
       workspaceRoot: (input.workspaceRoot ?? "").trim().replace(/\/+$/, ""),
       syncCommand: input.syncCommand?.trim() || undefined,
-      buildCommand: input.buildCommand.trim(),
+      buildCommand: (input.buildCommand ?? "").trim(),
       sharedCompdbPath: input.sharedCompdbPath?.trim() || undefined,
       targetTriple: input.targetTriple?.trim() || undefined,
       sysroot: input.sysroot?.trim() || undefined,
