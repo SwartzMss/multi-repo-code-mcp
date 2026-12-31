@@ -131,6 +131,11 @@ export interface RemoteGitCredentials {
   gitlabDeployUser?: string;
 }
 
+const REMOTE_QUICK_CMD_TIMEOUT_MS = 60_000;
+const REMOTE_MODULE_BUILD_TIMEOUT_MS = 60 * 60_000; // 60 min
+const REMOTE_FULL_BUILD_TIMEOUT_MS = 180 * 60_000; // 3 hours
+const REMOTE_SCIP_INDEX_TIMEOUT_MS = 60 * 60_000; // 60 min
+
 export class RemoteScipRunner extends EventEmitter {
   private readonly store: RemoteNodesStore;
   private readonly scipStore: ScipIndexStore;
@@ -142,6 +147,10 @@ export class RemoteScipRunner extends EventEmitter {
   private readonly platformsStore?: PlatformsStore;
   private readonly toolsBinDir: string;
   private readonly activeByTarget = new Map<string, RemoteScipJob>();
+  private readonly activeHandlesByJobId = new Map<
+    string,
+    { job: RemoteScipJob; session?: RemoteSshSession; cancelled: boolean }
+  >();
   private readonly recentJobs: RemoteScipJob[] = [];
   private scheduleTimer?: NodeJS.Timeout;
 
@@ -310,6 +319,24 @@ export class RemoteScipRunner extends EventEmitter {
     }
     const found = this.recentJobs.find((j) => j.jobId === jobId);
     return found ? { ...found, logs: [...found.logs] } : undefined;
+  }
+
+  /**
+   * Cancels an active remote SCIP build/index job by closing its SSH session cleanly.
+   */
+  cancelJob(jobId: string): boolean {
+    const handle = this.activeHandlesByJobId.get(jobId);
+    if (!handle) return false;
+    handle.cancelled = true;
+    handle.job.currentStep = "正在中止远程任务...";
+    handle.job.logs.push(`[${new Date().toTimeString().slice(0, 8)}] 管理员手动中止任务`);
+    this.emitProgress(handle.job);
+    try {
+      handle.session?.close();
+    } catch {
+      // ignore close errors
+    }
+    return true;
   }
 
   async testNodeConnection(nodeId: string): Promise<NodeProbeResult> {
@@ -822,6 +849,11 @@ export class RemoteScipRunner extends EventEmitter {
     };
 
     this.activeByTarget.set(targetKey, job);
+    const jobHandle: { job: RemoteScipJob; session?: RemoteSshSession; cancelled: boolean } = {
+      job,
+      cancelled: false,
+    };
+    this.activeHandlesByJobId.set(job.jobId, jobHandle);
     this.emitProgress(job);
 
     const rawDiagLines: string[] = [];
@@ -835,6 +867,7 @@ export class RemoteScipRunner extends EventEmitter {
     let session: RemoteSshSession | undefined;
     let remoteCompdbOut = "";
     let remoteScipOut = "";
+    let tempCleaned = false;
 
     try {
       // 1. Connect SSH
@@ -845,6 +878,8 @@ export class RemoteScipRunner extends EventEmitter {
 
       const creds = this.store.decryptNodeCredentials(node);
       session = await this.transport.connect(node, creds);
+      jobHandle.session = session;
+      if (jobHandle.cancelled) throw new Error("任务已被管理员中止");
       logLine("SSH 连接成功");
 
       // 1a. Resolve built-in workspace layout: <workDir>/{modules,full,tools,tmp}
@@ -892,9 +927,13 @@ export class RemoteScipRunner extends EventEmitter {
           matchedGitCred ?? this.resolveBestGitCredForBuild(binding.repoId),
           this.resolvePlatformEnv(binding.variant)
         );
-        const buildRes = await session.exec(buildCmd, (line) => {
-          logLine(`[build] ${line}`);
-        });
+        const buildRes = await session.exec(
+          buildCmd,
+          (line) => {
+            logLine(`[build] ${line}`);
+          },
+          { timeoutMs: REMOTE_MODULE_BUILD_TIMEOUT_MS }
+        );
         if (buildRes.code !== 0) {
           throw new Error(
             `远端构建命令失败 (exit=${buildRes.code})：${(buildRes.stderr || buildRes.stdout).slice(-400)}`
@@ -979,10 +1018,14 @@ export class RemoteScipRunner extends EventEmitter {
       const fullCmd = `cd ${shellQuote(projectRoot)} && ${scipArgs.join(" ")}`;
       logLine(`执行命令: ${fullCmd}`);
 
-      const execRes = await session.exec(fullCmd, (line, stream) => {
-        if (rawDiagLines.length < 4000) rawDiagLines.push(line);
-        logLine(stream === "stderr" ? `[stderr] ${line}` : line);
-      });
+      const execRes = await session.exec(
+        fullCmd,
+        (line, stream) => {
+          if (rawDiagLines.length < 4000) rawDiagLines.push(line);
+          logLine(stream === "stderr" ? `[stderr] ${line}` : line);
+        },
+        { timeoutMs: REMOTE_SCIP_INDEX_TIMEOUT_MS }
+      );
 
       // Fallback capture if a mock/transport returned stdout/stderr without streaming line callbacks
       if (rawDiagLines.length === 0) {
@@ -1022,8 +1065,11 @@ export class RemoteScipRunner extends EventEmitter {
 
       // Clean up temporary remote artifacts safely
       await session
-        .exec(`rm -f ${shellQuote(remoteScipOut)} ${shellQuote(remoteCompdbOut)}`)
+        .exec(`rm -f ${shellQuote(remoteScipOut)} ${shellQuote(remoteCompdbOut)}`, undefined, {
+          timeoutMs: REMOTE_QUICK_CMD_TIMEOUT_MS,
+        })
         .catch(() => {});
+      tempCleaned = true;
 
       // 5. Import directly into SQLite WAL ScipIndexStore
       job.state = "importing";
@@ -1054,13 +1100,26 @@ export class RemoteScipRunner extends EventEmitter {
       });
     } catch (err) {
       job.state = "failed";
-      job.error = err instanceof Error ? err.message : String(err);
+      job.error = jobHandle.cancelled
+        ? "任务已被管理员中止"
+        : err instanceof Error
+          ? err.message
+          : String(err);
       job.finishedAt = new Date().toISOString();
-      job.currentStep = `远程索引失败: ${job.error}`;
+      job.currentStep = jobHandle.cancelled ? "任务已中止" : `远程索引失败: ${job.error}`;
       logLine(`错误: ${job.error}`);
     } finally {
+      if (session && !tempCleaned && !jobHandle.cancelled && (remoteScipOut || remoteCompdbOut)) {
+        const toRemove = [remoteScipOut, remoteCompdbOut].filter(Boolean).map(shellQuote).join(" ");
+        if (toRemove) {
+          await session
+            .exec(`rm -f ${toRemove}`, undefined, { timeoutMs: 15_000 })
+            .catch(() => {});
+        }
+      }
       session?.close();
       this.activeByTarget.delete(targetKey);
+      this.activeHandlesByJobId.delete(job.jobId);
       this.recentJobs.unshift({ ...job, logs: [...job.logs] });
       if (this.recentJobs.length > 40) this.recentJobs.pop();
       this.emit("scip_job_finished", { ...job, logs: [...job.logs] });
@@ -1071,11 +1130,11 @@ export class RemoteScipRunner extends EventEmitter {
 
   /**
    * Executes a Full-Source Build Group:
-   * - Connects SSH once, auto-deploys scip-clang if missing, uploads qnx-scip-index.mjs once
+   * - Connects SSH once and auto-deploys scip-clang if missing
    * - Runs optional full-source syncCommand & buildCommand ONCE (unless skipBuild/onlyRepoId is set)
-   * - Iterates over each checked module repository with fault isolation: reads that module's
-   *   compile_commands.json (or slices sharedCompdbPath via --only-in-project-root), runs scip-clang,
-   *   pulls .scip over SFTP, imports into SQLite WAL, and triggers onScipImported linkage.
+   * - Iterates over each checked module repository with fault isolation: downloads and rewrites
+   *   compile_commands.json locally on the MCP server, invokes scip-clang remotely, pulls .scip
+   *   over SFTP, imports into SQLite WAL, and triggers onScipImported linkage.
    */
   async triggerFullBuildGroup(
     groupId: string,
@@ -1138,6 +1197,11 @@ export class RemoteScipRunner extends EventEmitter {
     };
 
     this.activeByTarget.set(targetKey, job);
+    const jobHandle: { job: RemoteScipJob; session?: RemoteSshSession; cancelled: boolean } = {
+      job,
+      cancelled: false,
+    };
+    this.activeHandlesByJobId.set(job.jobId, jobHandle);
     this.emitProgress(job);
 
     const allDiagLines: string[] = [];
@@ -1159,6 +1223,8 @@ export class RemoteScipRunner extends EventEmitter {
 
       const creds = this.store.decryptNodeCredentials(node);
       session = await this.transport.connect(node, creds);
+      jobHandle.session = session;
+      if (jobHandle.cancelled) throw new Error("任务已被管理员中止");
       logLine("SSH 连接成功");
 
       // 1a. Resolve built-in workspace layout: <workDir>/full/<groupId>
@@ -1188,7 +1254,11 @@ export class RemoteScipRunner extends EventEmitter {
             fullGitCred,
             fullPlatform
           );
-          const syncRes = await session.exec(syncCmd, (line) => logLine(`[sync] ${line}`));
+          const syncRes = await session.exec(
+            syncCmd,
+            (line) => logLine(`[sync] ${line}`),
+            { timeoutMs: REMOTE_MODULE_BUILD_TIMEOUT_MS }
+          );
           if (syncRes.code !== 0) {
             throw new Error(
               `全量代码同步失败 (exit=${syncRes.code})：${(syncRes.stderr || syncRes.stdout).slice(-400)}`
@@ -1213,7 +1283,11 @@ export class RemoteScipRunner extends EventEmitter {
             fullGitCred,
             fullPlatform
           );
-          const buildRes = await session.exec(buildCmd, (line) => logLine(`[build] ${line}`));
+          const buildRes = await session.exec(
+            buildCmd,
+            (line) => logLine(`[build] ${line}`),
+            { timeoutMs: REMOTE_FULL_BUILD_TIMEOUT_MS }
+          );
           if (buildRes.code !== 0) {
             throw new Error(
               `全量源码构建失败 (exit=${buildRes.code})：${(buildRes.stderr || buildRes.stdout).slice(-400)}`
@@ -1241,6 +1315,7 @@ export class RemoteScipRunner extends EventEmitter {
       const results: RemoteFullBuildModuleResult[] = [];
 
       for (let idx = 0; idx < totalMods; idx++) {
+        if (jobHandle.cancelled) throw new Error("任务已被管理员中止");
         const mod = targetModules[idx];
         const basePct = 40 + Math.floor((idx / totalMods) * 56);
         job.state = "indexing";
@@ -1354,11 +1429,15 @@ export class RemoteScipRunner extends EventEmitter {
           if (group.jobs && group.jobs > 0) scipArgs.push(`--jobs=${group.jobs}`);
           const scipCmd = `cd ${shellQuote(moduleRoot)} && ${scipArgs.join(" ")}`;
 
-          const execRes = await session.exec(scipCmd, (line, stream) => {
-            if (modDiagLines.length < 2000) modDiagLines.push(line);
-            if (allDiagLines.length < 4000) allDiagLines.push(line);
-            logLine(`[${mod.repoId}]${stream === "stderr" ? " [stderr]" : ""} ${line}`);
-          });
+          const execRes = await session.exec(
+            scipCmd,
+            (line, stream) => {
+              if (modDiagLines.length < 2000) modDiagLines.push(line);
+              if (allDiagLines.length < 4000) allDiagLines.push(line);
+              logLine(`[${mod.repoId}]${stream === "stderr" ? " [stderr]" : ""} ${line}`);
+            },
+            { timeoutMs: REMOTE_SCIP_INDEX_TIMEOUT_MS }
+          );
           if (modDiagLines.length === 0) {
             for (const l of `${execRes.stdout}\n${execRes.stderr}`.split(/\r?\n/)) {
               if (l.trim()) {
@@ -1459,13 +1538,18 @@ export class RemoteScipRunner extends EventEmitter {
       logLine(job.currentStep);
     } catch (err) {
       job.state = "failed";
-      job.error = err instanceof Error ? err.message : String(err);
+      job.error = jobHandle.cancelled
+        ? "任务已被管理员中止"
+        : err instanceof Error
+          ? err.message
+          : String(err);
       job.finishedAt = new Date().toISOString();
-      job.currentStep = `全量构建组失败: ${job.error}`;
+      job.currentStep = jobHandle.cancelled ? "任务已中止" : `全量构建组失败: ${job.error}`;
       logLine(`错误: ${job.error}`);
     } finally {
       session?.close();
       this.activeByTarget.delete(targetKey);
+      this.activeHandlesByJobId.delete(job.jobId);
       this.recentJobs.unshift({ ...job, logs: [...job.logs] });
       if (this.recentJobs.length > 40) this.recentJobs.pop();
       this.emit("scip_job_finished", { ...job, logs: [...job.logs] });

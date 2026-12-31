@@ -73,8 +73,8 @@ document.addEventListener('click', (ev) => {
     renderBranchFormControls();
   }
 });
-document.getElementById('btnConfirmCancel').addEventListener('click', closeDeleteConfirm);
-document.getElementById('btnConfirmOk').addEventListener('click', executeDeleteRepo);
+document.getElementById('btnConfirmCancel').addEventListener('click', closeConfirmDialog);
+document.getElementById('btnConfirmOk').addEventListener('click', runPendingConfirm);
 document.getElementById('btnCloseLogModal').addEventListener('click', () => document.getElementById('logModal').classList.remove('open'));
 document.getElementById('btnGoReposFromOverview').addEventListener('click', () => switchView('repos'));
 document.getElementById('btnEmptyGoRepos').addEventListener('click', () => switchView('repos'));
@@ -228,6 +228,7 @@ document.getElementById('view-remote').addEventListener('click', (ev) => {
   else if (act === 'run-full-one') runFullBuildGroup(id, { skipBuild: true, onlyRepoId: btn.dataset.repoId });
   else if (act === 'edit-full') openFullBuildModal(id);
   else if (act === 'del-full') deleteFullBuild(id);
+  else if (act === 'job-cancel') cancelRemoteScipJob(id);
   else if (act === 'job-logs') openScipJobLogs(id);
   else if (act === 'job-diag') openScipDiagModal(id);
   else if (act === 'job-graph') {

@@ -377,6 +377,7 @@ function renderRemoteJobs() {
       '</td>' +
       '<td class="actions-cell">' +
         '<div class="actions-group">' +
+          (!isDone && !isErr ? '<button type="button" class="btn-xs danger" data-remote-action="job-cancel" data-id="' + esc(j.jobId) + '">中止</button>' : '') +
           (hasDiag ? '<button type="button" class="btn-xs ' + (failMods.length > 0 || failCount > 0 || hdrCount > 0 ? 'warn' : 'subtle') + '" data-remote-action="job-diag" data-id="' + esc(j.jobId) + '">' + diagLabel + '</button>' : '') +
           '<button type="button" class="btn-xs subtle" data-remote-action="job-logs" data-id="' + esc(j.jobId) + '">实时日志</button>' +
           (graphTarget ? '<button type="button" class="btn-xs accent" data-remote-action="job-graph" data-repo-id="' + esc(graphTarget.repoId) + '" data-branch="' + esc(graphTarget.branch) + '" data-variant="' + esc(j.variant) + '">查看 L2 图谱</button>' : '') +
@@ -640,24 +641,64 @@ async function testRemoteNode(nodeId) {
   }
 }
 
-async function deleteRemoteNode(nodeId) {
-  try {
-    await api('/admin/api/remote-nodes?id=' + encodeURIComponent(nodeId), { method: 'DELETE' });
-    showToast('已删除远端编译机', 'info');
-    await loadRemoteNodes();
-  } catch (err) {
-    showToast('删除失败：' + err.message, 'error');
-  }
+function deleteRemoteNode(nodeId) {
+  const node = (remoteState.nodes || []).find(n => n.id === nodeId);
+  openConfirmDialog({
+    title: '确认删除远端编译机',
+    desc: '删除后将移除该编译机配置，并连带解绑其下的模块编译任务与全量构建组（不会删除远端磁盘文件）。',
+    target: node ? (node.name + ' (' + node.host + ')') : nodeId,
+    okText: '确认删除',
+    onConfirm: async () => {
+      try {
+        await api('/admin/api/remote-nodes?id=' + encodeURIComponent(nodeId), { method: 'DELETE' });
+        showToast('已删除远端编译机', 'info');
+        await loadRemoteNodes();
+      } catch (err) {
+        showToast('删除失败：' + err.message, 'error');
+      }
+    }
+  });
 }
 
-async function deleteScipBinding(bindingId) {
-  try {
-    await api('/admin/api/scip-bindings?id=' + encodeURIComponent(bindingId), { method: 'DELETE' });
-    showToast('已删除 SCIP 远程任务绑定', 'info');
-    await loadRemoteNodes();
-  } catch (err) {
-    showToast('删除失败：' + err.message, 'error');
-  }
+function deleteScipBinding(bindingId) {
+  const b = (remoteState.bindings || []).find(x => x.id === bindingId);
+  openConfirmDialog({
+    title: '确认删除模块编译任务',
+    desc: '删除后将停止该任务的定时调度与远程触发配置（已入库的 SCIP 索引不受影响）。',
+    target: b ? (b.repoId + '@' + b.branch + ' [' + b.variant + ']') : bindingId,
+    okText: '确认删除',
+    onConfirm: async () => {
+      try {
+        await api('/admin/api/scip-bindings?id=' + encodeURIComponent(bindingId), { method: 'DELETE' });
+        showToast('已删除 SCIP 远程任务绑定', 'info');
+        await loadRemoteNodes();
+      } catch (err) {
+        showToast('删除失败：' + err.message, 'error');
+      }
+    }
+  });
+}
+
+function cancelRemoteScipJob(jobId) {
+  const job = (remoteState.jobs || []).find(j => j.jobId === jobId);
+  openConfirmDialog({
+    title: '确认中止远程 SCIP 任务',
+    desc: '将立即断开本次构建的 SSH 会话并终止后续索引入库步骤。',
+    target: job ? (job.repoId + ' [' + job.variant + ']') : jobId,
+    okText: '确认中止',
+    onConfirm: async () => {
+      try {
+        await api('/admin/api/scip-jobs/cancel', {
+          method: 'POST',
+          body: JSON.stringify({ jobId })
+        });
+        showToast('已发送中止指令', 'info');
+        await loadRemoteNodes();
+      } catch (err) {
+        showToast('中止任务失败：' + err.message, 'error');
+      }
+    }
+  });
 }
 
 async function runRemoteScipBinding(bindingId, sample, skipBuild) {
@@ -802,15 +843,24 @@ async function submitFullBuildForm() {
   }
 }
 
-async function deleteFullBuild(groupId) {
-  try {
-    await api('/admin/api/full-builds?id=' + encodeURIComponent(groupId), { method: 'DELETE' });
-    showToast('已删除全量源码构建组', 'info');
-    await loadRemoteNodes();
-    if (typeof loadSystemSettings === 'function' && activeView === 'settings') loadSystemSettings();
-  } catch (err) {
-    showToast('删除失败：' + err.message, 'error');
-  }
+function deleteFullBuild(groupId) {
+  const g = (remoteState.fullBuilds || []).find(x => x.id === groupId);
+  openConfirmDialog({
+    title: '确认删除全量源码构建组',
+    desc: '删除后将移除该全量构建组及定时排程（已入库的 SCIP 索引和远端源码目录不受影响）。',
+    target: g ? (g.name + ' [' + g.variant + ']') : groupId,
+    okText: '确认删除',
+    onConfirm: async () => {
+      try {
+        await api('/admin/api/full-builds?id=' + encodeURIComponent(groupId), { method: 'DELETE' });
+        showToast('已删除全量源码构建组', 'info');
+        await loadRemoteNodes();
+        if (typeof loadSystemSettings === 'function' && activeView === 'settings') loadSystemSettings();
+      } catch (err) {
+        showToast('删除失败：' + err.message, 'error');
+      }
+    }
+  });
 }
 
 async function runFullBuildGroup(groupId, options = {}) {

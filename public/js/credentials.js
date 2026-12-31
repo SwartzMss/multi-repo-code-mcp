@@ -106,12 +106,21 @@ async function verifyGitCred(id) {
   }
 }
 
-async function deleteGitCred(id) {
-  try {
-    await api('/admin/api/git-credentials?id=' + encodeURIComponent(id), { method: 'DELETE' });
-    showToast('已删除 Git 拉取凭据', 'info');
-    await loadGitCredentials();
-  } catch (err) {
-    showToast('删除凭据失败：' + err.message, 'error');
-  }
+function deleteGitCred(id) {
+  const rec = (credentialsState.items || []).find(c => c.id === id);
+  openConfirmDialog({
+    title: '确认删除 Git 拉取凭据',
+    desc: '删除后将清除该加密 PAT 及其仓库自动命中缓存，后续拉取私有仓库时需确保仍有其他可用凭据。',
+    target: rec ? (rec.name + ' (' + rec.tokenMask + ')') : id,
+    okText: '确认删除',
+    onConfirm: async () => {
+      try {
+        await api('/admin/api/git-credentials?id=' + encodeURIComponent(id), { method: 'DELETE' });
+        showToast('已删除 Git 拉取凭据', 'info');
+        await loadGitCredentials();
+      } catch (err) {
+        showToast('删除凭据失败：' + err.message, 'error');
+      }
+    }
+  });
 }

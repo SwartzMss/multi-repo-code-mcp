@@ -314,14 +314,40 @@ function escapeHtml(s: string): string {
  */
 export class EmailNotificationService {
   private readonly store: EmailSettingsStore;
+  private readonly cooldownMs: number;
+  private readonly lastAlertAt = new Map<string, number>();
   private lastDelivery?: EmailDeliveryStatus;
 
-  constructor(store: EmailSettingsStore) {
+  constructor(store: EmailSettingsStore, options: { cooldownMs?: number } = {}) {
     this.store = store;
+    this.cooldownMs = Math.max(0, options.cooldownMs ?? 30 * 60_000);
   }
 
   getLastDelivery(): EmailDeliveryStatus | undefined {
     return this.lastDelivery ? { ...this.lastDelivery } : undefined;
+  }
+
+  /**
+   * Clears failure cooldown for a given alert key (called when a previously failing job succeeds).
+   */
+  clearAlertCooldown(key: string): void {
+    this.lastAlertAt.delete(key);
+  }
+
+  private isInCooldown(key: string, now = Date.now()): boolean {
+    if (this.cooldownMs <= 0) return false;
+    const prev = this.lastAlertAt.get(key);
+    return prev !== undefined && now - prev < this.cooldownMs;
+  }
+
+  private markAlertSent(key: string, now = Date.now()): void {
+    this.lastAlertAt.set(key, now);
+    if (this.lastAlertAt.size > 500) {
+      const cutoff = now - this.cooldownMs;
+      for (const [k, ts] of this.lastAlertAt.entries()) {
+        if (ts <= cutoff) this.lastAlertAt.delete(k);
+      }
+    }
   }
 
   async sendEmail(
@@ -394,15 +420,21 @@ export class EmailNotificationService {
   }
 
   async notifyScipJobFailure(job: RemoteScipJob): Promise<EmailSendResult> {
+    const cooldownKey = `scip:${job.repoId}:${job.branch}:${job.variant}`;
+    const failedMods = (job.moduleResults ?? []).filter((m) => m.state === "failed");
+    const isPartialFullFail = job.state === "completed" && failedMods.length > 0;
+    if (job.state !== "failed" && !isPartialFullFail) {
+      this.clearAlertCooldown(cooldownKey);
+      return { ok: false, skipped: true };
+    }
+
     const cfg = this.store.getPublic();
     if (!cfg.enabled || !cfg.notifyOnScipFail) {
       return { ok: false, skipped: true };
     }
-
-    const failedMods = (job.moduleResults ?? []).filter((m) => m.state === "failed");
-    const isPartialFullFail = job.state === "completed" && failedMods.length > 0;
-    if (job.state !== "failed" && !isPartialFullFail) {
-      return { ok: false, skipped: true };
+    if (this.isInCooldown(cooldownKey)) {
+      console.log(`[EMAIL] cooldown suppressed SCIP alert for ${cooldownKey}`);
+      return { ok: false, skipped: true, error: "告警冷却期内已合并" };
     }
 
     const title = isPartialFullFail
@@ -456,13 +488,24 @@ export class EmailNotificationService {
         : "") +
       `</div>`;
 
-    return this.sendEmail(title, textLines.join("\n"), html);
+    const res = await this.sendEmail(title, textLines.join("\n"), html);
+    if (res.ok) this.markAlertSent(cooldownKey);
+    return res;
   }
 
   async notifyRefreshJobFailure(job: RefreshJobProgress): Promise<EmailSendResult> {
-    const cfg = this.store.getPublic();
-    if (!cfg.enabled || !cfg.notifyOnSyncFail || job.state !== "failed") {
+    const cooldownKey = `sync:${job.repoId}`;
+    if (job.state !== "failed") {
+      this.clearAlertCooldown(cooldownKey);
       return { ok: false, skipped: true };
+    }
+    const cfg = this.store.getPublic();
+    if (!cfg.enabled || !cfg.notifyOnSyncFail) {
+      return { ok: false, skipped: true };
+    }
+    if (this.isInCooldown(cooldownKey)) {
+      console.log(`[EMAIL] cooldown suppressed sync alert for ${cooldownKey}`);
+      return { ok: false, skipped: true, error: "告警冷却期内已合并" };
     }
 
     const title = `仓库同步/刷新失败：${job.repoId}`;
@@ -487,6 +530,8 @@ export class EmailNotificationService {
         : "") +
       `</div>`;
 
-    return this.sendEmail(title, text, html);
+    const res = await this.sendEmail(title, text, html);
+    if (res.ok) this.markAlertSent(cooldownKey);
+    return res;
   }
 }

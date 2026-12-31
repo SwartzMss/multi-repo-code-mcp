@@ -27,9 +27,36 @@ function formatPlatformLabel(alias) {
 }
 let expandedRepos = new Set();
 let editingRepoId = null;
-let pendingDeleteRepoId = null;
+let pendingConfirmAction = null;
 let scipOnlyFilter = false;
 let eventSource = null;
+
+function openConfirmDialog({ title, desc, target, okText = '确认删除', onConfirm }) {
+  pendingConfirmAction = onConfirm;
+  const tEl = document.getElementById('confirmTitle');
+  const dEl = document.getElementById('confirmDesc');
+  const tgEl = document.getElementById('confirmTarget');
+  const okEl = document.getElementById('btnConfirmOk');
+  if (tEl) tEl.textContent = title || '确认删除';
+  if (dEl) dEl.textContent = desc || '删除后无法撤销，请确认是否继续。';
+  if (tgEl) {
+    tgEl.textContent = target || '';
+    tgEl.classList.toggle('hidden', !target);
+  }
+  if (okEl) okEl.textContent = okText;
+  document.getElementById('confirmModal')?.classList.add('open');
+}
+
+function closeConfirmDialog() {
+  pendingConfirmAction = null;
+  document.getElementById('confirmModal')?.classList.remove('open');
+}
+
+async function runPendingConfirm() {
+  const fn = pendingConfirmAction;
+  closeConfirmDialog();
+  if (typeof fn === 'function') await fn();
+}
 
 // Branch Auto-Detect & Multi-Select Picker State inside Repo Modal
 let branchForm = {

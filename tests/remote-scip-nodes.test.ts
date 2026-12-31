@@ -1085,6 +1085,75 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
       expect(decodedAlert).toContain("FWK/lpCanEngine");
       expect(decodedAlert).toContain("calBase.h");
       expect(decodedAlert).toContain("远端构建命令失败 (exit=2)");
+
+      // Anti-storm cooldown: repeated failure for the same repo/branch/variant is suppressed
+      const dupAlert = await emailService.notifyScipJobFailure({
+        jobId: "job-fail-2",
+        bindingId: "bind-1",
+        nodeId: createdNode.id,
+        nodeName: "qnx-build-01",
+        repoId: "FWK/lpCanEngine",
+        branch: "develop_p35",
+        variant: "qnx",
+        state: "failed",
+        percent: 55,
+        step: "remote_build",
+        startedAt: new Date().toISOString(),
+        finishedAt: new Date().toISOString(),
+        error: "远端构建命令失败 (exit=2)",
+        logs: [],
+      });
+      expect(dupAlert.skipped).toBe(true);
+      expect(receivedMails).toHaveLength(2);
+
+      // Recovery resets cooldown so a subsequent failure alerts immediately again
+      await emailService.notifyScipJobFailure({
+        jobId: "job-ok-1",
+        bindingId: "bind-1",
+        nodeId: createdNode.id,
+        nodeName: "qnx-build-01",
+        repoId: "FWK/lpCanEngine",
+        branch: "develop_p35",
+        variant: "qnx",
+        state: "completed",
+        percent: 100,
+        step: "done",
+        startedAt: new Date().toISOString(),
+        finishedAt: new Date().toISOString(),
+        logs: [],
+      });
+      const alertAfterRecovery = await emailService.notifyScipJobFailure({
+        jobId: "job-fail-3",
+        bindingId: "bind-1",
+        nodeId: createdNode.id,
+        nodeName: "qnx-build-01",
+        repoId: "FWK/lpCanEngine",
+        branch: "develop_p35",
+        variant: "qnx",
+        state: "failed",
+        percent: 55,
+        step: "remote_build",
+        startedAt: new Date().toISOString(),
+        finishedAt: new Date().toISOString(),
+        error: "回归失败",
+        logs: [],
+      });
+      expect(alertAfterRecovery.ok).toBe(true);
+      expect(receivedMails).toHaveLength(3);
+
+      // Cancel job endpoint enforces admin auth and returns 404 for non-active job
+      const guestCancel = await fetch(`${baseUrl}/admin/api/scip-jobs/cancel`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jobId: "non-existent" }),
+      });
+      expect(guestCancel.status).toBe(401);
+      const adminCancelMissing = await fetch(`${baseUrl}/admin/api/scip-jobs/cancel`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: cookiePair },
+        body: JSON.stringify({ jobId: "non-existent" }),
+      });
+      expect(adminCancelMissing.status).toBe(404);
     } finally {
       await new Promise<void>((resolve) => mockSmtp.close(() => resolve()));
     }

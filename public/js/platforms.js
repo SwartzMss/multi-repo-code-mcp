@@ -89,13 +89,22 @@ async function submitPlatformForm() {
   }
 }
 
-async function deletePlatform(id) {
-  try {
-    await api('/admin/api/platforms?id=' + encodeURIComponent(id), { method: 'DELETE' });
-    showToast('已删除平台配置', 'info');
-    await loadPlatforms();
-    if (typeof renderRemoteView === 'function' && remoteState.loaded) renderRemoteView();
-  } catch (err) {
-    showToast('删除平台失败：' + err.message, 'error');
-  }
+function deletePlatform(id) {
+  const rec = (state.platforms || []).find(p => p.id === id);
+  openConfirmDialog({
+    title: '确认删除平台配置',
+    desc: '删除后新建任务将无法再选择该平台，依赖该平台默认构建命令的任务需单独填写构建命令。',
+    target: rec ? (rec.name + ' (' + rec.alias + ')') : id,
+    okText: '确认删除',
+    onConfirm: async () => {
+      try {
+        await api('/admin/api/platforms?id=' + encodeURIComponent(id), { method: 'DELETE' });
+        showToast('已删除平台配置', 'info');
+        await loadPlatforms();
+        if (typeof renderRemoteView === 'function' && remoteState.loaded) renderRemoteView();
+      } catch (err) {
+        showToast('删除平台失败：' + err.message, 'error');
+      }
+    }
+  });
 }

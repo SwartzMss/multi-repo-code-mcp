@@ -358,8 +358,16 @@ function closeRepoModal() {
   setFormError('');
   document.getElementById('repoModal').classList.remove('open');
 }
-function openDeleteConfirm(repoId) { pendingDeleteRepoId = repoId; document.getElementById('confirmTarget').textContent = repoId; document.getElementById('confirmModal').classList.add('open'); }
-function closeDeleteConfirm() { pendingDeleteRepoId = null; document.getElementById('confirmModal').classList.remove('open'); }
+function openDeleteConfirm(repoId) {
+  openConfirmDialog({
+    title: '确认删除仓库',
+    desc: '删除后将移除该仓库的配置、已构建的分支调用图与 SCIP 索引（不会删除磁盘上的源码目录）。',
+    target: repoId,
+    okText: '确认删除',
+    onConfirm: () => executeDeleteRepo(repoId)
+  });
+}
+function closeDeleteConfirm() { closeConfirmDialog(); }
 
 async function submitRepoForm() {
   const remoteUrl = document.getElementById('fRemoteUrl').value.trim();
@@ -396,10 +404,8 @@ async function submitRepoForm() {
   }
 }
 
-async function executeDeleteRepo() {
-  const repoId = pendingDeleteRepoId;
+async function executeDeleteRepo(repoId) {
   if (!repoId) return;
-  closeDeleteConfirm();
   try {
     await api('/admin/api/repos?id=' + encodeURIComponent(repoId), { method: 'DELETE' });
     showToast('已删除仓库：' + repoId, 'success');

@@ -17,10 +17,18 @@ export interface RemoteExecResult {
   stderr: string;
 }
 
+export interface RemoteExecOptions {
+  /** Abort remote command if it runs longer than this many milliseconds (default: no per-call limit unless set) */
+  timeoutMs?: number;
+  /** Maximum retained tail characters for stdout/stderr buffers to prevent OOM on huge builds (default: 512 KB) */
+  maxOutputChars?: number;
+}
+
 export interface RemoteSshSession {
   exec(
     command: string,
-    onLine?: (line: string, stream: "stdout" | "stderr") => void
+    onLine?: (line: string, stream: "stdout" | "stderr") => void,
+    options?: RemoteExecOptions
   ): Promise<RemoteExecResult>;
   uploadBuffer(remotePath: string, data: Buffer): Promise<void>;
   uploadFile?(remotePath: string, localPath: string): Promise<void>;
@@ -109,11 +117,35 @@ export class Ssh2Transport implements RemoteSshTransport {
     };
 
     return {
-      exec(command, onLine) {
+      exec(command, onLine, options) {
+        const maxOutputChars = options?.maxOutputChars ?? 512 * 1024;
+        const timeoutMs = options?.timeoutMs ?? 0;
+
+        const appendCapped = (prev: string, chunk: string): string => {
+          const next = prev + chunk;
+          if (next.length <= maxOutputChars) return next;
+          return next.slice(next.length - maxOutputChars);
+        };
+
         return new Promise<RemoteExecResult>((resolve, reject) => {
+          let settled = false;
+          let timer: NodeJS.Timeout | undefined;
+          const finishResolve = (res: RemoteExecResult) => {
+            if (settled) return;
+            settled = true;
+            if (timer) clearTimeout(timer);
+            resolve(res);
+          };
+          const finishReject = (err: Error) => {
+            if (settled) return;
+            settled = true;
+            if (timer) clearTimeout(timer);
+            reject(err);
+          };
+
           client.exec(command, (err, stream) => {
             if (err) {
-              reject(err);
+              finishReject(err);
               return;
             }
             let stdout = "";
@@ -121,15 +153,28 @@ export class Ssh2Transport implements RemoteSshTransport {
             let outBuf = "";
             let errBuf = "";
 
+            if (timeoutMs > 0) {
+              timer = setTimeout(() => {
+                try {
+                  stream.signal?.("KILL");
+                  stream.close();
+                } catch {
+                  // ignore close errors on timeout
+                }
+                finishReject(new Error(`远端命令执行超时（超过 ${Math.round(timeoutMs / 1000)} 秒）`));
+              }, timeoutMs);
+              timer.unref?.();
+            }
+
             const flushLines = (chunk: string, isErr: boolean) => {
               if (isErr) {
-                stderr += chunk;
+                stderr = appendCapped(stderr, chunk);
                 errBuf += chunk;
                 const lines = errBuf.split(/\r?\n/);
                 errBuf = lines.pop() ?? "";
                 for (const l of lines) if (l.trim()) onLine?.(l, "stderr");
               } else {
-                stdout += chunk;
+                stdout = appendCapped(stdout, chunk);
                 outBuf += chunk;
                 const lines = outBuf.split(/\r?\n/);
                 outBuf = lines.pop() ?? "";
@@ -142,9 +187,9 @@ export class Ssh2Transport implements RemoteSshTransport {
             stream.on("close", (code: number | null) => {
               if (outBuf.trim()) onLine?.(outBuf, "stdout");
               if (errBuf.trim()) onLine?.(errBuf, "stderr");
-              resolve({ code: code ?? 0, stdout, stderr });
+              finishResolve({ code: code ?? 0, stdout, stderr });
             });
-            stream.on("error", reject);
+            stream.on("error", finishReject);
           });
         });
       },

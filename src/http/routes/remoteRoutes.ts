@@ -272,6 +272,27 @@ export function registerRemoteRoutes(app: Express, ctx: RouteContext): void {
     res.json({ jobs: deps.remoteScipRunner?.getJobs(30) ?? [] });
   });
 
+  app.post("/admin/api/scip-jobs/cancel", (req: Request, res: Response) => {
+    if (!requireAdmin(req, res)) return;
+    if (!deps.remoteScipRunner) {
+      res.status(501).json({ error: "Remote SCIP runner not enabled" });
+      return;
+    }
+    const jobId =
+      typeof (req.body as { jobId?: unknown })?.jobId === "string"
+        ? (req.body as { jobId: string }).jobId.trim()
+        : "";
+    if (!jobId) {
+      res.status(400).json({ error: "缺少 jobId" });
+      return;
+    }
+    if (!deps.remoteScipRunner.cancelJob(jobId)) {
+      res.status(404).json({ error: "任务已结束或不存在" });
+      return;
+    }
+    res.json({ ok: true, cancelled: jobId });
+  });
+
   app.post("/admin/api/scip-jobs/run", async (req: Request, res: Response) => {
     if (!requireAdmin(req, res)) return;
     if (!deps.remoteScipRunner) {
