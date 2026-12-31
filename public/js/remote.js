@@ -534,20 +534,12 @@ function openScipBindingModal(bindingId = null) {
     syncScipBindingBranchOptions(binding.repoId, binding.branch);
     populatePlatformSelect('sbVariant', binding.variant);
     document.getElementById('sbCompdbPath').value = binding.remoteCompdbPath || '';
-    document.getElementById('sbTarget').value = binding.targetTriple || '';
-    document.getElementById('sbSysroot').value = binding.sysroot || '';
-    document.getElementById('sbJobs').value = binding.jobs ? String(binding.jobs) : '';
-    document.getElementById('sbExtraArgs').value = (binding.extraArgs || []).join(', ');
     document.getElementById('sbBuildCmd').value = binding.remoteBuildCommand || '';
   } else {
     const firstRepo = repos[0];
     syncScipBindingBranchOptions(firstRepo ? firstRepo.id : '', '');
     populatePlatformSelect('sbVariant', '');
     document.getElementById('sbCompdbPath').value = '';
-    document.getElementById('sbTarget').value = '';
-    document.getElementById('sbSysroot').value = '';
-    document.getElementById('sbJobs').value = '';
-    document.getElementById('sbExtraArgs').value = '';
     document.getElementById('sbBuildCmd').value = '';
   }
 
@@ -562,11 +554,6 @@ async function submitScipBindingForm() {
   const errEl = document.getElementById('scipBindingFormError');
   errEl.textContent = '';
   errEl.classList.add('hidden');
-  const jobsRaw = Number(document.getElementById('sbJobs').value);
-  const extraRaw = document.getElementById('sbExtraArgs').value
-    .split(',')
-    .map(s => s.trim())
-    .filter(Boolean);
   const selectedVariant = (document.getElementById('sbVariant').value || '').trim();
   if (!selectedVariant) {
     errEl.textContent = '请先在左侧「平台管理」中添加并选择目标平台';
@@ -580,10 +567,6 @@ async function submitScipBindingForm() {
     branch: document.getElementById('sbBranch').value.trim(),
     variant: selectedVariant,
     remoteCompdbPath: document.getElementById('sbCompdbPath').value.trim(),
-    targetTriple: document.getElementById('sbTarget').value.trim() || undefined,
-    sysroot: document.getElementById('sbSysroot').value.trim() || undefined,
-    jobs: Number.isFinite(jobsRaw) && jobsRaw > 0 ? jobsRaw : undefined,
-    extraArgs: extraRaw.length > 0 ? extraRaw : undefined,
     autoGitPull: true,
     remoteBuildCommand: document.getElementById('sbBuildCmd').value.trim()
   };
@@ -710,20 +693,12 @@ function openFullBuildModal(groupId = null) {
     populatePlatformSelect('fbVariant', group.variant);
     document.getElementById('fbSyncCmd').value = group.syncCommand || '';
     document.getElementById('fbBuildCmd').value = group.buildCommand;
-    document.getElementById('fbJobs').value = group.jobs ? String(group.jobs) : '';
-    document.getElementById('fbTarget').value = group.targetTriple || '';
-    document.getElementById('fbSysroot').value = group.sysroot || '';
-    document.getElementById('fbExtraArgs').value = (group.extraArgs || []).join(', ');
     renderFullBuildModulesPicker(group.modules);
   } else {
     document.getElementById('fbName').value = '';
     populatePlatformSelect('fbVariant', '');
     document.getElementById('fbSyncCmd').value = '';
     document.getElementById('fbBuildCmd').value = '';
-    document.getElementById('fbJobs').value = '';
-    document.getElementById('fbTarget').value = '';
-    document.getElementById('fbSysroot').value = '';
-    document.getElementById('fbExtraArgs').value = '';
     renderFullBuildModulesPicker([]);
   }
   document.getElementById('fullBuildModal').classList.add('open');
@@ -756,12 +731,6 @@ async function submitFullBuildForm() {
     return;
   }
 
-  const jobsRaw = Number(document.getElementById('fbJobs').value);
-  const extraRaw = document.getElementById('fbExtraArgs').value
-    .split(',')
-    .map(s => s.trim())
-    .filter(Boolean);
-
   const selectedVariant = (document.getElementById('fbVariant').value || '').trim();
   if (!selectedVariant) {
     errEl.textContent = '请先在左侧「平台管理」中添加并选择目标平台';
@@ -776,10 +745,6 @@ async function submitFullBuildForm() {
     variant: selectedVariant,
     syncCommand: document.getElementById('fbSyncCmd').value.trim() || undefined,
     buildCommand: document.getElementById('fbBuildCmd').value.trim(),
-    targetTriple: document.getElementById('fbTarget').value.trim() || undefined,
-    sysroot: document.getElementById('fbSysroot').value.trim() || undefined,
-    jobs: Number.isFinite(jobsRaw) && jobsRaw > 0 ? jobsRaw : undefined,
-    extraArgs: extraRaw.length > 0 ? extraRaw : undefined,
     modules
   };
 
@@ -891,7 +856,7 @@ function openScipDiagModal(jobId) {
   if (missing.length > 0) {
     parts.push(
       '<div class="diag-section">' +
-        '<div class="diag-sec-title">缺失头文件（优先在任务绑定 extraArgs 中补充对应 -I 目录）</div>' +
+        '<div class="diag-sec-title">缺失头文件（请检查构建命令或 compile_commands.json 包含路径）</div>' +
         '<div class="diag-chip-list">' +
           missing.map(m =>
             '<span class="diag-hdr-pill mono">' +
