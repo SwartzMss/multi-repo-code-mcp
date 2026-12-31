@@ -325,8 +325,6 @@ function openRepoModal(repoId = null) {
   const repo = repoId ? (state.repos || []).find(r => r.id === repoId) : null;
   document.getElementById('modalTitle').textContent = repo ? ('编辑仓库 · ' + repo.id) : '手动录入仓库';
   document.getElementById('fRemoteUrl').value = repo ? (repo.remoteUrl || '') : '';
-  document.getElementById('fEnabled').checked = repo ? repo.enabled !== false : true;
-  document.getElementById('refreshNowWrap').classList.toggle('hidden', Boolean(repo));
 
   const initDef = repo ? (repo.defaultBranch || '') : '';
   const initKnown = repo && repo.branches && repo.branches.length > 0
@@ -381,8 +379,8 @@ async function submitRepoForm() {
     visibility: existing && existing.visibility ? existing.visibility : undefined,
     defaultBranch: chosenDefault,
     trackedBranches: trackedArr.length > 0 ? trackedArr : undefined,
-    enabled: document.getElementById('fEnabled').checked,
-    refreshNow: !editingRepoId && document.getElementById('fRefreshNow').checked,
+    enabled: true,
+    refreshNow: false,
   };
   try {
     const res = await api('/admin/api/repos', {
@@ -391,7 +389,7 @@ async function submitRepoForm() {
     });
     const finalId = (res && res.repo && res.repo.id) ? res.repo.id : (editingRepoId || '');
     closeRepoModal();
-    showToast((editingRepoId ? '仓库配置已更新：' : '仓库已录入并开始刷新：') + finalId, 'success');
+    showToast((editingRepoId ? '仓库配置已更新：' : '仓库已录入：') + finalId, 'success');
     await loadOverview();
   } catch (err) {
     setFormError(err.message);
