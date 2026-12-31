@@ -216,7 +216,7 @@ function renderFullBuildsList() {
       '<td>' +
         '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
           '<span class="mono" style="font-weight:700;">' + esc(g.name) + '</span>' +
-          '<span class="scip-chip">' + esc(g.variant) + '</span>' +
+          '<span class="scip-chip">' + esc(formatPlatformLabel(g.variant)) + '</span>' +
           '<span class="meta-chip">' + mods.length + ' 个仓库</span>' +
           (g.scheduleTime ? '<span class="schedule-pill">每日 ' + esc(g.scheduleTime) + ' 自动</span>' : '') +
         '</div>' +
@@ -277,7 +277,7 @@ function renderRemoteBindingsList() {
         '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
           '<span class="mono" style="font-weight:600;">' + esc(b.repoId) + '</span>' +
           '<span class="pill-default">' + esc(b.branch) + '</span>' +
-          '<span class="scip-chip">' + esc(b.variant) + '</span>' +
+          '<span class="scip-chip">' + esc(formatPlatformLabel(b.variant)) + '</span>' +
           (b.scheduleTime ? '<span class="schedule-pill">每日 ' + esc(b.scheduleTime) + ' 自动</span>' : '') +
         '</div>' +
       '</td>' +
@@ -349,7 +349,7 @@ function renderRemoteJobs() {
           (isFull ? '<span class="schedule-pill">全量</span>' : '') +
           '<span class="mono" style="font-weight:600;">' + esc(j.repoId) + '</span>' +
           '<span class="meta-chip">' + esc(j.branch) + '</span>' +
-          '<span class="scip-chip-xs">' + esc(j.variant) + '</span>' +
+          '<span class="scip-chip-xs">' + esc(formatPlatformLabel(j.variant)) + '</span>' +
           (j.trigger === 'scheduled' ? '<span class="schedule-pill">定时触发</span>' : '') +
         '</div>' +
         '<div class="mono" style="font-size:11px;color:var(--text-muted);margin-top:3px;">编译机: ' + esc(j.nodeName) + ' · ' + esc(new Date(j.startedAt).toLocaleString()) + '</div>' +
@@ -479,6 +479,34 @@ function syncScipBindingBranchOptions(repoId, preferredBranch) {
   }
 }
 
+function populatePlatformSelect(selectId, selectedAlias) {
+  const sel = document.getElementById(selectId);
+  if (!sel) return;
+  const platforms = state.platforms || [];
+  const opts = platforms.map(p => ({
+    value: p.alias,
+    label: p.name === p.alias ? p.name : (p.name + ' (' + p.alias + ')')
+  }));
+  const cleanSel = (selectedAlias || '').trim();
+  if (cleanSel && !opts.some(o => o.value.toLowerCase() === cleanSel.toLowerCase())) {
+    opts.push({ value: cleanSel, label: cleanSel + '（未在平台管理中登记）' });
+  }
+  if (opts.length === 0) {
+    sel.innerHTML = '<option value="">请先在「平台管理」添加平台</option>';
+    sel.value = '';
+    return;
+  }
+  sel.innerHTML = opts
+    .map(o => '<option value="' + esc(o.value) + '">' + esc(o.label) + '</option>')
+    .join('');
+  if (cleanSel) {
+    const matched = opts.find(o => o.value.toLowerCase() === cleanSel.toLowerCase());
+    sel.value = matched ? matched.value : opts[0].value;
+  } else {
+    sel.value = opts[0].value;
+  }
+}
+
 function openScipBindingModal(bindingId = null) {
   remoteState.editingBindingId = bindingId;
   const errEl = document.getElementById('scipBindingFormError');
@@ -504,7 +532,7 @@ function openScipBindingModal(bindingId = null) {
     repoSel.value = binding.repoId;
     nodeSel.value = binding.nodeId;
     syncScipBindingBranchOptions(binding.repoId, binding.branch);
-    document.getElementById('sbVariant').value = binding.variant;
+    populatePlatformSelect('sbVariant', binding.variant);
     document.getElementById('sbCompdbPath').value = binding.remoteCompdbPath || '';
     document.getElementById('sbTarget').value = binding.targetTriple || '';
     document.getElementById('sbSysroot').value = binding.sysroot || '';
@@ -514,7 +542,7 @@ function openScipBindingModal(bindingId = null) {
   } else {
     const firstRepo = repos[0];
     syncScipBindingBranchOptions(firstRepo ? firstRepo.id : '', '');
-    document.getElementById('sbVariant').value = 'qnx';
+    populatePlatformSelect('sbVariant', '');
     document.getElementById('sbCompdbPath').value = '';
     document.getElementById('sbTarget').value = '';
     document.getElementById('sbSysroot').value = '';
@@ -539,12 +567,18 @@ async function submitScipBindingForm() {
     .split(',')
     .map(s => s.trim())
     .filter(Boolean);
+  const selectedVariant = (document.getElementById('sbVariant').value || '').trim();
+  if (!selectedVariant) {
+    errEl.textContent = '请先在左侧「平台管理」中添加并选择目标平台';
+    errEl.classList.remove('hidden');
+    return;
+  }
   const payload = {
     id: remoteState.editingBindingId || undefined,
     repoId: document.getElementById('sbRepoId').value,
     nodeId: document.getElementById('sbNodeId').value,
     branch: document.getElementById('sbBranch').value.trim(),
-    variant: document.getElementById('sbVariant').value.trim() || 'qnx',
+    variant: selectedVariant,
     remoteCompdbPath: document.getElementById('sbCompdbPath').value.trim(),
     targetTriple: document.getElementById('sbTarget').value.trim() || undefined,
     sysroot: document.getElementById('sbSysroot').value.trim() || undefined,
@@ -673,7 +707,7 @@ function openFullBuildModal(groupId = null) {
   if (group) {
     document.getElementById('fbName').value = group.name;
     nodeSel.value = group.nodeId;
-    document.getElementById('fbVariant').value = group.variant;
+    populatePlatformSelect('fbVariant', group.variant);
     document.getElementById('fbSyncCmd').value = group.syncCommand || '';
     document.getElementById('fbBuildCmd').value = group.buildCommand;
     document.getElementById('fbJobs').value = group.jobs ? String(group.jobs) : '';
@@ -683,7 +717,7 @@ function openFullBuildModal(groupId = null) {
     renderFullBuildModulesPicker(group.modules);
   } else {
     document.getElementById('fbName').value = '';
-    document.getElementById('fbVariant').value = 'qnx';
+    populatePlatformSelect('fbVariant', '');
     document.getElementById('fbSyncCmd').value = '';
     document.getElementById('fbBuildCmd').value = '';
     document.getElementById('fbJobs').value = '';
@@ -728,11 +762,18 @@ async function submitFullBuildForm() {
     .map(s => s.trim())
     .filter(Boolean);
 
+  const selectedVariant = (document.getElementById('fbVariant').value || '').trim();
+  if (!selectedVariant) {
+    errEl.textContent = '请先在左侧「平台管理」中添加并选择目标平台';
+    errEl.classList.remove('hidden');
+    return;
+  }
+
   const payload = {
     id: remoteState.editingFullBuildId || undefined,
     name: document.getElementById('fbName').value.trim(),
     nodeId: document.getElementById('fbNodeId').value,
-    variant: document.getElementById('fbVariant').value.trim() || 'qnx',
+    variant: selectedVariant,
     syncCommand: document.getElementById('fbSyncCmd').value.trim() || undefined,
     buildCommand: document.getElementById('fbBuildCmd').value.trim(),
     targetTriple: document.getElementById('fbTarget').value.trim() || undefined,

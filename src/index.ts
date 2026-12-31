@@ -20,6 +20,7 @@ import { RemoteScipRunner } from "./remote/remoteScipRunner.js";
 import { SearchService } from "./search/searchService.js";
 import { ZoektSearchBackend } from "./search/zoektBackend.js";
 import { GitCredentialsStore } from "./storage/gitCredentialsStore.js";
+import { PlatformsStore } from "./storage/platformsStore.js";
 import { SystemSettingsStore } from "./storage/systemSettingsStore.js";
 import { RefreshManager } from "./sync/refreshManager.js";
 
@@ -53,6 +54,7 @@ async function main(): Promise<void> {
     config.gitCredentialsConfigPath,
     config.adminSessionSecret
   );
+  const platformsStore = new PlatformsStore(config.platformsConfigPath);
   const refreshManager = new RefreshManager(registry, callGraphStore, config, {
     contentCache,
     gitCredentialsStore,
@@ -65,6 +67,7 @@ async function main(): Promise<void> {
   const remoteScipRunner = new RemoteScipRunner(remoteNodesStore, scipStore, {
     getRepoConfig: (repoId) => registry.getConfig(repoId),
     gitCredentialsStore,
+    platformsStore,
     gitCredentials: {
       gitlabDeployToken: config.gitlabDeployToken,
       gitlabDeployUser: config.gitlabDeployUser,
@@ -109,6 +112,7 @@ async function main(): Promise<void> {
     remoteNodesStore,
     remoteScipRunner,
     gitCredentialsStore,
+    platformsStore,
     systemSettingsStore,
     metrics,
     rateLimiter,

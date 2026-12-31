@@ -7,14 +7,23 @@ const VIEW_META = {
   settings: { title: 'Code MCP 管理台 · 调度与构建策略' },
   remote: { title: 'Code MCP 管理台 · 远端编译机' },
   credentials: { title: 'Code MCP 管理台 · Git 拉取凭据' },
+  platforms: { title: 'Code MCP 管理台 · 平台管理' },
   audit: { title: 'Code MCP 管理台 · MCP 权限审计' }
 };
 
 let activeView = 'overview';
 let state = {
   auth: { role: 'guest', authEnabled: true, usingDefaultPassword: false, authProviders: ['gitlab'] },
-  repos: [], jobs: [], audit: [], summary: {}, analytics: {}, schedule: {}
+  repos: [], platforms: [], jobs: [], audit: [], summary: {}, analytics: {}, schedule: {}
 };
+
+function formatPlatformLabel(alias) {
+  const clean = String(alias || '').trim();
+  if (!clean) return '-';
+  const hit = (state.platforms || []).find(p => (p.alias || '').toLowerCase() === clean.toLowerCase());
+  if (!hit) return clean;
+  return hit.name === hit.alias ? hit.name : (hit.name + ' (' + hit.alias + ')');
+}
 let expandedRepos = new Set();
 let editingRepoId = null;
 let pendingDeleteRepoId = null;
@@ -160,7 +169,7 @@ async function submitLogin() {
 async function performLogout() {
   try {
     await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
-    if (activeView === 'audit' || activeView === 'remote' || activeView === 'settings' || activeView === 'credentials') switchView('overview');
+    if (activeView === 'audit' || activeView === 'remote' || activeView === 'settings' || activeView === 'credentials' || activeView === 'platforms') switchView('overview');
     connectSse();
     await loadOverview();
     showToast('已退出管理模式，当前为游客只读视角', 'info');
@@ -186,7 +195,7 @@ function renderRoleChrome() {
   const goBtn = document.getElementById('btnGoReposFromOverview');
   if (goBtn) goBtn.textContent = admin ? '管理仓库' : '浏览仓库';
 
-  if (!admin && (activeView === 'audit' || activeView === 'remote' || activeView === 'settings' || activeView === 'credentials')) {
+  if (!admin && (activeView === 'audit' || activeView === 'remote' || activeView === 'settings' || activeView === 'credentials' || activeView === 'platforms')) {
     switchView('overview');
   }
 }
@@ -206,7 +215,7 @@ async function api(urlPath, options = {}) {
 
 function switchView(viewName) {
   if (!VIEW_META[viewName]) return;
-  if ((viewName === 'audit' || viewName === 'remote' || viewName === 'settings' || viewName === 'credentials') && !isAdmin()) {
+  if ((viewName === 'audit' || viewName === 'remote' || viewName === 'settings' || viewName === 'credentials' || viewName === 'platforms') && !isAdmin()) {
     openLoginModal();
     showToast('请先登录管理员账号后访问管理模块', 'info');
     return;
@@ -231,6 +240,8 @@ function switchView(viewName) {
     if (typeof loadSystemSettings === 'function') loadSystemSettings();
   } else if (viewName === 'credentials') {
     if (typeof loadGitCredentials === 'function') loadGitCredentials();
+  } else if (viewName === 'platforms') {
+    if (typeof loadPlatforms === 'function') loadPlatforms();
   } else if (viewName === 'graph') {
     syncGraphSelectors();
     if (graphState.repo && (!graphState.data || graphState.data.repo !== graphState.repo || graphState.data.branch !== graphState.branch)) {
@@ -324,6 +335,9 @@ function renderAll() {
 
   document.getElementById('navRepoCount').textContent = fmtNum(s.totalRepos ?? 0);
   document.getElementById('navAuditCount').textContent = fmtNum((state.audit || []).length);
+  const pfCnt = document.getElementById('navPlatformsCount');
+  if (pfCnt) pfCnt.textContent = fmtNum((state.platforms || []).length);
+  if (typeof renderPlatformsTable === 'function') renderPlatformsTable(state.platforms || []);
 
   renderRoleChrome();
   renderOverviewCharts();

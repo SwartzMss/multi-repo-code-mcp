@@ -29,6 +29,7 @@ import { LocalSearchBackend } from "../src/search/localBackend.js";
 import { SearchService } from "../src/search/searchService.js";
 import { ZoektSearchBackend } from "../src/search/zoektBackend.js";
 import { GitCredentialsStore } from "../src/storage/gitCredentialsStore.js";
+import { PlatformsStore } from "../src/storage/platformsStore.js";
 import { SystemSettingsStore } from "../src/storage/systemSettingsStore.js";
 import { RefreshManager } from "../src/sync/refreshManager.js";
 import type { RepoConfig } from "../src/types.js";
@@ -45,6 +46,7 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
   let remoteNodesPath: string;
   let gitCredentialsPath: string;
   let gitCredentialsStore: GitCredentialsStore;
+  let platformsStore: PlatformsStore;
   let toolsBinDir: string;
   const executedCommands: string[] = [];
   const uploadedPaths: string[] = [];
@@ -274,11 +276,13 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
     refreshManager.applySchedule(systemSettingsStore.get());
     const remoteNodesStore = new RemoteNodesStore(remoteNodesPath, config.adminSessionSecret);
     gitCredentialsStore = new GitCredentialsStore(gitCredentialsPath, config.adminSessionSecret);
+    platformsStore = new PlatformsStore(path.join(tmpDir, "platforms.json"));
     remoteScipRunner = new RemoteScipRunner(remoteNodesStore, scipStore, {
       transport: mockTransport,
       toolsBinDir,
       getRepoConfig: (repoId) => registry.getConfig(repoId),
       gitCredentialsStore,
+      platformsStore,
       onScipImported: (ev) => importedEvents.push(ev),
     });
     const authService = new AuthService(
@@ -303,6 +307,7 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
       remoteNodesStore,
       remoteScipRunner,
       gitCredentialsStore,
+      platformsStore,
       systemSettingsStore,
     });
 
@@ -827,5 +832,72 @@ describe("Remote Linux Build Nodes & One-Click SSH/SFTP SCIP L2 Runner", () => {
       { method: "DELETE", headers: { Cookie: cookiePair } }
     );
     expect(delCred.status).toBe(200);
+
+    // 10. Platform / Chip management: starts empty, blocks guest writes, validates unique alias, injects PLATFORM_ALIAS/PLATFORM_NAME into remote builds
+    const initPlatformsRes = await fetch(`${baseUrl}/api/platforms`);
+    expect(initPlatformsRes.status).toBe(200);
+    expect(((await initPlatformsRes.json()) as any).platforms).toEqual([]);
+
+    const guestAddPlat = await fetch(`${baseUrl}/admin/api/platforms`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "8797", alias: "xdc_8797" }),
+    });
+    expect(guestAddPlat.status).toBe(401);
+
+    const addPlatRes = await fetch(`${baseUrl}/admin/api/platforms`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookiePair },
+      body: JSON.stringify({ name: "8797 QNX", alias: "xdc_8797" }),
+    });
+    expect(addPlatRes.status).toBe(200);
+    const plat = ((await addPlatRes.json()) as any).platform;
+    expect(plat.name).toBe("8797 QNX");
+    expect(plat.alias).toBe("xdc_8797");
+
+    // Duplicate alias rejected
+    const dupPlatRes = await fetch(`${baseUrl}/admin/api/platforms`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookiePair },
+      body: JSON.stringify({ name: "Another 8797", alias: "XDC_8797" }),
+    });
+    expect(dupPlatRes.status).toBe(400);
+
+    // Remote module build exports PLATFORM_ALIAS and PLATFORM_NAME for build commands
+    const platBindRes = await fetch(`${baseUrl}/admin/api/scip-bindings`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookiePair },
+      body: JSON.stringify({
+        repoId: "FWK/lpCanEngine",
+        nodeId: createdNode.id,
+        branch: "develop_p35",
+        variant: plat.alias,
+        remoteBuildCommand: "./build.sh $PLATFORM_ALIAS",
+      }),
+    });
+    expect(platBindRes.status).toBe(200);
+    const platBinding = ((await platBindRes.json()) as any).binding;
+    const cmdBeforePlat = executedCommands.length;
+    const platRunRes = await fetch(`${baseUrl}/admin/api/scip-jobs/run?wait=true`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookiePair },
+      body: JSON.stringify({ bindingId: platBinding.id }),
+    });
+    expect(platRunRes.status).toBe(200);
+    const platCmds = executedCommands.slice(cmdBeforePlat);
+    expect(
+      platCmds.some(
+        (c) =>
+          c.includes("PLATFORM_ALIAS='xdc_8797'") &&
+          c.includes("PLATFORM_NAME='8797 QNX'") &&
+          c.includes("./build.sh $PLATFORM_ALIAS")
+      )
+    ).toBe(true);
+
+    const delPlatRes = await fetch(
+      `${baseUrl}/admin/api/platforms?id=${encodeURIComponent(plat.id)}`,
+      { method: "DELETE", headers: { Cookie: cookiePair } }
+    );
+    expect(delPlatRes.status).toBe(200);
   });
 });

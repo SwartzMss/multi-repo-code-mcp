@@ -117,7 +117,7 @@ document.querySelectorAll('.nav-item[data-view]').forEach(btn => {
   btn.addEventListener('click', () => switchView(btn.dataset.view));
 });
 
-['repoModal', 'logModal', 'confirmModal', 'loginModal', 'remoteNodeModal', 'scipBindingModal', 'gitCredModal'].forEach(modalId => {
+['repoModal', 'logModal', 'confirmModal', 'loginModal', 'remoteNodeModal', 'scipBindingModal', 'gitCredModal', 'platformModal'].forEach(modalId => {
   const el = document.getElementById(modalId);
   if (!el) return;
   el.addEventListener('click', (ev) => {
@@ -128,6 +128,7 @@ document.querySelectorAll('.nav-item[data-view]').forEach(btn => {
       else if (modalId === 'remoteNodeModal') closeRemoteNodeModal();
       else if (modalId === 'scipBindingModal') closeScipBindingModal();
       else if (modalId === 'gitCredModal') closeGitCredModal();
+      else if (modalId === 'platformModal') closePlatformModal();
       else el.classList.remove('open');
     }
   });
@@ -143,6 +144,7 @@ document.addEventListener('keydown', (ev) => {
     closeDeployScipModal();
     closeDiagModal();
     closeGitCredModal();
+    closePlatformModal();
     document.getElementById('logModal').classList.remove('open');
   }
 });
@@ -284,6 +286,18 @@ document.getElementById('cfgScipAutoRefreshLocal').addEventListener('change', (e
 });
 document.getElementById('btnClearAuthCache').addEventListener('click', () => clearSystemCache('auth'));
 document.getElementById('btnClearContentCache').addEventListener('click', () => clearSystemCache('content'));
+document.getElementById('btnAddPlatform').addEventListener('click', () => openPlatformModal(null));
+document.getElementById('btnClosePlatformModal').addEventListener('click', closePlatformModal);
+document.getElementById('btnCancelPlatformModal').addEventListener('click', closePlatformModal);
+document.getElementById('btnSubmitPlatform').addEventListener('click', submitPlatformForm);
+document.getElementById('platformsTbody').addEventListener('click', (ev) => {
+  const btn = ev.target.closest('button[data-platform-action]');
+  if (!btn) return;
+  const act = btn.dataset.platformAction;
+  const id = btn.dataset.id;
+  if (act === 'edit') openPlatformModal(id);
+  else if (act === 'del') deletePlatform(id);
+});
 document.getElementById('btnAddGitCred').addEventListener('click', () => openGitCredModal(null));
 document.getElementById('btnCloseGitCredModal').addEventListener('click', closeGitCredModal);
 document.getElementById('btnCancelGitCredModal').addEventListener('click', closeGitCredModal);

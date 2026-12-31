@@ -91,6 +91,18 @@
               <span>Git 拉取凭据</span>
               <span id="navCredsCount" class="nav-count">0</span>
             </button>
+            <button type="button" class="nav-item" data-view="platforms">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="4" y="4" width="16" height="16" rx="2"></rect>
+                <rect x="9" y="9" width="6" height="6"></rect>
+                <path d="M9 1v3"></path><path d="M15 1v3"></path>
+                <path d="M9 20v3"></path><path d="M15 20v3"></path>
+                <path d="M20 9h3"></path><path d="M20 14h3"></path>
+                <path d="M1 9h3"></path><path d="M1 14h3"></path>
+              </svg>
+              <span>平台管理</span>
+              <span id="navPlatformsCount" class="nav-count">0</span>
+            </button>
             <button type="button" class="nav-item" data-view="audit">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"></path>
@@ -766,6 +778,30 @@
           </div>
         </div>
       </section>
+
+      <!-- ===================== VIEW 9: 平台管理（管理员） ===================== -->
+      <section id="view-platforms" class="view-pane hidden">
+        <div class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">平台管理</h2>
+            <button type="button" class="btn btn-primary" id="btnAddPlatform">新增平台</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">平台名称</th>
+                  <th scope="col">别名（alias / 传参标识）</th>
+                  <th scope="col" style="text-align:right;">操作</th>
+                </tr>
+              </thead>
+              <tbody id="platformsTbody">
+                <tr><td colspan="3" class="empty-cell">加载中...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
     </main>
   </div>
 
@@ -851,12 +887,12 @@
           <select id="sbNodeId" class="select mono"></select>
         </div>
         <div class="field">
-          <label for="sbVariant">平台变体（variant）*</label>
-          <input id="sbVariant" class="input mono" placeholder="qnx / android / tbox" />
+          <label for="sbVariant">目标平台 *</label>
+          <select id="sbVariant" class="select mono"></select>
         </div>
         <div class="field full">
-          <label for="sbBuildCmd">模块构建命令 *（自动托管于工作区 modules/&lt;仓库&gt;，构建后自动发现 compile_commands.json）</label>
-          <input id="sbBuildCmd" class="input mono" placeholder="如 cmake -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON && cmake --build build 或 ./build_qnx.sh" />
+          <label for="sbBuildCmd">模块构建命令 *（可用 $PLATFORM_ALIAS / $PLATFORM_NAME 传参，自动托管于工作区 modules/&lt;仓库&gt;）</label>
+          <input id="sbBuildCmd" class="input mono" placeholder="如 ./build.sh $PLATFORM_ALIAS 或 cmake -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON && cmake --build build" />
         </div>
         <div class="field full">
           <label for="sbCompdbPath">可选：指定 compile_commands.json 路径（留空自动查找，支持相对模块目录或绝对路径）</label>
@@ -904,8 +940,8 @@
           <select id="fbNodeId" class="select mono"></select>
         </div>
         <div class="field">
-          <label for="fbVariant">平台变体（variant）*</label>
-          <input id="fbVariant" class="input mono" placeholder="qnx / android / tbox" />
+          <label for="fbVariant">目标平台 *</label>
+          <select id="fbVariant" class="select mono"></select>
         </div>
         <div class="field">
           <label for="fbJobs">可选：并发线程数 (--jobs)</label>
@@ -916,8 +952,8 @@
           <input id="fbSyncCmd" class="input mono" placeholder="留空跳过，例如 repo sync -j8" />
         </div>
         <div class="field full">
-          <label for="fbBuildCmd">全量源码构建命令 *（在工作区 full/&lt;构建组&gt; 中执行 1 次，构建后自动发现各模块 compile_commands.json）</label>
-          <input id="fbBuildCmd" class="input mono" placeholder="例如 ./build_all.sh --export-compdb" />
+          <label for="fbBuildCmd">全量源码构建命令 *（可用 $PLATFORM_ALIAS / $PLATFORM_NAME 传参，构建后自动发现各模块 compile_commands.json）</label>
+          <input id="fbBuildCmd" class="input mono" placeholder="例如 ./build_all.sh $PLATFORM_ALIAS" />
         </div>
         <div class="field">
           <label for="fbTarget">可选：覆盖 Target Triple</label>
@@ -987,6 +1023,31 @@
       <div class="modal-foot">
         <button type="button" class="btn" id="btnDiagOpenBinding">去任务绑定补 extraArgs</button>
         <button type="button" class="btn btn-primary" id="btnOkDiagModal">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Platform / Chip Config Modal -->
+  <div class="modal-backdrop" id="platformModal">
+    <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="platformModalTitle">
+      <div class="modal-head">
+        <h2 id="platformModalTitle" class="modal-title">新增平台</h2>
+        <button type="button" class="btn-xs subtle" id="btnClosePlatformModal">关闭</button>
+      </div>
+      <div id="platformFormError" class="form-error hidden"></div>
+      <div class="form-grid" style="grid-template-columns:1fr;">
+        <div class="field">
+          <label for="pfName">平台名称 *</label>
+          <input id="pfName" class="input" placeholder="如 8797 QNX / 8295 座舱" />
+        </div>
+        <div class="field">
+          <label for="pfAlias">别名（alias，构建命令中可用 $PLATFORM_ALIAS 引用）*</label>
+          <input id="pfAlias" class="input mono" placeholder="如 8797_qnx（仅允许字母、数字、._-）" />
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn" id="btnCancelPlatformModal">取消</button>
+        <button type="button" class="btn btn-primary" id="btnSubmitPlatform">保存平台</button>
       </div>
     </div>
   </div>

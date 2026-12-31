@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { Client as Ssh2Client, type ConnectConfig, type SFTPWrapper } from "ssh2";
 import type { ScipIndexStore } from "../code/scipStore.js";
 import type { GitCredentialsStore } from "../storage/gitCredentialsStore.js";
+import type { PlatformsStore } from "../storage/platformsStore.js";
 import type {
   RemoteBuildNode,
   RemoteFullBuildModuleResult,
@@ -458,18 +459,25 @@ function buildShellCmdInDir(
   workDir: string,
   command: string,
   envSetupCmd?: string,
-  gitCred?: { username: string; token: string }
+  gitCred?: { username: string; token: string },
+  platform?: { alias: string; name: string }
 ): string {
-  const parts: string[] = [];
+  const exports: string[] = ["GIT_TERMINAL_PROMPT=0"];
   if (gitCred?.token) {
     const user = gitCred.username || "oauth2";
-    parts.push(
-      `export GIT_TERMINAL_PROMPT=0 _MCP_GIT_USER=${shellQuote(user)} _MCP_GIT_PASS=${shellQuote(gitCred.token)} GIT_CONFIG_PARAMETERS=${shellQuote(GIT_CRED_HELPER_PARAM)}`
+    exports.push(
+      `_MCP_GIT_USER=${shellQuote(user)}`,
+      `_MCP_GIT_PASS=${shellQuote(gitCred.token)}`,
+      `GIT_CONFIG_PARAMETERS=${shellQuote(GIT_CRED_HELPER_PARAM)}`
     );
-  } else {
-    parts.push("export GIT_TERMINAL_PROMPT=0");
   }
-  parts.push(`cd ${shellQuote(workDir)}`);
+  if (platform?.alias) {
+    exports.push(
+      `PLATFORM_ALIAS=${shellQuote(platform.alias)}`,
+      `PLATFORM_NAME=${shellQuote(platform.name || platform.alias)}`
+    );
+  }
+  const parts: string[] = [`export ${exports.join(" ")}`, `cd ${shellQuote(workDir)}`];
   if (envSetupCmd && envSetupCmd.trim()) {
     parts.push(envSetupCmd.trim());
   }
@@ -520,6 +528,7 @@ export class RemoteScipRunner extends EventEmitter {
   private readonly getRepoConfig?: (repoId: string) => RepoConfig | undefined;
   private readonly gitCredentials?: RemoteGitCredentials;
   private readonly gitCredentialsStore?: GitCredentialsStore;
+  private readonly platformsStore?: PlatformsStore;
   private readonly toolsBinDir: string;
   private readonly activeByTarget = new Map<string, RemoteScipJob>();
   private readonly recentJobs: RemoteScipJob[] = [];
@@ -534,6 +543,7 @@ export class RemoteScipRunner extends EventEmitter {
       getRepoConfig?: (repoId: string) => RepoConfig | undefined;
       gitCredentials?: RemoteGitCredentials;
       gitCredentialsStore?: GitCredentialsStore;
+      platformsStore?: PlatformsStore;
       toolsBinDir?: string;
     } = {}
   ) {
@@ -545,7 +555,15 @@ export class RemoteScipRunner extends EventEmitter {
     this.getRepoConfig = options.getRepoConfig;
     this.gitCredentials = options.gitCredentials;
     this.gitCredentialsStore = options.gitCredentialsStore;
+    this.platformsStore = options.platformsStore;
     this.toolsBinDir = path.resolve(options.toolsBinDir ?? resolveDefaultToolsBinDir());
+  }
+
+  private resolvePlatformEnv(variant: string): { alias: string; name: string } | undefined {
+    const clean = (variant || "").trim();
+    if (!clean) return undefined;
+    const found = this.platformsStore?.getByAlias(clean);
+    return found ? { alias: found.alias, name: found.name } : { alias: clean, name: clean };
   }
 
   /**
@@ -1437,7 +1455,8 @@ export class RemoteScipRunner extends EventEmitter {
           projectRoot,
           binding.remoteBuildCommand,
           node.envSetupCmd,
-          matchedGitCred ?? this.resolveBestGitCredForBuild(binding.repoId)
+          matchedGitCred ?? this.resolveBestGitCredForBuild(binding.repoId),
+          this.resolvePlatformEnv(binding.variant)
         );
         const buildRes = await session.exec(buildCmd, (line) => {
           logLine(`[build] ${line}`);
@@ -1719,6 +1738,7 @@ export class RemoteScipRunner extends EventEmitter {
 
       // 3. Run full-source sync + full-source build ONCE unless skipped
       const fullGitCred = this.resolveBestGitCredForBuild(targetModules[0]?.repoId);
+      const fullPlatform = this.resolvePlatformEnv(group.variant);
       if (!skipBuild) {
         if (group.syncCommand && group.syncCommand.trim()) {
           job.state = "updating_code";
@@ -1729,7 +1749,8 @@ export class RemoteScipRunner extends EventEmitter {
             fullRoot,
             group.syncCommand,
             node.envSetupCmd,
-            fullGitCred
+            fullGitCred,
+            fullPlatform
           );
           const syncRes = await session.exec(syncCmd, (line) => logLine(`[sync] ${line}`));
           if (syncRes.code !== 0) {
@@ -1749,7 +1770,8 @@ export class RemoteScipRunner extends EventEmitter {
             fullRoot,
             group.buildCommand,
             node.envSetupCmd,
-            fullGitCred
+            fullGitCred,
+            fullPlatform
           );
           const buildRes = await session.exec(buildCmd, (line) => logLine(`[build] ${line}`));
           if (buildRes.code !== 0) {

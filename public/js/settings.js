@@ -5,6 +5,7 @@ const settingsState = {
   data: null,
   selectedMode: 'daily',
   editingGitCredId: null,
+  editingPlatformId: null,
   gitCredentials: []
 };
 
@@ -432,5 +433,91 @@ async function deleteGitCred(id) {
     await loadGitCredentials();
   } catch (err) {
     showToast('删除凭据失败：' + err.message, 'error');
+  }
+}
+
+/* --- Platforms / Chips Management View --- */
+async function loadPlatforms() {
+  try {
+    const res = await api('/api/platforms');
+    state.platforms = res.platforms || [];
+    const cntEl = document.getElementById('navPlatformsCount');
+    if (cntEl) cntEl.textContent = fmtNum(state.platforms.length);
+    renderPlatformsTable(state.platforms);
+  } catch (err) {
+    showToast('加载平台列表失败：' + err.message, 'error');
+  }
+}
+
+function renderPlatformsTable(platforms) {
+  const tbody = document.getElementById('platformsTbody');
+  if (!tbody) return;
+  if (!platforms || platforms.length === 0) {
+    tbody.innerHTML =
+      '<tr><td colspan="3" class="empty-cell">' +
+        '暂无平台配置：点击右上角「新增平台」添加后即可在构建任务中选择，构建命令中可直接通过 <code>$PLATFORM_ALIAS</code> / <code>$PLATFORM_NAME</code> 传入参数。' +
+      '</td></tr>';
+    return;
+  }
+  tbody.innerHTML = platforms.map(p =>
+    '<tr>' +
+      '<td style="font-weight:600;">' + esc(p.name) + '</td>' +
+      '<td><span class="scip-chip">' + esc(p.alias) + '</span></td>' +
+      '<td class="actions-cell">' +
+        '<div class="actions-group">' +
+          '<button type="button" class="btn-xs subtle" data-platform-action="edit" data-id="' + esc(p.id) + '">编辑</button>' +
+          '<button type="button" class="btn-xs danger" data-platform-action="del" data-id="' + esc(p.id) + '">删除</button>' +
+        '</div>' +
+      '</td>' +
+    '</tr>'
+  ).join('');
+}
+
+function openPlatformModal(platformId = null) {
+  settingsState.editingPlatformId = platformId;
+  const errEl = document.getElementById('platformFormError');
+  errEl.textContent = '';
+  errEl.classList.add('hidden');
+  const rec = platformId ? (state.platforms || []).find(p => p.id === platformId) : null;
+
+  document.getElementById('platformModalTitle').textContent = rec ? ('编辑平台 · ' + rec.name) : '新增平台';
+  document.getElementById('pfName').value = rec ? rec.name : '';
+  document.getElementById('pfAlias').value = rec ? rec.alias : '';
+  document.getElementById('platformModal').classList.add('open');
+}
+
+function closePlatformModal() {
+  document.getElementById('platformModal')?.classList.remove('open');
+}
+
+async function submitPlatformForm() {
+  const errEl = document.getElementById('platformFormError');
+  errEl.textContent = '';
+  errEl.classList.add('hidden');
+  const payload = {
+    id: settingsState.editingPlatformId || undefined,
+    name: document.getElementById('pfName').value.trim(),
+    alias: document.getElementById('pfAlias').value.trim()
+  };
+  try {
+    await api('/admin/api/platforms', { method: 'POST', body: JSON.stringify(payload) });
+    closePlatformModal();
+    showToast('已保存平台：' + payload.name + ' (' + payload.alias + ')', 'success');
+    await loadPlatforms();
+    if (typeof renderRemoteView === 'function' && remoteState.loaded) renderRemoteView();
+  } catch (err) {
+    errEl.textContent = err.message;
+    errEl.classList.remove('hidden');
+  }
+}
+
+async function deletePlatform(id) {
+  try {
+    await api('/admin/api/platforms?id=' + encodeURIComponent(id), { method: 'DELETE' });
+    showToast('已删除平台配置', 'info');
+    await loadPlatforms();
+    if (typeof renderRemoteView === 'function' && remoteState.loaded) renderRemoteView();
+  } catch (err) {
+    showToast('删除平台失败：' + err.message, 'error');
   }
 }

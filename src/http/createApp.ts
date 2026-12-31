@@ -40,6 +40,7 @@ import type { RemoteScipRunner } from "../remote/remoteScipRunner.js";
 import { resolveGitLabRepoOrigin } from "../providers/gitlabProvider.js";
 import type { SearchService } from "../search/searchService.js";
 import type { GitCredentialsStore } from "../storage/gitCredentialsStore.js";
+import type { PlatformsStore } from "../storage/platformsStore.js";
 import type { SystemSettingsStore } from "../storage/systemSettingsStore.js";
 import { detectRemoteBranches } from "../sync/gitSync.js";
 import type { RefreshManager } from "../sync/refreshManager.js";
@@ -60,6 +61,7 @@ export interface AppDependencies {
   remoteNodesStore?: RemoteNodesStore;
   remoteScipRunner?: RemoteScipRunner;
   gitCredentialsStore?: GitCredentialsStore;
+  platformsStore?: PlatformsStore;
   systemSettingsStore?: SystemSettingsStore;
   metrics?: MetricsRegistry;
   rateLimiter?: UserRateLimiter;
@@ -141,6 +143,17 @@ const ScipBindingUpsertSchema = z.object({
     .optional(),
   autoGitPull: z.boolean().optional(),
   remoteBuildCommand: z.string().trim().min(1, "请填写模块构建命令").max(1000),
+});
+
+const PlatformUpsertSchema = z.object({
+  id: z.string().max(80).optional(),
+  name: z.string().trim().min(1, "请填写平台名称").max(80),
+  alias: z
+    .string()
+    .trim()
+    .min(1, "请填写平台别名（alias）")
+    .max(60)
+    .regex(/^[A-Za-z0-9._-]+$/, "平台别名仅允许字母、数字、点、下划线和短横线"),
 });
 
 const GitCredentialUpsertSchema = z.object({
@@ -887,6 +900,7 @@ export function createApp(deps: AppDependencies): Express {
         lruCache: cacheStats,
       },
       schedule: deps.refreshManager?.getScheduleInfo() ?? { intervalMinutes: 0 },
+      platforms: deps.platformsStore?.list() ?? [],
       repos,
       jobs: isAdmin ? (deps.refreshManager?.getRecentJobs(30) ?? []) : [],
       audit: isAdmin ? deps.audit.getRecent(100) : [],
@@ -1692,6 +1706,44 @@ export function createApp(deps: AppDependencies): Express {
       gitlabUrl: effectiveGitlabUrl,
     });
     res.json(result);
+  });
+
+  // --- Platform / Chip Dictionary (public read, admin write) ---
+  app.get("/api/platforms", (_req: Request, res: Response) => {
+    res.json({ platforms: deps.platformsStore?.list() ?? [] });
+  });
+
+  app.post("/admin/api/platforms", (req: Request, res: Response) => {
+    if (!requireAdmin(req, res)) return;
+    if (!deps.platformsStore) {
+      res.status(501).json({ error: "平台管理未启用" });
+      return;
+    }
+    const parsed = PlatformUpsertSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues.map((i) => i.message).join("; ") });
+      return;
+    }
+    try {
+      const saved = deps.platformsStore.upsert(parsed.data);
+      res.json({ ok: true, platform: saved });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : "保存平台失败" });
+    }
+  });
+
+  app.delete("/admin/api/platforms", (req: Request, res: Response) => {
+    if (!requireAdmin(req, res)) return;
+    if (!deps.platformsStore) {
+      res.status(501).json({ error: "平台管理未启用" });
+      return;
+    }
+    const id = typeof req.query.id === "string" ? req.query.id.trim() : "";
+    if (!id || !deps.platformsStore.delete(id)) {
+      res.status(404).json({ error: "平台不存在" });
+      return;
+    }
+    res.json({ ok: true, deleted: id });
   });
 
   app.put("/admin/api/system-settings", (req: Request, res: Response) => {

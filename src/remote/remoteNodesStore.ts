@@ -316,7 +316,7 @@ export class RemoteNodesStore {
           (b) =>
             b.repoId === input.repoId.trim() &&
             b.branch === input.branch.trim() &&
-            b.variant === input.variant.trim().toLowerCase()
+            b.variant.toLowerCase() === input.variant.trim().toLowerCase()
         );
     const id = existing
       ? existing.id
@@ -334,7 +334,7 @@ export class RemoteNodesStore {
       repoId: input.repoId.trim(),
       nodeId: input.nodeId.trim(),
       branch: input.branch.trim() || "main",
-      variant: input.variant.trim().toLowerCase() || "default",
+      variant: input.variant.trim() || "default",
       remoteProjectRoot: (input.remoteProjectRoot ?? "").trim(),
       remoteCompdbPath: (input.remoteCompdbPath ?? "").trim(),
       targetTriple: input.targetTriple?.trim() || undefined,
@@ -468,7 +468,7 @@ export class RemoteNodesStore {
       id,
       name: input.name.trim(),
       nodeId: input.nodeId.trim(),
-      variant: input.variant.trim().toLowerCase() || "qnx",
+      variant: input.variant.trim() || "default",
       workspaceRoot: (input.workspaceRoot ?? "").trim().replace(/\/+$/, ""),
       syncCommand: input.syncCommand?.trim() || undefined,
       buildCommand: input.buildCommand.trim(),
