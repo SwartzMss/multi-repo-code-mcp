@@ -176,199 +176,62 @@ function shortKindTag(kind) {
 }
 
 /**
- * Clean, zero-overlap layout engine:
- * - "layered" (default): React-Flow / Sugiyama Left -> Right columns with smooth cubic S-curves
- * - "radial": clean dual-arc hub layout around the primary center card
+ * Clean dual-arc radial hub layout around the primary center card.
  */
 function computeGraphLayout(rawNodes, rawEdges) {
   const nodes = rawNodes.map(n => Object.assign({}, n, { x: 0, y: 0, w: CARD_W, h: CARD_H }));
   const byId = new Map(nodes.map(n => [n.id, n]));
   const edges = rawEdges.filter(e => byId.has(e.source) && byId.has(e.target));
 
-  if (graphState.layout === 'radial') {
-    const focusSet = new Set(nodes.filter(n => n.isFocus).map(n => n.id));
-    const centerNode =
-      nodes.find(n => focusSet.has(n.id)) ||
-      [...nodes].sort((a, b) => ((b.inDegree + b.outDegree) - (a.inDegree + a.outDegree)))[0];
-
-    const callers = [];
-    const callees = [];
-    const others = [];
-    const callerIds = new Set(edges.filter(e => e.target === centerNode.id).map(e => e.source));
-    const calleeIds = new Set(edges.filter(e => e.source === centerNode.id).map(e => e.target));
-
-    nodes.forEach(n => {
-      if (n.id === centerNode.id) return;
-      if (callerIds.has(n.id) && !calleeIds.has(n.id)) callers.push(n);
-      else if (calleeIds.has(n.id)) callees.push(n);
-      else others.push(n);
-    });
-
-    centerNode.x = 560;
-    centerNode.y = 340;
-
-    const placeArc = (list, sideSign, baseR) => {
-      const perRing = 8;
-      list.forEach((n, idx) => {
-        const ring = Math.floor(idx / perRing);
-        const pos = idx % perRing;
-        const countInRing = Math.min(perRing, list.length - ring * perRing);
-        const span = Math.min(Math.PI * 0.82, Math.max(0.35, (countInRing - 1) * 0.24));
-        const angle = countInRing === 1 ? 0 : (-span / 2 + (pos / (countInRing - 1)) * span);
-        const rx = baseR + ring * 265;
-        const ry = Math.max(210, countInRing * 42) + ring * 90;
-        n.x = centerNode.x + sideSign * Math.cos(angle) * rx;
-        n.y = centerNode.y + Math.sin(angle) * ry;
-      });
-    };
-
-    placeArc(callers, -1, 310);
-    placeArc(callees, 1, 310);
-    // Distribute remaining non-direct nodes neatly into left/right outer rings
-    const extraL = others.filter((_, i) => i % 2 === 0);
-    const extraR = others.filter((_, i) => i % 2 === 1);
-    placeArc(extraL, -1, callers.length > 0 ? 590 : 310);
-    placeArc(extraR, 1, callees.length > 0 ? 590 : 310);
-
-    graphState.columns = [];
-    graphState.nodes = nodes;
-    graphState.edges = edges;
+  if (nodes.length === 0) {
+    graphState.nodes = [];
+    graphState.edges = [];
     return;
   }
 
-  // Layered Left -> Right DAG Columns (Zero overlapping cards!)
-  const hasFocus = nodes.some(n => n.isFocus);
-  const colBuckets = new Map();
-  let colMeta = [];
+  const focusSet = new Set(nodes.filter(n => n.isFocus).map(n => n.id));
+  const centerNode =
+    nodes.find(n => focusSet.has(n.id)) ||
+    [...nodes].sort((a, b) => ((b.inDegree + b.outDegree) - (a.inDegree + a.outDegree)))[0];
 
-  if (hasFocus) {
-    const focusIds = new Set(nodes.filter(n => n.isFocus).map(n => n.id));
-    const callerIds = new Set();
-    const calleeIds = new Set();
-    edges.forEach(e => {
-      if (focusIds.has(e.target) && !focusIds.has(e.source)) callerIds.add(e.source);
-      if (focusIds.has(e.source) && !focusIds.has(e.target)) calleeIds.add(e.target);
-    });
-    colBuckets.set(0, []);
-    colBuckets.set(1, []);
-    colBuckets.set(2, []);
-    nodes.forEach(n => {
-      if (focusIds.has(n.id)) colBuckets.get(1).push(n);
-      else if (callerIds.has(n.id) && !calleeIds.has(n.id)) colBuckets.get(0).push(n);
-      else if (calleeIds.has(n.id)) colBuckets.get(2).push(n);
-      else colBuckets.get(n.inDegree > n.outDegree ? 2 : 0).push(n);
-    });
-    colMeta = [
-      { col: 0, title: '上游调用方 · Callers', color: '#D97706' },
-      { col: 1, title: '当前聚焦 · Focus', color: '#2563EB' },
-      { col: 2, title: '下游被调方 · Callees', color: '#059669' }
-    ];
-  } else {
-    // Topological role layering for overview: Col 0 (Entrypoints) -> Col 1 (Orchestrators) -> Col 2 (Core) -> Col 3 (Leaf/External)
-    const visIn = new Map();
-    const visOut = new Map();
-    nodes.forEach(n => { visIn.set(n.id, 0); visOut.set(n.id, 0); });
-    edges.forEach(e => {
-      visOut.set(e.source, (visOut.get(e.source) || 0) + 1);
-      visIn.set(e.target, (visIn.get(e.target) || 0) + 1);
-    });
+  const callers = [];
+  const callees = [];
+  const others = [];
+  const callerIds = new Set(edges.filter(e => e.target === centerNode.id).map(e => e.source));
+  const calleeIds = new Set(edges.filter(e => e.source === centerNode.id).map(e => e.target));
 
-    const layer = new Map();
-    nodes.forEach(n => {
-      const i = visIn.get(n.id) || 0;
-      const o = visOut.get(n.id) || 0;
-      if (n.isExternal) layer.set(n.id, 3);
-      else if (i === 0 && o > 0) layer.set(n.id, 0);
-      else if (o === 0 && i > 0) layer.set(n.id, 2);
-      else if (i > 0 && o > 0) layer.set(n.id, 1);
-      else layer.set(n.id, 0);
-    });
-
-    // Propagate forward up to 3 hops to reflect real call depth (breaks cycles cleanly)
-    for (let pass = 0; pass < 3; pass++) {
-      edges.forEach(e => {
-        const sL = layer.get(e.source) ?? 0;
-        const tL = layer.get(e.target) ?? 0;
-        const targetNode = byId.get(e.target);
-        if (targetNode && !targetNode.isExternal && tL <= sL && sL < 3) {
-          layer.set(e.target, Math.min(3, sL + 1));
-        }
-      });
-    }
-
-    for (let c = 0; c <= 3; c++) colBuckets.set(c, []);
-    nodes.forEach(n => {
-      const c = layer.get(n.id) ?? 0;
-      colBuckets.get(c).push(n);
-    });
-
-    // If a single column gets too tall (> 9 cards), split overflow neatly into adjacent column or sub-column
-    colMeta = [
-      { col: 0, title: '入口 / 发起层', color: '#4F46E5' },
-      { col: 1, title: '业务编排层', color: '#2563EB' },
-      { col: 2, title: '核心实现 / 工具层', color: '#0D9488' },
-      { col: 3, title: '底层依赖 / 外部调用', color: '#64748B' }
-    ];
-  }
-
-  // Filter non-empty columns and sort cards inside each column for minimal edge crossings
-  const activeCols = colMeta.filter(m => (colBuckets.get(m.col) || []).length > 0);
-  const colGap = 310;
-  const rowGap = 76;
-  const renderedCols = [];
-
-  // Initial vertical placement
-  const maxRows = Math.max(1, ...activeCols.map(m => (colBuckets.get(m.col) || []).length));
-  const totalHeight = Math.max(460, maxRows * rowGap);
-
-  activeCols.forEach((meta, colIdx) => {
-    const list = colBuckets.get(meta.col) || [];
-    list.sort((a, b) => {
-      const da = (a.inDegree || 0) + (a.outDegree || 0);
-      const db = (b.inDegree || 0) + (b.outDegree || 0);
-      return db - da || a.path.localeCompare(b.path) || a.label.localeCompare(b.label);
-    });
-    const x = 140 + colIdx * colGap;
-    const colH = list.length * rowGap;
-    const startY = 82 + Math.max(0, (totalHeight - colH) / 2);
-    list.forEach((n, rowIdx) => {
-      n.x = x;
-      n.y = startY + rowIdx * rowGap;
-    });
-    renderedCols.push({
-      x,
-      topY: 24,
-      height: Math.max(totalHeight + 60, colH + 80),
-      title: meta.title + ' (' + list.length + ')',
-      color: meta.color
-    });
+  nodes.forEach(n => {
+    if (n.id === centerNode.id) return;
+    if (callerIds.has(n.id) && !calleeIds.has(n.id)) callers.push(n);
+    else if (calleeIds.has(n.id)) callees.push(n);
+    else others.push(n);
   });
 
-  // One barycenter ordering pass to untangle edges cleanly
-  if (activeCols.length > 1) {
-    for (let colIdx = 1; colIdx < activeCols.length; colIdx++) {
-      const list = colBuckets.get(activeCols[colIdx].col) || [];
-      const x = 140 + colIdx * colGap;
-      const scored = list.map(n => {
-        const prevYs = edges
-          .filter(e => e.target === n.id)
-          .map(e => byId.get(e.source))
-          .filter(Boolean)
-          .map(p => p.y);
-        const avgY = prevYs.length ? (prevYs.reduce((a, b) => a + b, 0) / prevYs.length) : n.y;
-        return { n, avgY };
-      });
-      scored.sort((a, b) => a.avgY - b.avgY);
-      const colH = scored.length * rowGap;
-      const startY = 82 + Math.max(0, (totalHeight - colH) / 2);
-      scored.forEach((item, rowIdx) => {
-        item.n.x = x;
-        item.n.y = startY + rowIdx * rowGap;
-      });
-    }
-  }
+  centerNode.x = 560;
+  centerNode.y = 340;
 
-  graphState.columns = renderedCols;
+  const placeArc = (list, sideSign, baseR) => {
+    const perRing = 8;
+    list.forEach((n, idx) => {
+      const ring = Math.floor(idx / perRing);
+      const pos = idx % perRing;
+      const countInRing = Math.min(perRing, list.length - ring * perRing);
+      const span = Math.min(Math.PI * 0.82, Math.max(0.35, (countInRing - 1) * 0.24));
+      const angle = countInRing === 1 ? 0 : (-span / 2 + (pos / (countInRing - 1)) * span);
+      const rx = baseR + ring * 265;
+      const ry = Math.max(210, countInRing * 42) + ring * 90;
+      n.x = centerNode.x + sideSign * Math.cos(angle) * rx;
+      n.y = centerNode.y + Math.sin(angle) * ry;
+    });
+  };
+
+  placeArc(callers, -1, 310);
+  placeArc(callees, 1, 310);
+  const extraL = others.filter((_, i) => i % 2 === 0);
+  const extraR = others.filter((_, i) => i % 2 === 1);
+  placeArc(extraL, -1, callers.length > 0 ? 590 : 310);
+  placeArc(extraR, 1, callees.length > 0 ? 590 : 310);
+
   graphState.nodes = nodes;
   graphState.edges = edges;
 }
@@ -389,9 +252,6 @@ function fitGraphViewport() {
     if (n.y - hh < minY) minY = n.y - hh;
     if (n.y + hh > maxY) maxY = n.y + hh;
   });
-  if (graphState.columns && graphState.columns.length) {
-    minY = Math.min(minY, 8);
-  }
   const bw = Math.max(320, maxX - minX);
   const bh = Math.max(240, maxY - minY);
   const scale = Math.min(1.08, Math.max(0.32, Math.min(1040 / bw, 610 / bh)));
@@ -432,18 +292,6 @@ function renderGraphSvg() {
       if (e.target === activeId) connected.add(e.source);
     });
   }
-
-  // Subtle column backdrops + headers in Layered layout
-  const colsHtml = (graphState.columns || []).map(c => {
-    const colW = CARD_W + 32;
-    return '<g>' +
-      '<rect x="' + (c.x - colW / 2).toFixed(1) + '" y="' + c.topY + '" width="' + colW + '" height="' + c.height +
-        '" rx="12" fill="#F8FAFC" fill-opacity="0.72" stroke="#E2E8F0" stroke-width="1" stroke-dasharray="4 4"></rect>' +
-      '<text x="' + c.x.toFixed(1) + '" y="' + (c.topY + 22) + '" text-anchor="middle" font-size="11.5" font-weight="600" fill="' + c.color + '">' +
-        esc(c.title) +
-      '</text>' +
-    '</g>';
-  }).join('');
 
   // Smooth horizontal cubic Bézier S-curves from right port -> left port
   const edgesHtml = edges.map(e => {
@@ -538,7 +386,8 @@ function renderGraphSvg() {
     '</g>';
   }).join('');
 
-  document.getElementById('graphColumnsLayer').innerHTML = colsHtml;
+  const colsLayer = document.getElementById('graphColumnsLayer');
+  if (colsLayer) colsLayer.innerHTML = '';
   document.getElementById('graphEdgesLayer').innerHTML = edgesHtml;
   document.getElementById('graphNodesLayer').innerHTML = nodesHtml;
 }

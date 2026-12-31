@@ -441,17 +441,6 @@ document.querySelectorAll('.seg-btn[data-graph-mode]').forEach(btn => {
     loadGraphData();
   });
 });
-document.querySelectorAll('.seg-btn[data-graph-layout]').forEach(btn => {
-  btn.addEventListener('click', () => {
-    graphState.layout = btn.dataset.graphLayout;
-    document.querySelectorAll('.seg-btn[data-graph-layout]').forEach(b => b.classList.toggle('active', b === btn));
-    if (graphState.data && graphState.data.nodes) {
-      computeGraphLayout(graphState.data.nodes, graphState.data.edges);
-      fitGraphViewport();
-      renderGraphSvg();
-    }
-  });
-});
 document.getElementById('graphLimitSelect').addEventListener('change', (ev) => {
   graphState.limit = Number(ev.target.value) || 24;
   loadGraphData();
