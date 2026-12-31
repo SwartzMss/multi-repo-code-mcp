@@ -148,7 +148,10 @@ async function main(): Promise<void> {
     );
   });
 
+  let shuttingDown = false;
   const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     console.log(`[multi-repo-code-mcp] received ${signal}, shutting down gracefully...`);
     refreshManager.stop();
     remoteScipRunner.stop();
@@ -162,11 +165,16 @@ async function main(): Promise<void> {
       }
       process.exit(0);
     });
+    // Close long-lived SSE/keep-alive sockets so shutdown completes immediately and flushes SQLite WAL
+    server.closeAllConnections?.();
     setTimeout(() => process.exit(1), 10_000).unref();
   };
 
   process.on("SIGINT", () => shutdown("SIGINT"));
   process.on("SIGTERM", () => shutdown("SIGTERM"));
+  process.on("unhandledRejection", (reason) => {
+    console.error("[multi-repo-code-mcp] unhandled rejection:", reason);
+  });
 }
 
 main().catch((err) => {

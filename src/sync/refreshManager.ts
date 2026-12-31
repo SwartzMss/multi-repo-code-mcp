@@ -254,14 +254,22 @@ export class RefreshManager extends EventEmitter {
       const worker = new Worker(workerScript, { workerData });
       this.activeWorkers.add(worker);
       let settled = false;
+      const WORKER_TIMEOUT_MS = 15 * 60_000;
 
       const finish = (err?: Error) => {
         if (settled) return;
         settled = true;
+        clearTimeout(timeoutTimer);
         this.activeWorkers.delete(worker);
         if (err) reject(err);
         else resolve();
       };
+
+      const timeoutTimer = setTimeout(() => {
+        void worker.terminate();
+        finish(new Error(`分支解析 Worker 执行超时（超过 ${Math.round(WORKER_TIMEOUT_MS / 60_000)} 分钟）`));
+      }, WORKER_TIMEOUT_MS);
+      timeoutTimer.unref();
 
       worker.on("message", (msg: RefreshWorkerMessage) => {
         if (msg.type === "branch_start") {
