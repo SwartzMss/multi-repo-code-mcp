@@ -4,6 +4,7 @@ import { z } from "zod";
 import { AuditLogger } from "../auth/audit.js";
 import { assertRepoAccess, resolveAuthorizedRepos } from "../auth/authService.js";
 import type { LruCache } from "../cache/lruCache.js";
+import type { BuildDepsStore } from "../code/buildDepsStore.js";
 import type { CallGraphStore } from "../code/callGraph.js";
 import {
   buildCompactRepoTree,
@@ -37,6 +38,7 @@ export interface McpServerDeps {
   maxReadLines: number;
   scipStore?: ScipIndexStore;
   callGraphStore?: CallGraphStore;
+  buildDepsStore?: BuildDepsStore;
   refreshManager?: RefreshManager;
   metrics?: MetricsRegistry;
   contentCache?: LruCache<unknown>;
@@ -974,6 +976,71 @@ export function createCodeMcpServer(deps: McpServerDeps): McpServer {
           error: msg,
         });
         deps.metrics?.recordToolCall("git_diff", false, Date.now() - start);
+        return errorContent(msg);
+      }
+    }
+  );
+
+  // 12. get_build_deps (CMake target & library link dependency graph from deps.dot)
+  server.registerTool(
+    "get_build_deps",
+    {
+      title: "Query CMake Build Target Dependencies",
+      description:
+        "Inspect CMake build targets (executables, shared/static/interface/external libraries) and their PUBLIC/PRIVATE/INTERFACE link dependencies imported from CMake --graphviz (deps.dot). Omit target for a repo overview, or pass target to inspect direct links, transitive blast radius (dependents), and cross-platform link differences.",
+      inputSchema: {
+        repo: z.string().describe("Canonical repository ID"),
+        branch: z.string().optional().describe("Optional branch name (defaults to default/latest indexed branch)"),
+        variant: z.string().optional().describe("Optional platform/chip variant (e.g. 8797_qnx, android)"),
+        target: z
+          .string()
+          .optional()
+          .describe("Optional CMake target or library name to inspect dependencies and blast radius"),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ repo, branch, variant, target }, extra) => {
+      const start = Date.now();
+      const auth = getAuthContext(extra.authInfo);
+      try {
+        assertRepoAccess(auth, repo);
+        if (!deps.buildDepsStore) {
+          throw new Error("Build dependency store is not enabled on this server");
+        }
+        const result = deps.buildDepsStore.queryTargetDeps(repo, { branch, variant, target });
+        if (!result) {
+          deps.audit.log(auth, "get_build_deps", [repo], true, Date.now() - start, 0, {
+            branch,
+            variant,
+            target,
+          });
+          deps.metrics?.recordToolCall("get_build_deps", true, Date.now() - start);
+          return jsonContent({
+            repo,
+            available: false,
+            message:
+              "No CMake deps.dot graph imported for this repository yet. Run a remote SCIP build on a CMake repo (auto-collected from deps.dot / CMakeCache.txt) or upload via POST /admin/build-deps/upload.",
+          });
+        }
+        const count = result.target
+          ? result.target.dependencies.length + result.target.dependents.length
+          : result.totalTargets;
+        deps.audit.log(auth, "get_build_deps", [repo], true, Date.now() - start, count, {
+          branch: result.branch,
+          variant: result.variant,
+          target,
+        });
+        deps.metrics?.recordToolCall("get_build_deps", true, Date.now() - start);
+        return jsonContent({ available: true, ...result });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        deps.audit.log(auth, "get_build_deps", [repo], false, Date.now() - start, 0, {
+          branch,
+          variant,
+          target,
+          error: msg,
+        });
+        deps.metrics?.recordToolCall("get_build_deps", false, Date.now() - start);
         return errorContent(msg);
       }
     }

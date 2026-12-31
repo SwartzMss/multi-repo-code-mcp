@@ -88,6 +88,7 @@ export function registerMcpRoutes(app: Express, ctx: RouteContext): void {
       maxReadLines: deps.config.maxReadLines,
       scipStore: deps.scipStore,
       callGraphStore: deps.callGraphStore,
+      buildDepsStore: deps.buildDepsStore,
       refreshManager: deps.refreshManager,
       metrics,
       contentCache: deps.contentCache,

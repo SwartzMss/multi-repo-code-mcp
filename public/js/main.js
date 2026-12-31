@@ -431,7 +431,7 @@ document.querySelectorAll('.seg-btn[data-graph-source]').forEach(btn => {
 });
 document.getElementById('graphVariantSelect').addEventListener('change', (ev) => {
   graphState.variant = ev.target.value;
-  graphState.source = 'scip';
+  if (graphState.mode !== 'deps') graphState.source = 'scip';
   loadGraphData();
 });
 document.querySelectorAll('.seg-btn[data-graph-mode]').forEach(btn => {

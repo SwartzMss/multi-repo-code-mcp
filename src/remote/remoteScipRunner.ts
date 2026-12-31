@@ -1,6 +1,8 @@
 import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
 import path from "node:path";
+import type { BuildDepsStore } from "../code/buildDepsStore.js";
+import { pickBestDepsDotCandidate } from "../code/cmakeDotParser.js";
 import type { ScipIndexStore } from "../code/scipStore.js";
 import type { GitCredentialsStore } from "../storage/gitCredentialsStore.js";
 import type { PlatformsStore } from "../storage/platformsStore.js";
@@ -139,6 +141,7 @@ const REMOTE_SCIP_INDEX_TIMEOUT_MS = 60 * 60_000; // 60 min
 export class RemoteScipRunner extends EventEmitter {
   private readonly store: RemoteNodesStore;
   private readonly scipStore: ScipIndexStore;
+  private readonly buildDepsStore?: BuildDepsStore;
   private readonly transport: RemoteSshTransport;
   private readonly onScipImported?: (event: ScipImportedEvent) => void;
   private readonly getRepoConfig?: (repoId: string) => RepoConfig | undefined;
@@ -159,6 +162,7 @@ export class RemoteScipRunner extends EventEmitter {
     scipStore: ScipIndexStore,
     options: {
       transport?: RemoteSshTransport;
+      buildDepsStore?: BuildDepsStore;
       onScipImported?: (event: ScipImportedEvent) => void;
       getRepoConfig?: (repoId: string) => RepoConfig | undefined;
       gitCredentials?: RemoteGitCredentials;
@@ -170,6 +174,7 @@ export class RemoteScipRunner extends EventEmitter {
     super();
     this.store = store;
     this.scipStore = scipStore;
+    this.buildDepsStore = options.buildDepsStore;
     this.transport = options.transport ?? new Ssh2Transport();
     this.onScipImported = options.onScipImported;
     this.getRepoConfig = options.getRepoConfig;
@@ -615,6 +620,136 @@ export class RemoteScipRunner extends EventEmitter {
   ): Promise<string | undefined> {
     const candidates = await this.listRemoteCompdbCandidates(session, searchRoot, maxDepth);
     return pickBestCompdbCandidate(candidates, opts);
+  }
+
+  /**
+   * Optional CMake `deps.dot` collector:
+   * 1. Looks for an existing master `deps.dot` / `graphviz.dot` inside `buildDir` or `searchRoot`
+   *    (rejecting per-target split files like `deps.dot.<target>` and test/third_party noise).
+   * 2. If none exists and `<buildDir>/CMakeCache.txt` + `cmake` exist, runs a fast no-compile
+   *    `cmake --graphviz=<tmp>.deps.dot <buildDir>` to generate it cleanly and cleans up temp files.
+   * Never throws or fails the SCIP job for non-CMake projects.
+   */
+  private async collectAndImportCmakeDeps(
+    session: RemoteSshSession,
+    opts: {
+      repoId: string;
+      branch: string;
+      variant: string;
+      commitSha: string;
+      workDir: string;
+      tag: string;
+      buildDir: string;
+      searchRoot: string;
+      sharedDotCache?: Map<string, { dotText: string; sourcePath: string } | null>;
+    },
+    logLine: (msg: string) => void
+  ): Promise<void> {
+    if (!this.buildDepsStore) return;
+    try {
+      const moduleShort = opts.repoId.split("/").pop() || opts.repoId;
+      const cacheKey = opts.buildDir;
+      const cached = opts.sharedDotCache?.get(cacheKey);
+      if (cached !== undefined) {
+        if (cached) {
+          const imported = this.buildDepsStore.importDotText(
+            opts.repoId,
+            cached.dotText,
+            opts.commitSha,
+            opts.branch,
+            opts.variant,
+            cached.sourcePath
+          );
+          logLine(
+            `CMake 构建目标依赖入库完成：${imported.targetCount} 目标 / ${imported.edgeCount} 依赖边 (${opts.variant})`
+          );
+        }
+        return;
+      }
+
+      const findCmd = `find ${shellQuote(opts.buildDir)} -maxdepth 3 -name '*.dot' -type f -printf '%T@ %p\\n' 2>/dev/null || find ${shellQuote(opts.buildDir)} -maxdepth 3 -name '*.dot' -type f 2>/dev/null | head -n 40`;
+      const findRes = await session.exec(findCmd, undefined, { timeoutMs: 20_000 });
+      let dotPath = pickBestDepsDotCandidate(parseFindCompdbLines(findRes.stdout), {
+        variant: opts.variant,
+        moduleName: moduleShort,
+        preferDir: opts.buildDir,
+      });
+
+      if (!dotPath && opts.searchRoot !== opts.buildDir) {
+        const findRootCmd = `find ${shellQuote(opts.searchRoot)} -maxdepth 3 -name '*.dot' -type f -printf '%T@ %p\\n' 2>/dev/null || find ${shellQuote(opts.searchRoot)} -maxdepth 3 -name '*.dot' -type f 2>/dev/null | head -n 40`;
+        const findRootRes = await session.exec(findRootCmd, undefined, { timeoutMs: 20_000 });
+        dotPath = pickBestDepsDotCandidate(parseFindCompdbLines(findRootRes.stdout), {
+          variant: opts.variant,
+          moduleName: moduleShort,
+          preferDir: opts.buildDir,
+        });
+      }
+
+      let generatedTmpPrefix = "";
+      let sourcePath = dotPath || "";
+
+      if (!dotPath) {
+        const checkCmake = await session.exec(
+          `if [ -f ${shellQuote(`${opts.buildDir}/CMakeCache.txt`)} ] && command -v cmake >/dev/null 2>&1; then echo CMAKE_OK; else echo NO_CMAKE; fi`,
+          undefined,
+          { timeoutMs: 15_000 }
+        );
+        if (checkCmake.stdout.includes("CMAKE_OK")) {
+          generatedTmpPrefix = `${opts.workDir}/tmp/${opts.tag}.deps.dot`;
+          const genRes = await session.exec(
+            `cmake --graphviz=${shellQuote(generatedTmpPrefix)} ${shellQuote(opts.buildDir)} >/dev/null 2>&1 && if [ -s ${shellQuote(generatedTmpPrefix)} ]; then echo DOT_OK; fi`,
+            undefined,
+            { timeoutMs: 90_000 }
+          );
+          if (genRes.stdout.includes("DOT_OK")) {
+            dotPath = generatedTmpPrefix;
+            sourcePath = `${opts.buildDir}/CMakeCache.txt (auto --graphviz)`;
+          } else {
+            await session
+              .exec(`rm -f ${shellQuote(generatedTmpPrefix)} ${shellQuote(`${generatedTmpPrefix}.*`)}`, undefined, {
+                timeoutMs: 15_000,
+              })
+              .catch(() => {});
+          }
+        }
+      }
+
+      if (!dotPath) {
+        opts.sharedDotCache?.set(cacheKey, null);
+        return;
+      }
+
+      const dotBuf = await session.downloadBuffer(dotPath);
+      if (generatedTmpPrefix) {
+        await session
+          .exec(`rm -f ${shellQuote(generatedTmpPrefix)} ${shellQuote(`${generatedTmpPrefix}.*`)}`, undefined, {
+            timeoutMs: 15_000,
+          })
+          .catch(() => {});
+      }
+      const dotText = dotBuf.toString("utf8");
+      if (!dotText.trim()) {
+        opts.sharedDotCache?.set(cacheKey, null);
+        return;
+      }
+
+      opts.sharedDotCache?.set(cacheKey, { dotText, sourcePath });
+      const imported = this.buildDepsStore.importDotText(
+        opts.repoId,
+        dotText,
+        opts.commitSha,
+        opts.branch,
+        opts.variant,
+        sourcePath
+      );
+      logLine(
+        `CMake 构建目标依赖入库完成：${imported.targetCount} 目标 / ${imported.edgeCount} 依赖边 (${opts.variant})`
+      );
+    } catch (err) {
+      logLine(
+        `CMake deps.dot 采集跳过（不影响 SCIP）：${err instanceof Error ? err.message : String(err)}`
+      );
+    }
   }
 
   /**
@@ -1084,6 +1219,22 @@ export class RemoteScipRunner extends EventEmitter {
         binding.branch,
         binding.variant
       );
+
+      // 5b. Optional: collect & import CMake deps.dot target dependency graph
+      await this.collectAndImportCmakeDeps(
+        session,
+        {
+          repoId: binding.repoId,
+          branch: binding.branch,
+          variant: binding.variant,
+          commitSha,
+          workDir,
+          tag: job.jobId,
+          buildDir: path.posix.dirname(resolvedCompdbPath),
+          searchRoot: projectRoot,
+        },
+        logLine
+      );
       job.symbolCount = imported.symbolCount;
       job.occurrenceCount = imported.occurrenceCount;
       job.state = "completed";
@@ -1305,6 +1456,7 @@ export class RemoteScipRunner extends EventEmitter {
       const remoteQnxTarget = await this.detectRemoteQnxTarget(session);
       const driverProbeCache = new Map<string, DriverProbeResult>();
       const rawCompdbCache = new Map<string, RawCompdbEntry[]>();
+      const sharedDotCache = new Map<string, { dotText: string; sourcePath: string } | null>();
       let allFullCompdbCandidates: CompdbCandidateFile[] | undefined;
 
       // 5. Iterate each checked module with per-module fault isolation
@@ -1471,6 +1623,22 @@ export class RemoteScipRunner extends EventEmitter {
             commitSha,
             mod.branch,
             group.variant
+          );
+
+          await this.collectAndImportCmakeDeps(
+            session,
+            {
+              repoId: mod.repoId,
+              branch: mod.branch,
+              variant: group.variant,
+              commitSha,
+              workDir,
+              tag: modTag,
+              buildDir: path.posix.dirname(compdbPath),
+              searchRoot: usingSharedCompdb ? fullRoot : moduleRoot,
+              sharedDotCache,
+            },
+            (msg) => logLine(`[${mod.repoId}] ${msg}`)
           );
           okCount += 1;
           totalSymbols += imported.symbolCount;

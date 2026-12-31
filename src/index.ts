@@ -4,6 +4,7 @@ import { AuditLogger } from "./auth/audit.js";
 import { AuthService } from "./auth/authService.js";
 import { PermissionCache } from "./auth/permissionCache.js";
 import { LruCache } from "./cache/lruCache.js";
+import { BuildDepsStore } from "./code/buildDepsStore.js";
 import { CallGraphStore } from "./code/callGraph.js";
 import { RepoRegistry } from "./code/repoRegistry.js";
 import { ScipIndexStore } from "./code/scipStore.js";
@@ -47,6 +48,7 @@ async function main(): Promise<void> {
   const registry = new RepoRegistry(config.reposDir, repoConfigs);
   const scipStore = new ScipIndexStore(config.scipDir);
   const callGraphStore = new CallGraphStore(config.graphsDir);
+  const buildDepsStore = new BuildDepsStore(config.graphsDir);
   const contentCache = new LruCache<unknown>({
     maxEntries: 2000,
     maxBytes: 64 * 1024 * 1024, // 64 MB immutable commit-content cache
@@ -72,6 +74,7 @@ async function main(): Promise<void> {
     config.adminSessionSecret
   );
   const remoteScipRunner = new RemoteScipRunner(remoteNodesStore, scipStore, {
+    buildDepsStore,
     getRepoConfig: (repoId) => registry.getConfig(repoId),
     gitCredentialsStore,
     platformsStore,
@@ -121,6 +124,7 @@ async function main(): Promise<void> {
     audit,
     scipStore,
     callGraphStore,
+    buildDepsStore,
     refreshManager,
     remoteNodesStore,
     remoteScipRunner,
@@ -159,6 +163,7 @@ async function main(): Promise<void> {
       try {
         scipStore.close();
         callGraphStore.close();
+        buildDepsStore.close();
         audit.close();
       } catch {
         // ignore close errors during exit

@@ -95,18 +95,20 @@ export interface BranchGraphEdge {
   label?: string;
   callLine?: number;
   weight: number;
-  kind: "call" | "file_dep";
+  kind: "call" | "file_dep" | "build_dep";
+  linkType?: "public" | "private" | "interface";
 }
 
 export interface BranchGraphResult {
   repo: string;
   branch: string;
   headSha: string;
-  mode: "call" | "file";
-  source?: "scip" | "l1";
+  mode: "call" | "file" | "deps";
+  source?: "scip" | "l1" | "cmake";
   variant?: string;
   availableVariants?: string[];
   hasScip?: boolean;
+  hasBuildDeps?: boolean;
   focusSymbol?: string;
   stats: {
     totalFiles: number;

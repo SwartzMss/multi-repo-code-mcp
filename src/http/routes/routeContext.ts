@@ -3,6 +3,7 @@ import type { AuditLogger } from "../../auth/audit.js";
 import type { AuthService } from "../../auth/authService.js";
 import type { IpAttemptLimiter } from "../../auth/adminSession.js";
 import type { LruCache } from "../../cache/lruCache.js";
+import type { BuildDepsStore } from "../../code/buildDepsStore.js";
 import type { CallGraphStore } from "../../code/callGraph.js";
 import type { RepoRegistry } from "../../code/repoRegistry.js";
 import type { ScipIndexStore } from "../../code/scipStore.js";
@@ -28,6 +29,7 @@ export interface AppDependencies {
   audit: AuditLogger;
   scipStore?: ScipIndexStore;
   callGraphStore?: CallGraphStore;
+  buildDepsStore?: BuildDepsStore;
   refreshManager?: RefreshManager;
   remoteNodesStore?: RemoteNodesStore;
   remoteScipRunner?: RemoteScipRunner;

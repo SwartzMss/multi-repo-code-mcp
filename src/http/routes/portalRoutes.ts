@@ -433,6 +433,8 @@ export function registerPortalRoutes(app: Express, ctx: RouteContext): void {
           synced: meta.exists,
           hasScipIndex: deps.scipStore?.hasIndex(cfg.id) ?? false,
           scipVariants: deps.scipStore?.listRepoVariants(cfg.id) ?? [],
+          hasBuildDeps: deps.buildDepsStore?.hasDeps(cfg.id) ?? false,
+          buildDepsVariants: deps.buildDepsStore?.listVariants(cfg.id) ?? [],
           branchCount: Math.max(gitBranches.length, indexedBranches.length),
           trackedBranchCount,
           trackedIndexedCount,
@@ -503,10 +505,10 @@ export function registerPortalRoutes(app: Express, ctx: RouteContext): void {
     });
   });
 
-  // Interactive Knowledge Graph / Call Graph API (auto-prefers SCIP L2 when available, with L1 fallback)
+  // Interactive Knowledge Graph / Call Graph / CMake Target Deps API
   app.get("/admin/api/graph", (req: Request, res: Response) => {
-    if (!deps.callGraphStore && !deps.scipStore) {
-      res.status(501).json({ error: "Call graph and SCIP stores are not enabled" });
+    if (!deps.callGraphStore && !deps.scipStore && !deps.buildDepsStore) {
+      res.status(501).json({ error: "Call graph, SCIP, and build-deps stores are not enabled" });
       return;
     }
 
@@ -521,17 +523,21 @@ export function registerPortalRoutes(app: Express, ctx: RouteContext): void {
     const scipIndexedBranches = (deps.scipStore?.listIndexedRepos() ?? [])
       .filter((e) => e.repoId === repoId)
       .map((e) => e.branch);
+    const depsIndexedBranches = deps.buildDepsStore?.listBranches(repoId) ?? [];
     const requestedBranch = typeof req.query.branch === "string" ? req.query.branch.trim() : "";
     const defaultBr = repoCfg.defaultBranch ?? "main";
     const branch =
       requestedBranch ||
       indexed.find((b) => b.branch === defaultBr)?.branch ||
       scipIndexedBranches.find((b) => b === defaultBr) ||
+      depsIndexedBranches.find((b) => b === defaultBr) ||
       indexed[0]?.branch ||
       scipIndexedBranches[0] ||
+      depsIndexedBranches[0] ||
       defaultBr;
 
-    const mode = req.query.mode === "file" ? "file" : "call";
+    const mode: "call" | "file" | "deps" =
+      req.query.mode === "file" ? "file" : req.query.mode === "deps" ? "deps" : "call";
     const rawSource = typeof req.query.source === "string" ? req.query.source.trim().toLowerCase() : "auto";
     const sourcePref: "auto" | "scip" | "l1" =
       rawSource === "scip" || rawSource === "l1" ? rawSource : "auto";
@@ -542,6 +548,36 @@ export function registerPortalRoutes(app: Express, ctx: RouteContext): void {
 
     const availableVariants = deps.scipStore?.listRepoVariants(repoId, branch) ?? [];
     const hasScip = availableVariants.length > 0;
+    const hasBuildDeps = deps.buildDepsStore?.hasDeps(repoId, branch) ?? false;
+
+    if (mode === "deps") {
+      const depGraph = deps.buildDepsStore?.getBranchGraph(repoId, branch, {
+        focusSymbol,
+        maxNodes,
+        variant: requestedVariant,
+      });
+      if (!depGraph) {
+        res.json({
+          repo: repoId,
+          branch,
+          headSha: "",
+          mode: "deps",
+          source: "cmake",
+          hasScip,
+          hasBuildDeps: false,
+          availableVariants: [],
+          indexed: false,
+          stats: { totalFiles: 0, totalSymbols: 0, totalEdges: 0, shownNodes: 0, shownEdges: 0 },
+          nodes: [],
+          edges: [],
+          topHubs: [],
+          symbols: [],
+        });
+        return;
+      }
+      res.json({ ...depGraph, indexed: true, hasScip, hasBuildDeps: true });
+      return;
+    }
 
     if (hasScip && sourcePref !== "l1" && deps.scipStore) {
       const scipGraph = deps.scipStore.getBranchGraph(repoId, branch, {
@@ -551,7 +587,7 @@ export function registerPortalRoutes(app: Express, ctx: RouteContext): void {
         variant: requestedVariant,
       });
       if (scipGraph && (sourcePref === "scip" || scipGraph.nodes.length > 0)) {
-        res.json({ ...scipGraph, indexed: true, hasScip: true });
+        res.json({ ...scipGraph, indexed: true, hasScip: true, hasBuildDeps });
         return;
       }
     }
@@ -569,6 +605,7 @@ export function registerPortalRoutes(app: Express, ctx: RouteContext): void {
         mode,
         source: hasScip && sourcePref !== "l1" ? "scip" : "l1",
         hasScip,
+        hasBuildDeps,
         availableVariants,
         indexed: false,
         stats: { totalFiles: 0, totalSymbols: 0, totalEdges: 0, shownNodes: 0, shownEdges: 0 },
@@ -584,6 +621,7 @@ export function registerPortalRoutes(app: Express, ctx: RouteContext): void {
       ...l1Graph,
       source: "l1",
       hasScip,
+      hasBuildDeps,
       availableVariants,
       indexed: true,
     });

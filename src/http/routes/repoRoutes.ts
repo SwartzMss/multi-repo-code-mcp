@@ -132,6 +132,58 @@ export function registerScipUploadRoute(app: Express, ctx: RouteContext): void {
       }
     }
   );
+
+  // Raw text/binary upload endpoint for CMake `--graphviz=deps.dot` dependency graphs
+  app.post(
+    "/admin/build-deps/upload",
+    express.text({
+      type: ["text/plain", "text/vnd.graphviz", "application/octet-stream", "*/*"],
+      limit: "20mb",
+    }),
+    (req: Request, res: Response) => {
+      if (!requireAdmin(req, res)) return;
+      if (!deps.buildDepsStore) {
+        res.status(501).json({ error: "Build dependency store not enabled" });
+        return;
+      }
+      const repoId = typeof req.query.repo === "string" ? req.query.repo.trim() : "";
+      const commitSha = typeof req.query.sha === "string" ? req.query.sha.trim() : "unknown";
+      const repoCfg = repoId ? deps.registry.getConfig(repoId) : undefined;
+      if (!repoId || !repoCfg) {
+        res.status(400).json({ error: "Missing or unknown ?repo=<repo_id>" });
+        return;
+      }
+      const branch =
+        (typeof req.query.branch === "string" && req.query.branch.trim()) ||
+        repoCfg.defaultBranch ||
+        "main";
+      const variant =
+        (typeof req.query.variant === "string" && req.query.variant.trim()) ||
+        (typeof req.query.platform === "string" && req.query.platform.trim()) ||
+        "default";
+      const dotText = typeof req.body === "string" ? req.body : "";
+      if (!dotText.trim()) {
+        res.status(400).json({ error: "Empty CMake deps.dot payload" });
+        return;
+      }
+      try {
+        const result = deps.buildDepsStore.importDotText(
+          repoId,
+          dotText,
+          commitSha,
+          branch,
+          variant,
+          "upload:deps.dot"
+        );
+        deps.refreshManager?.notifyReposChanged();
+        res.json({ ok: true, ...result });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Failed to parse CMake deps.dot payload",
+        });
+      }
+    }
+  );
 }
 
 /**
@@ -331,6 +383,7 @@ export function registerRepoRoutes(app: Express, ctx: RouteContext): void {
     deps.registry.reload(updated);
     deps.callGraphStore?.removeRepo(repoId);
     deps.scipStore?.removeRepo(repoId);
+    deps.buildDepsStore?.removeRepo(repoId);
     deps.remoteNodesStore?.removeRepoBindings(repoId);
     deps.refreshManager?.removeRepo(repoId);
     deps.contentCache?.deleteByPrefix(`file:${repoId}:`);

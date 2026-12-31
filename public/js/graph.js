@@ -68,25 +68,26 @@ function renderGraphEmpty(title, desc) {
 function syncGraphSourceControls(data) {
   const srcGroup = document.getElementById('graphSourceGroup');
   const varSel = document.getElementById('graphVariantSelect');
+  const isDeps = graphState.mode === 'deps' || data?.source === 'cmake';
   const hasScip = Boolean(data?.hasScip);
   const activeSource = data?.source === 'scip' ? 'scip' : 'l1';
   const variants = data?.availableVariants || [];
 
   if (srcGroup) {
-    srcGroup.classList.toggle('hidden', !hasScip);
+    srcGroup.classList.toggle('hidden', isDeps || !hasScip);
     srcGroup.querySelectorAll('.seg-btn[data-graph-source]').forEach(btn => {
       btn.classList.toggle('active', btn.dataset.graphSource === activeSource);
     });
   }
   if (varSel) {
-    const showVariant = hasScip && activeSource === 'scip' && variants.length > 0;
+    const showVariant = variants.length > 0 && (isDeps || (hasScip && activeSource === 'scip'));
     varSel.classList.toggle('hidden', !showVariant);
     if (showVariant) {
       const curVar = data?.variant || variants[0];
       graphState.variant = curVar;
       varSel.innerHTML = variants.map(v =>
         '<option value="' + esc(v) + '"' + (v === curVar ? ' selected' : '') + '>' +
-          '平台: ' + esc(v) +
+          '平台: ' + esc(formatPlatformLabel(v)) +
         '</option>'
       ).join('');
     }
@@ -112,32 +113,41 @@ async function loadGraphData() {
     syncGraphSourceControls(data);
 
     if (!data.indexed || !data.nodes || data.nodes.length === 0) {
-      pill.textContent = data.repo + '@' + data.branch + ' · 暂无图谱节点';
+      const isDepsMode = graphState.mode === 'deps';
+      pill.textContent = data.repo + '@' + data.branch + (isDepsMode ? ' · 暂无 CMake 目标依赖' : ' · 暂无图谱节点');
       renderGraphEmpty(
-        data.indexed ? '未找到匹配的函数或调用关系' : '该分支尚未构建知识图谱',
-        data.indexed
-          ? '可以尝试清空聚焦词查看全览热点，或切换到「文件依赖图谱」。'
-          : '请前往「仓库与分支」对该仓库点击「刷新」，系统将在后台线程自动解析符号与调用边。'
+        isDepsMode
+          ? '该仓库尚未采集 CMake 构建目标依赖（deps.dot）'
+          : (data.indexed ? '未找到匹配的函数或调用关系' : '该分支尚未构建知识图谱'),
+        isDepsMode
+          ? '在远端编译机执行一次 CMake 项目的构建任务即可自动采集 deps.dot（或通过 POST /admin/build-deps/upload 上传）。'
+          : (data.indexed
+              ? '可以尝试清空聚焦词查看全览热点，或切换到「文件依赖图谱」。'
+              : '请前往「仓库与分支」或「调度与构建策略」触发同步刷新。')
       );
       graphState.nodes = [];
       graphState.edges = [];
-      graphState.columns = [];
       graphState.selectedNodeId = null;
       renderInspector();
       return;
     }
 
     document.getElementById('graphEmpty').classList.add('hidden');
-    const sourceBadge = data.source === 'scip'
-      ? ('<span class="scip-chip-xs" style="margin-right:6px;">SCIP L2' +
-          (data.variant && data.variant !== 'default' ? (' · ' + esc(data.variant)) : '') +
+    const sourceBadge = data.source === 'cmake'
+      ? ('<span class="schedule-pill" style="margin-right:6px;">CMake deps.dot' +
+          (data.variant && data.variant !== 'default' ? (' · ' + esc(formatPlatformLabel(data.variant))) : '') +
         '</span>')
-      : '<span class="meta-chip" style="margin-right:6px;">L1 符号</span>';
+      : (data.source === 'scip'
+          ? ('<span class="scip-chip-xs" style="margin-right:6px;">SCIP L2' +
+              (data.variant && data.variant !== 'default' ? (' · ' + esc(formatPlatformLabel(data.variant))) : '') +
+            '</span>')
+          : '<span class="meta-chip" style="margin-right:6px;">L1 符号</span>');
+    const edgeWord = data.source === 'cmake' ? '依赖边' : '调用边';
     pill.innerHTML =
       sourceBadge +
       esc(data.repo + '@' + data.branch + ' (' + (data.headSha || '-') + ') · 显示 ' +
       data.stats.shownNodes + '/' + data.stats.totalSymbols + ' 节点 · ' +
-      data.stats.shownEdges + '/' + data.stats.totalEdges + ' 调用边');
+      data.stats.shownEdges + '/' + data.stats.totalEdges + ' ' + edgeWord);
 
     computeGraphLayout(data.nodes, data.edges);
     if (graphState.focusSymbol) {
@@ -162,6 +172,7 @@ const CARD_W = 216;
 const CARD_H = 56;
 
 function shortFileContext(n) {
+  if (graphState.mode === 'deps') return String(n.path || (n.isExternal ? '外部 / 系统依赖库' : 'CMake 目标'));
   if (n.isExternal) return '外部 / SDK 调用';
   const raw = String(n.path || '');
   const parts = raw.split('/').filter(Boolean);
@@ -171,7 +182,11 @@ function shortFileContext(n) {
 }
 
 function shortKindTag(kind) {
-  const map = { function: 'fn', method: 'mtd', class: 'cls', interface: 'ifc', struct: 'str', enum: 'enm', namespace: 'ns', file: 'file', external: 'ext' };
+  const map = {
+    function: 'fn', method: 'mtd', class: 'cls', interface: 'ifc', struct: 'str',
+    enum: 'enm', namespace: 'ns', file: 'file', external: 'ext',
+    executable: 'bin', shared_lib: 'so', static_lib: 'a', interface_lib: 'ifc', module_lib: 'mod', object_lib: 'obj'
+  };
   return map[kind] || kind.slice(0, 3);
 }
 
@@ -271,9 +286,11 @@ function applyGraphTransform() {
 }
 
 function nodePalette(kind) {
-  if (kind === 'class' || kind === 'interface') return { accent: '#4F46E5', pillBg: '#EEF2FF', pillText: '#4338CA', border: '#C7D2FE' };
-  if (kind === 'struct' || kind === 'enum' || kind === 'namespace') return { accent: '#0D9488', pillBg: '#F0FDFA', pillText: '#0F766E', border: '#99F6E4' };
-  if (kind === 'file') return { accent: '#059669', pillBg: '#ECFDF5', pillText: '#047857', border: '#A7F3D0' };
+  if (kind === 'executable' || kind === 'class' || kind === 'interface') return { accent: '#4F46E5', pillBg: '#EEF2FF', pillText: '#4338CA', border: '#C7D2FE' };
+  if (kind === 'shared_lib') return { accent: '#2563EB', pillBg: '#EFF6FF', pillText: '#1D4ED8', border: '#BFDBFE' };
+  if (kind === 'static_lib' || kind === 'struct' || kind === 'enum' || kind === 'namespace') return { accent: '#0D9488', pillBg: '#F0FDFA', pillText: '#0F766E', border: '#99F6E4' };
+  if (kind === 'interface_lib' || kind === 'file') return { accent: '#059669', pillBg: '#ECFDF5', pillText: '#047857', border: '#A7F3D0' };
+  if (kind === 'module_lib' || kind === 'object_lib') return { accent: '#D97706', pillBg: '#FFFBEB', pillText: '#B45309', border: '#FDE68A' };
   if (kind === 'external') return { accent: '#94A3B8', pillBg: '#F1F5F9', pillText: '#475569', border: '#CBD5E1' };
   return { accent: '#2563EB', pillBg: '#EFF6FF', pillText: '#1D4ED8', border: '#BFDBFE' };
 }
@@ -342,8 +359,12 @@ function renderGraphSvg() {
       }
     }
 
+    const dashAttr = e.kind === 'build_dep'
+      ? (e.linkType === 'private' ? ' stroke-dasharray="2 3"' : (e.linkType === 'interface' ? ' stroke-dasharray="6 4"' : ''))
+      : '';
+
     return '<path d="' + pathD + '" fill="none" stroke="' + stroke + '" stroke-width="' + width.toFixed(2) +
-      '" stroke-opacity="' + opacity + '" marker-end="' + marker + '"></path>';
+      '" stroke-opacity="' + opacity + '"' + dashAttr + ' marker-end="' + marker + '"></path>';
   }).join('');
 
   // Crisp React-Flow-style Code Cards

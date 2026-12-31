@@ -73,7 +73,7 @@ node dist/index.js
 
 ---
 
-## MCP 工具一览（11 个）
+## MCP 工具一览（12 个）
 
 | 工具名 | 作用 | 支持 `branch` |
 | :--- | :--- | :---: |
@@ -88,6 +88,7 @@ node dist/index.js
 | `git_log` | 查看仓库或文件在指定分支上的最近提交历史 | 是 |
 | `git_blame` | 按分支与行号范围查询每行代码的提交 SHA、作者与变更说明 | 是 |
 | `git_diff` | 对比任意两个分支或提交（或最近一次提交）的变更文件与补丁（敏感文件自动脱敏） | 是 |
+| `get_build_deps` | 查询 CMake `deps.dot` 构建目标依赖（可执行程序、动静态库、PUBLIC/PRIVATE/INTERFACE 链接、传递影响面与跨平台差异） | 是 |
 
 ---
 

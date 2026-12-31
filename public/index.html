@@ -295,6 +295,7 @@
               <div class="seg-group" role="group" aria-label="图谱模式">
                 <button type="button" class="seg-btn active" data-graph-mode="call">函数调用图谱</button>
                 <button type="button" class="seg-btn" data-graph-mode="file">文件依赖图谱</button>
+                <button type="button" class="seg-btn" data-graph-mode="deps">构建目标依赖</button>
               </div>
               <select id="graphLimitSelect" class="select mono" aria-label="显示节点数">
                 <option value="24" selected>24 节点</option>
@@ -587,6 +588,10 @@
               <div class="tool-doc-card">
                 <div class="tool-doc-head"><span class="tool-doc-name">git_diff</span><span class="meta-chip">变更对比</span></div>
                 <div class="tool-doc-desc">对比任意两个分支或提交（如 main 与 release/2.0、HEAD~3 与 HEAD）的改动文件与补丁。</div>
+              </div>
+              <div class="tool-doc-card">
+                <div class="tool-doc-head"><span class="tool-doc-name">get_build_deps</span><span class="meta-chip">CMake 依赖</span></div>
+                <div class="tool-doc-desc">查询 CMake deps.dot 目标依赖图（可执行程序、动静态库、PUBLIC/PRIVATE/INTERFACE 链接、传递影响面与跨平台差异）。</div>
               </div>
             </div>
           </div>
